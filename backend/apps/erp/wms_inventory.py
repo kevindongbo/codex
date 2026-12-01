@@ -83,7 +83,7 @@ def connect(*, organization, email, token, actor):
     _credential(encrypt_secret, "configuration check")
     client = WmsClient()
     with transaction.atomic():
-        Organization.objects.select_for_update().get(pk=organization.pk)
+        Organization.objects.select_for_update(no_key=True).get(pk=organization.pk)
         current = WmsInventoryConnection.objects.select_for_update().filter(organization=organization).first()
         fields = _authorization_fields(client.authorize(email, token))
         if current and current.user_id != fields["user_id"]:
@@ -236,7 +236,9 @@ def queue_inventory(binding_id):
 
 @transaction.atomic
 def _claim(binding_id, source):
-    binding = WmsWarehouseBinding.objects.select_for_update().select_related("connection", "warehouse").get(pk=binding_id)
+    binding = WmsWarehouseBinding.objects.select_for_update(of=("self",)).select_related("connection", "warehouse").get(
+        pk=binding_id,
+    )
     if not binding.enabled or not binding.warehouse.active:
         raise WmsError("binding_disabled")
     now = timezone.now()
