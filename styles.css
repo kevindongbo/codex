@@ -1147,3 +1147,15 @@ body.team-readonly [data-team-write] { opacity: .5; pointer-events: none; }
 .us-settings-link .button { min-height:44px; }
 @media(max-width:1100px) { .us-advanced .market-grid,.us-detail-row .market-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .us-settlement dl { grid-template-columns:1fr 1fr; } }
 @media(max-width:600px) { .us-rate-card { min-width:0; max-width:none; width:100%; } .us-advanced .market-grid,.us-detail-row .market-grid { grid-template-columns:1fr; } .us-advanced { margin-inline:12px; } .us-detail-heading { flex-direction:column; } .us-plan-controls > * { max-width:100%; } #marketProfitPanel .panel-title { flex-wrap:wrap; gap:12px; } }
+
+.wms-panel { margin-block: 16px; }
+.wms-panel > summary { cursor: pointer; display: list-item; padding: 14px 16px; font-weight: 650; }
+.wms-content { padding: 0 16px 14px; }
+.wms-content > p:empty { display: none; }
+.wms-content details { margin-block: 12px; }
+.wms-content details > summary { cursor: pointer; }
+.wms-form { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; margin-block: 10px; }
+.wms-form label { display: grid; gap: 4px; font-size: 13px; }
+.wms-form label input, .wms-form label select { max-width: 100%; }
+.wms-panel .table-wrap { overflow-x: auto; }
+.wms-panel table th, .wms-panel table td { white-space: nowrap; }

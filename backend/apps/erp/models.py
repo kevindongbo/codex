@@ -1781,3 +1781,7 @@ from .scheduling_models import (ScheduleTerm, ScheduleParticipant, TimetableEvid
     TimetableImport, TimetableRecognitionJob, MemberWeekPlan, MemberWeekPlanVersion,
     WorkScheduleCell, ScheduleOverride, ScheduleMutation)
 from .market_models import MarketWorkspace, MarketStrategy, MarketSnapshot, SKUMarketProfile
+
+from .wms_models import (  # noqa: F401,E402
+    WmsInventoryBatch, WmsInventoryConnection, WmsInventoryRow, WmsSkuMapping, WmsWarehouseBinding,
+)
