@@ -1095,3 +1095,15 @@ body.team-readonly [data-team-write] { opacity: .5; pointer-events: none; }
 #marketResults td { overflow-wrap:anywhere; padding:10px; }
 @media(max-width:1100px) { .market-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 @media(max-width:600px) { .market-grid, .market-metrics { grid-template-columns:1fr; } .market-profit-panel, .market-item { padding:14px; } .market-selector label { flex-wrap:wrap; } .market-actions > * { max-width:100%; } }
+
+.wms-panel { margin-block: 16px; }
+.wms-panel > summary { cursor: pointer; display: list-item; padding: 14px 16px; font-weight: 650; }
+.wms-content { padding: 0 16px 14px; }
+.wms-content > p:empty { display: none; }
+.wms-content details { margin-block: 12px; }
+.wms-content details > summary { cursor: pointer; }
+.wms-form { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; margin-block: 10px; }
+.wms-form label { display: grid; gap: 4px; font-size: 13px; }
+.wms-form label input, .wms-form label select { max-width: 100%; }
+.wms-panel .table-wrap { overflow-x: auto; }
+.wms-panel table th, .wms-panel table td { white-space: nowrap; }

@@ -1,7 +1,7 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
-from . import views
+from . import views, wms_views
 from . import account_lifecycle
 
 router = DefaultRouter()
@@ -48,6 +48,11 @@ router.register("ai-invocations", views.AIInvocationLogViewSet, basename="ai-inv
 router.register("ai-recommendations", views.AIRecommendationViewSet, basename="ai-recommendation")
 
 urlpatterns = [
+    path("wms-inventory/connection/", wms_views.ConnectionView.as_view()),
+    path("wms-inventory/warehouses/", wms_views.WarehouseView.as_view()),
+    path("wms-inventory/bindings/", wms_views.BindingsView.as_view()),
+    path("wms-inventory/sku-mappings/", wms_views.MappingView.as_view()),
+    path("wms-inventory/bindings/<uuid:binding_id>/snapshot/", wms_views.SnapshotView.as_view()),
     path("profit-calculator/v2/", include("apps.erp.market_urls")),
     path("scheduling/", include("apps.erp.scheduling_urls")),
     path("health/", views.health, name="health"),

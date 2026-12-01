@@ -20,7 +20,7 @@
   <meta name="twitter:description" content="商品、多仓库存、智能补货、订单履约与数据分析一体化运营工作台。" />
   <meta name="twitter:image" content="https://dongbokeji.com/assets/dongbo-erp-mark.png" />
   <title>东铂跨境 · 跨境电商运营管理系统</title>
-  <link rel="stylesheet" href="styles.css?v=20261028-data-display-1" />
+  <link rel="stylesheet" href="styles.css?v=20261201-wms-1" />
   <link rel="stylesheet" href="scheduling.css?v=20261028-data-display-1" />
 </head>
 <body>
@@ -317,6 +317,49 @@
             <div class="empty-state compact" id="warehouseEmpty"><p>还没有本店 SKU。请先在商品中心添加本店商品。</p></div>
           </div>
         </section>
+
+        <details class="panel wms-panel" id="wmsInventoryPanel" hidden>
+          <summary>极风 WMS 库存</summary>
+          <div class="wms-content">
+            <p id="wmsStatus" role="status" aria-live="polite"></p>
+            <p id="wmsFeedback" role="status" aria-live="polite"></p>
+            <details id="wmsSettings" hidden>
+              <summary>连接与映射设置</summary>
+              <form id="wmsAuthorizeForm" class="wms-form">
+                <label>OMS 邮箱<input name="email" type="email" required autocomplete="off" /></label>
+                <label>一次性授权口令<input name="token" type="password" maxlength="300" required autocomplete="off" /></label>
+                <button type="submit" class="button">授权极风</button>
+              </form>
+              <form id="wmsBindingForm" class="wms-form">
+                <label>极风仓库<select name="external_code" required><option value="">先读取授权仓库</option></select></label>
+                <button type="button" class="button" id="wmsDiscover">读取授权仓库</button>
+                <button type="submit" class="button">绑定到当前 ERP 仓库</button>
+                <button type="button" class="button" id="wmsDisable" hidden>停用当前绑定</button>
+              </form>
+              <form id="wmsMappingForm" class="wms-form">
+                <label>极风原始 SKU<input name="external_sku" maxlength="160" required autocomplete="off" /></label>
+                <label>ERP SKU<input name="erp_sku" maxlength="80" required autocomplete="off" /></label>
+                <button type="submit" class="button">保存 SKU 映射</button>
+              </form>
+            </details>
+            <div id="wmsRowsPanel" hidden>
+              <form id="wmsFilterForm" class="wms-form">
+                <label>查找 SKU<input name="sku" maxlength="160" placeholder="极风或 ERP SKU" /></label>
+                <label>匹配状态<select name="filter"><option value="all">全部</option><option value="difference">库存有差异</option><option value="review">待核对</option><option value="matched">库存一致</option></select></label>
+                <button type="submit" class="button">查询</button>
+                <button type="button" class="button primary" id="wmsSync">同步库存</button>
+              </form>
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th scope="col">极风 SKU</th><th scope="col">ERP SKU</th><th scope="col">ERP 在库</th><th scope="col">ERP 可用</th><th scope="col">极风总量</th><th scope="col">极风可用</th><th scope="col">极风锁定</th><th scope="col">极风不良品</th><th scope="col">极风在途</th><th scope="col">极风待上架</th><th scope="col">状态</th></tr></thead>
+                  <tbody id="wmsRows"></tbody>
+                </table>
+              </div>
+              <p id="wmsEmpty"></p>
+              <div class="wms-form"><button type="button" class="button" id="wmsPrev">上一页</button><span id="wmsPage"></span><button type="button" class="button" id="wmsNext">下一页</button></div>
+            </div>
+          </div>
+        </details>
 
         <section class="panel movement-panel" id="movementPanel">
           <div class="panel-title"><div><h2>最近库存流水</h2><p>采购收货、订单出库、盘点调整和报损均会留痕。</p></div><select id="movementProduct"><option value="all">全部 SKU</option></select></div>
@@ -1384,7 +1427,7 @@
   <script src="profit-calculator.js?v=20261028-data-display-1"></script>
   <script src="scheduling.js?v=20261028-data-display-1"></script>
   <script src="market-profit.js?v=20261028-data-display-1"></script>
-  <script src="app.js?v=20261028-data-display-1"></script>
+  <script src="app.js?v=20261201-wms-1"></script>
 </body>
 </html>
 

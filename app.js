@@ -2029,7 +2029,196 @@ function renderPurchases() {
   toggleEmpty('#purchaseEmpty', orders.length === 0);
 }
 
+const wmsPanelState = { context: '', serial: 0, page: 1, total: 0, binding: null, timer: null, busy: false };
+const WMS_PATH = '/wms-inventory/';
+const WMS_ROW_LABELS = {
+  matched: '库存一致', difference: '库存有差异', unmatched: 'ERP SKU 未匹配', inactive_sku: 'ERP SKU 或商品未启用',
+  mapping_conflict: '映射冲突', missing_balance: 'ERP 无库存记录', missing_wms: '极风未返回此 SKU', upstream_error: '极风记录异常'
+};
+
+function renderWmsPanel() {
+  const panel = $('#wmsInventoryPanel');
+  const context = teamAuthenticated() && teamGateway.warehouseId
+    ? teamGateway.organizationId + ':' + teamGateway.warehouseId
+    : '';
+  panel.hidden = !context;
+  if (context === wmsPanelState.context) return;
+  clearTimeout(wmsPanelState.timer);
+  Object.assign(wmsPanelState, { context: context, page: 1, total: 0, binding: null });
+  wmsPanelState.serial += 1;
+  $('#wmsRowsPanel').hidden = true;
+  $('#wmsSettings').hidden = true;
+  $('#wmsSettings').open = false;
+  $('#wmsRows').replaceChildren();
+  $('#wmsStatus').textContent = '';
+  $('#wmsFeedback').textContent = '';
+  $('#wmsAuthorizeForm').reset();
+  $('#wmsBindingForm').elements.external_code.replaceChildren(new Option('先读取授权仓库', ''));
+  if (context && panel.open) loadWmsInventory();
+}
+
+function paintWmsRows(data) {
+  $('#wmsRows').innerHTML = data.rows.map(function (row) {
+    const erp = row.erp || {};
+    const wms = row.wms || {};
+    return '<tr>' + [
+      row.external_sku, row.erp_sku, erp.on_hand, erp.available,
+      wms.total, wms.available, wms.locked, wms.non_good, wms.in_transit, wms.pending_listing,
+      WMS_ROW_LABELS[row.status] || '待核对'
+    ].map(function (value) {
+      return '<td>' + escapeHtml(value == null ? '—' : String(value)) + '</td>';
+    }).join('') + '</tr>';
+  }).join('');
+  $('#wmsEmpty').textContent = data.rows.length ? '' : (data.snapshot_id ? '没有符合筛选条件的库存。' : '还没有成功同步的库存。');
+  wmsPanelState.total = data.total;
+  const pages = Math.max(1, Math.ceil(data.total / 25));
+  $('#wmsPrev').disabled = wmsPanelState.page <= 1;
+  $('#wmsNext').disabled = wmsPanelState.page >= pages;
+  $('#wmsPage').textContent = '第 ' + wmsPanelState.page + ' / ' + pages + ' 页 · ' + data.total + ' 条';
+}
+
+async function loadWmsInventory() {
+  const panel = $('#wmsInventoryPanel');
+  if (panel.hidden || !panel.open) return;
+  const serial = ++wmsPanelState.serial;
+  const warehouseId = teamGateway.warehouseId;
+  clearTimeout(wmsPanelState.timer);
+  try {
+    const [connection, bindings] = await Promise.all([
+      teamGateway.request(WMS_PATH + 'connection/'), teamGateway.request(WMS_PATH + 'bindings/')
+    ]);
+    if (serial !== wmsPanelState.serial) return;
+    const current = bindings.filter(function (item) { return String(item.warehouse_id) === warehouseId; });
+    const binding = current.find(function (item) { return item.enabled; }) || current[0];
+    wmsPanelState.binding = binding;
+    $('#wmsSettings').hidden = !connection.can_configure;
+    $('#wmsDisable').hidden = !binding || !binding.enabled;
+    $('#wmsRowsPanel').hidden = !binding;
+    if (!binding) {
+      $('#wmsStatus').textContent = !connection.connected ? '尚未授权极风 WMS。' :
+        (connection.needs_authorization ? '极风授权已失效，请重新授权。' : '当前 ERP 仓库尚未绑定极风仓库。');
+      return;
+    }
+    const active = binding.last_status === 'queued' || binding.last_status === 'running';
+    $('#wmsSync').hidden = !connection.can_sync || !binding.enabled;
+    $('#wmsSync').disabled = active || connection.needs_authorization;
+    const stateText = !binding.enabled ? '绑定已停用' : connection.needs_authorization ? '需重新授权' :
+      ({ queued: '待同步', running: '同步中', failed: '最近同步失败', complete: '已同步' }[binding.last_status] || '待首次同步');
+    $('#wmsStatus').textContent = '极风仓库 ' + binding.external_code + ' · ' + stateText +
+      (binding.last_success_at ? ' · 最近成功 ' + formatDate(binding.last_success_at, true) : '') +
+      (binding.error ? ' · ' + binding.error : '');
+    const fields = $('#wmsFilterForm').elements;
+    const query = new URLSearchParams({ page: wmsPanelState.page, filter: fields.filter.value, sku: fields.sku.value });
+    const data = await teamGateway.request(WMS_PATH + 'bindings/' + binding.id + '/snapshot/?' + query);
+    if (serial !== wmsPanelState.serial) return;
+    if (!data.rows.length && wmsPanelState.page > 1) {
+      wmsPanelState.page = Math.max(1, Math.ceil(data.total / 25));
+      return loadWmsInventory();
+    }
+    paintWmsRows(data);
+    wmsPanelState.timer = setTimeout(loadWmsInventory, active ? 4000 : 60000);
+  } catch (error) {
+    if (serial !== wmsPanelState.serial) return;
+    $('#wmsStatus').textContent = error.message || '极风库存读取失败。';
+    wmsPanelState.timer = setTimeout(loadWmsInventory, 60000);
+  }
+}
+
+function bindWmsEvents() {
+  const panel = $('#wmsInventoryPanel');
+  panel.addEventListener('toggle', function () {
+    if (panel.open) loadWmsInventory();
+    else {
+      clearTimeout(wmsPanelState.timer);
+      wmsPanelState.serial += 1;
+      $('#wmsAuthorizeForm').elements.token.value = '';
+    }
+  });
+
+  async function perform(control, work, message) {
+    if (wmsPanelState.busy || !wmsPanelState.context) return;
+    const context = wmsPanelState.context;
+    wmsPanelState.busy = true;
+    control.disabled = true;
+    $('#wmsFeedback').textContent = '处理中…';
+    try {
+      await work(context);
+      if (context !== wmsPanelState.context) return;
+      $('#wmsFeedback').textContent = message;
+      await loadWmsInventory();
+    } catch (error) {
+      if (context === wmsPanelState.context) $('#wmsFeedback').textContent = error.message || '极风操作失败。';
+    } finally {
+      wmsPanelState.busy = false;
+      if (control.id !== 'wmsSync') control.disabled = false;
+      else if (context === wmsPanelState.context) loadWmsInventory();
+    }
+  }
+
+  const post = (path, body) => teamGateway.request(WMS_PATH + path, { method: 'POST', body: body });
+  $('#wmsAuthorizeForm').addEventListener('submit', function (event) {
+    event.preventDefault();
+    const fields = event.currentTarget.elements;
+    perform(event.submitter, async function () {
+      const values = { email: fields.email.value, token: fields.token.value };
+      fields.token.value = '';
+      await post('connection/', values);
+      fields.email.value = '';
+    }, '授权成功。');
+  });
+  $('#wmsDiscover').addEventListener('click', function (event) {
+    perform(event.currentTarget, async function (context) {
+      const rows = await teamGateway.request(WMS_PATH + 'warehouses/');
+      if (context !== wmsPanelState.context) return;
+      $('#wmsBindingForm').elements.external_code.replaceChildren(
+        new Option('请选择极风仓库', ''), ...rows.map((row) => new Option(row.name + ' · ' + row.code, row.code))
+      );
+    }, '已读取授权仓库。');
+  });
+  $('#wmsBindingForm').addEventListener('submit', function (event) {
+    event.preventDefault();
+    const code = event.currentTarget.elements.external_code.value;
+    perform(event.submitter, () => post('bindings/', {
+      warehouse_id: teamGateway.warehouseId, external_code: code
+    }), '仓库绑定已保存。');
+  });
+  $('#wmsDisable').addEventListener('click', function (event) {
+    const binding = wmsPanelState.binding;
+    if (!binding) return;
+    perform(event.currentTarget, () => post('bindings/', {
+      warehouse_id: binding.warehouse_id, external_code: binding.external_code, enabled: false
+    }), '仓库绑定已停用。');
+  });
+  $('#wmsMappingForm').addEventListener('submit', function (event) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    perform(event.submitter, async function () {
+      await post('sku-mappings/', { external_sku: form.elements.external_sku.value, erp_sku: form.elements.erp_sku.value });
+      form.reset();
+    }, 'SKU 映射已保存。');
+  });
+  $('#wmsSync').addEventListener('click', function (event) {
+    const binding = wmsPanelState.binding;
+    if (!binding) return;
+    perform(event.currentTarget, () => post('bindings/' + binding.id + '/snapshot/', {}), '同步请求已提交。');
+  });
+  $('#wmsFilterForm').addEventListener('submit', function (event) {
+    event.preventDefault();
+    wmsPanelState.page = 1;
+    loadWmsInventory();
+  });
+  $('#wmsPrev').addEventListener('click', function () {
+    wmsPanelState.page = Math.max(1, wmsPanelState.page - 1);
+    loadWmsInventory();
+  });
+  $('#wmsNext').addEventListener('click', function () {
+    wmsPanelState.page += 1;
+    loadWmsInventory();
+  });
+}
+
 function renderInventory() {
+  renderWmsPanel();
   let products = ownProducts(state, true).filter(function (product) {
     // A deleted/missing balance is still a valid SKU master.  Keep it visible so
     // the operator can see the SKU and recreate/adjust its stock deliberately.
@@ -5113,6 +5302,7 @@ async function handleAction(action, id) {
 }
 
 function bindEvents() {
+  bindWmsEvents();
   document.addEventListener('click', function (event) {
     const sideLink = event.target.closest('[data-side-link]');
     if (sideLink) return handleSideLink(sideLink);
