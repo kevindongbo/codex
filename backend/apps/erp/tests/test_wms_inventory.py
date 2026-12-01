@@ -11,8 +11,10 @@ from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from apps.erp.models import Membership, Organization, Product, SKU, StockBalance, StockLedger, Warehouse
-from apps.erp.wms_client import INVENTORY, WAREHOUSES, WmsError
+from apps.erp.models import (
+    Membership, Organization, Product, SalesOrder, SalesOrderLine, SKU, StockBalance, StockLedger, StockReservation, Warehouse,
+)
+from apps.erp.wms_client import INVENTORY, ORDERS, WAREHOUSES, WmsError
 from apps.erp.wms_inventory import pull_inventory
 from apps.erp.wms_models import WmsInventoryConnection, WmsInventoryBatch
 
@@ -24,10 +26,10 @@ def grant(access="test-access"):
     }
 
 
-def wms_row(sku, total=15, available=14, error=None):
+def wms_row(sku, total=15, available=14, error=None, locked=None):
     return {
         "sku": sku, "skuNo": "test-code", "totalNum": total, "availableNum": available,
-        "lockedNum": total - available, "nonGoodNum": 0, "errorMsg": error,
+        "lockedNum": total - available if locked is None else locked, "nonGoodNum": 0, "errorMsg": error,
     }
 
 
@@ -59,6 +61,8 @@ class WmsInventoryTests(TestCase):
         self.assertEqual(user_id, "12")
         if path == WAREHOUSES:
             return [{"code": "JACSTAR", "name": "Malaysia", "isAuth": True}], "warehouse-request"
+        if path == ORDERS:
+            return {"pageNo": 1, "pageSize": 100, "totalPage": 0, "totalSize": 0, "rows": []}, "order-request"
         self.assertEqual(path, INVENTORY)
         self.assertEqual(body["warehouse"], "JACSTAR")
         self.assertIn(access_token, {"test-access", "refreshed-access"})
@@ -137,12 +141,18 @@ class WmsInventoryTests(TestCase):
         membership = Membership.objects.create(organization=self.org, user=worker, role=Membership.Role.WAREHOUSE)
         self.client.force_authenticate(worker)
         path = self.api + f"bindings/{binding}/snapshot/"
+        overview = self.api + f"warehouse/{self.warehouse.pk}/overview/"
+        orders = self.api + f"bindings/{binding}/orders/"
         self.assertEqual(self.client.get(path).status_code, 404)
+        self.assertEqual(self.client.get(overview).status_code, 404)
+        self.assertEqual(self.client.get(orders).status_code, 404)
         self.assertEqual(self.client.post(path, {}, format="json").status_code, 404)
         self.assertEqual(self.client.get(self.api + "warehouses/").status_code, 403)
         self.assertEqual(self.client.post(self.api + "connection/", {}, format="json").status_code, 403)
         membership.authorized_warehouses.add(self.warehouse)
         self.assertEqual(self.client.get(path).status_code, 200)
+        self.assertEqual(self.client.get(overview).data["stock"], {"total": None, "available": None, "locked": None})
+        self.assertEqual(self.client.get(orders).status_code, 200)
         self.assertEqual(self.client.post(path, {}, format="json").status_code, 202)
 
     def test_explicit_mapping_reports_collision_instead_of_combining_stock(self):
@@ -156,3 +166,90 @@ class WmsInventoryTests(TestCase):
         data = self.client.get(self.api + f"bindings/{binding}/snapshot/?filter=review").data
         self.assertEqual({row["status"] for row in data["rows"]}, {"mapping_conflict"})
         self.assertEqual(data["total"], 2)
+
+    def test_warehouse_overview_compares_lock_even_with_equal_on_hand_and_available(self):
+        binding = self._connect_and_bind()
+        self.balance.on_hand, self.balance.reserved = 15, 1
+        self.balance.save()
+
+        def inventory_query(path, **kwargs):
+            if path == INVENTORY:
+                return {"page": {
+                    "pageNo": 1, "pageSize": 1, "totalPage": 1, "totalSize": 1,
+                    "rows": [wms_row(self.sku.code, locked=2)],
+                }}, "inventory-request"
+            return self._query(path, **kwargs)
+
+        with patch("apps.erp.wms_client.WmsClient.query", side_effect=inventory_query):
+            pull_inventory(binding, source="manual")
+        response = self.client.get(self.api + f"warehouse/{self.warehouse.pk}/overview/")
+        self.assertTrue(response.data["bound"])
+        self.assertEqual(response.data["stock"], {"total": 15, "available": 14, "locked": 2})
+        self.assertEqual(response.data["rows"][0]["status"], "difference")
+        self.assertEqual(response.data["rows"][0]["erp"]["reserved"], "1.000")
+        self.assertFalse(StockLedger.objects.exists())
+
+    def test_order_snapshot_matches_scoped_reservations_and_terminal_orders(self):
+        binding = self._connect_and_bind()
+        active = SalesOrder.objects.create(
+            organization=self.org, warehouse=self.warehouse, number="ERP1", external_ref="SHOP1", status="allocated",
+        )
+        line = SalesOrderLine.objects.create(order=active, sku=self.sku, quantity=1, quantity_reserved=1)
+        StockReservation.objects.create(
+            organization=self.org, warehouse=self.warehouse, order_line=line, sku=self.sku, quantity=1, idempotency_key="erp1",
+        )
+        pending = SalesOrder.objects.create(
+            organization=self.org, warehouse=self.warehouse, number="ERP2", external_ref="SHOP2", status="ready",
+        )
+        SalesOrderLine.objects.create(order=pending, sku=self.sku, quantity=1)
+        closed = SalesOrder.objects.create(
+            organization=self.org, warehouse=self.warehouse, number="ERP3", external_ref="SHOP3", status="shipped",
+        )
+        SalesOrderLine.objects.create(order=closed, sku=self.sku, quantity=1, quantity_shipped=1)
+        foreign = Warehouse.objects.create(organization=self.org, code="OTHER", name="Other warehouse")
+        SalesOrder.objects.create(organization=self.org, warehouse=foreign, number="ERP4", external_ref="SHOP4")
+        rows = [{
+            "warehouse": warehouse, "orderNo": f"WMS{i}", "platformOrderNo": f"SHOP{i}",
+            "status": status, "skuList": [{"sku": self.sku.code, "num": 1}], "trackingNo": "private-example",
+        } for i, warehouse, status in [(1, "JACSTAR", 3), (2, "JACSTAR", 3), (3, "JACSTAR", 7), (4, "JACSTAR", 8), (5, "OTHER", 6)]]
+
+        def order_query(path, **kwargs):
+            if path != ORDERS:
+                return self._query(path, **kwargs)
+            body = kwargs["body"]
+            self.assertIn("beginTime", body)
+            number = body["pageNo"]
+            return {
+                "pageNo": number, "pageSize": 3, "totalPage": 2, "totalSize": 5,
+                "rows": rows[(number - 1) * 3:number * 3],
+            }, "test-order-request"
+
+        with patch("apps.erp.wms_client.WmsClient.query", side_effect=order_query):
+            pull_inventory(binding, source="manual")
+        url = self.api + f"bindings/{binding}/orders/"
+        response = self.client.get(url, {"filter": "all", "search": self.sku.code})
+        self.assertEqual(response.status_code, 200)
+        results = {row["wms_number"]: row for row in response.data["rows"]}
+        self.assertEqual({key: row["result"] for key, row in results.items()}, {
+            "WMS1": "reservation_candidate", "WMS2": "reservation_difference",
+            "WMS3": "terminal_match", "WMS4": "missing_erp_order",
+        })
+        self.assertEqual(results["WMS1"]["erp_reserved"], "1")
+        self.assertIsNone(results["WMS4"]["erp_reserved"])
+        self.assertEqual(self.client.get(url).data["total"], 2)
+        self.assertNotIn("private-example", str(response.data))
+        self.assertEqual(StockReservation.objects.count(), 1)
+        self.assertFalse(StockLedger.objects.exists())
+
+    def test_order_error_does_not_discard_fresh_inventory(self):
+        binding = self._connect_and_bind()
+
+        def failure(path, **kwargs):
+            if path == ORDERS:
+                raise WmsError("invalid_order_page")
+            return self._query(path, **kwargs)
+
+        with patch("apps.erp.wms_client.WmsClient.query", side_effect=failure):
+            batch = pull_inventory(binding, source="manual")
+        self.assertEqual(batch.status, "complete")
+        self.assertEqual(self.client.get(self.api + f"bindings/{binding}/orders/").data["error"], "invalid_order_page")

@@ -13,6 +13,7 @@ from .secure_config import decrypt_secret, encrypt_secret
 from .services import write_audit
 from .wms_client import INVENTORY, WAREHOUSES, WmsClient, WmsError
 from .wms_models import WmsInventoryBatch, WmsInventoryConnection, WmsInventoryRow, WmsSkuMapping, WmsWarehouseBinding
+from .wms_orders import pull_orders
 
 logger = logging.getLogger(__name__)
 PAGE_SIZE = 50
@@ -260,7 +261,7 @@ def _claim(binding_id, source):
 
 
 @transaction.atomic
-def _publish(binding_id, batch, rows, pages, request_id):
+def _publish(binding_id, batch, rows, pages, request_id, order_snapshot):
     binding = WmsWarehouseBinding.objects.select_for_update().get(pk=binding_id)
     batch.refresh_from_db()
     if (
@@ -276,14 +277,28 @@ def _publish(binding_id, batch, rows, pages, request_id):
     batch.request_id = request_id
     batch.save(update_fields=["status", "finished_at", "page_count", "row_count", "request_id", "updated_at"])
     binding.current_batch = batch
-    binding.save(update_fields=["current_batch", "updated_at"])
+    binding.order_snapshot = order_snapshot
+    binding.save(update_fields=["current_batch", "order_snapshot", "updated_at"])
+
+
+def _pull_order_snapshot(binding, batch):
+    client = WmsClient()
+    try:
+        return pull_orders(
+            binding.external_code,
+            lambda path, body: query(binding.connection, client, path, body),
+            deadline=min(timezone.now() + timedelta(minutes=2), batch.started_at + LEASE - timedelta(minutes=2)),
+        )
+    except WmsError as exc:
+        return {"error": exc.code, "request_id": exc.request_id}
 
 
 def pull_inventory(binding_id, *, source):
     binding, batch = _claim(binding_id, source)
     try:
         rows, pages, request_id = _pull(binding, batch)
-        _publish(binding.pk, batch, rows, pages, request_id)
+        order_snapshot = _pull_order_snapshot(binding, batch)
+        _publish(binding.pk, batch, rows, pages, request_id, order_snapshot)
     except Exception as exc:
         error = exc if isinstance(exc, WmsError) else WmsError("internal_error")
         WmsInventoryBatch.objects.filter(pk=batch.pk, status=WmsInventoryBatch.Status.RUNNING).update(
@@ -322,7 +337,9 @@ def reconciliation(binding):
             "erp_sku": sku.code if sku else None,
             "status": status,
             "wms": {field: getattr(row, field) for field in QUANTITIES} if row else None,
-            "erp": {"on_hand": str(balance.on_hand), "available": str(balance.available)} if balance else None,
+            "erp": {
+                "on_hand": str(balance.on_hand), "reserved": str(balance.reserved), "available": str(balance.available),
+            } if balance else None,
         }
 
     result = []
@@ -340,7 +357,7 @@ def reconciliation(binding):
             status = "mapping_conflict"
         elif balance is None:
             status = "missing_balance"
-        elif balance.on_hand != row.total or balance.available != row.available:
+        elif balance.on_hand != row.total or balance.available != row.available or balance.reserved != row.locked:
             status = "difference"
         else:
             status = "matched"

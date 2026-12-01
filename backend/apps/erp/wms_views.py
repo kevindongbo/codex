@@ -13,6 +13,7 @@ from .services import write_audit
 from .wms_client import WmsClient, WmsError
 from .wms_inventory import authorized_warehouses, connect, queue_inventory, reconciliation
 from .wms_models import WmsInventoryBatch, WmsInventoryConnection, WmsSkuMapping, WmsWarehouseBinding
+from .wms_orders import ORDER_DAYS, reconcile_orders
 
 MESSAGES = {
     "not_configured": "请先在服务器配置极风 WMS 请求地址和开发者凭证。",
@@ -72,6 +73,12 @@ class SnapshotQuery(serializers.Serializer):
     page_size = serializers.IntegerField(min_value=10, max_value=100, default=25)
     filter = serializers.ChoiceField(choices=["all", "matched", "difference", "review"], default="all")
     sku = serializers.CharField(max_length=160, required=False, allow_blank=True)
+
+
+class OrderSnapshotQuery(serializers.Serializer):
+    page = serializers.IntegerField(min_value=1, default=1)
+    search = serializers.CharField(max_length=160, required=False, allow_blank=True)
+    filter = serializers.ChoiceField(choices=["all", "review", "open"], default="review")
 
 
 class WmsView(APIView):
@@ -238,3 +245,58 @@ class SnapshotView(WmsView):
         binding = get_object_or_404(self.allowed_bindings(), pk=binding_id)
         batch = queue_inventory(binding.pk)
         return Response({"batch_id": batch.pk, "status": batch.status}, status=status.HTTP_202_ACCEPTED)
+
+
+class WarehouseInventoryOverviewView(WmsView):
+    def get(self, request, warehouse_id):
+        allowed = allowed_warehouse_ids(request.user, self.membership, self.organization)
+        warehouses = Warehouse.objects.filter(organization=self.organization, active=True)
+        if allowed is not None:
+            warehouses = warehouses.filter(pk__in=allowed)
+        get_object_or_404(warehouses, pk=warehouse_id)
+        binding = self.allowed_bindings().filter(
+            warehouse_id=warehouse_id, warehouse__active=True, enabled=True,
+        ).first()
+        if not binding:
+            return Response({"bound": False})
+        rows = reconciliation(binding)
+        wms_rows = [row["wms"] for row in rows if row["wms"] is not None]
+        stock = {}
+        for key in ("total", "available", "locked"):
+            values = [row[key] for row in wms_rows]
+            stock[key] = sum(values) if binding.current_batch_id and None not in values else None
+        return Response({
+            "bound": True,
+            "binding_id": binding.pk,
+            "external_code": binding.external_code,
+            "snapshot_id": binding.current_batch_id,
+            "captured_at": binding.current_batch.finished_at if binding.current_batch_id else None,
+            "stock": stock,
+            "rows": rows,
+            "last_status": binding.batches.order_by("-created_at").values_list("status", flat=True).first(),
+        })
+
+
+class OrderSnapshotView(WmsView):
+    def get(self, request, binding_id):
+        binding = get_object_or_404(self.allowed_bindings(), pk=binding_id, enabled=True, warehouse__active=True)
+        parsed = OrderSnapshotQuery(data=request.query_params)
+        parsed.is_valid(raise_exception=True)
+        snapshot = binding.order_snapshot
+        result = {"days": ORDER_DAYS, "from": snapshot.get("from"), "to": snapshot.get("to"), "total": 0, "rows": []}
+        if not snapshot.get("to"):
+            result["error"] = snapshot.get("error")
+            return Response(result)
+        rows = reconcile_orders(binding, reconciliation(binding))
+        selected = parsed.validated_data
+        query = selected.get("search", "").casefold()
+        if query:
+            fields = ("wms_number", "erp_number", "platform_number", "wms_sku", "erp_sku")
+            rows = [row for row in rows if any(query in (row[field] or "").casefold() for field in fields)]
+        if selected["filter"] == "review":
+            rows = [row for row in rows if row["result"] not in {"terminal_match", "reservation_candidate"}]
+        elif selected["filter"] == "open":
+            rows = [row for row in rows if row["wms_status"] not in {7, 9}]
+        start = (selected["page"] - 1) * 25
+        result.update(total=len(rows), rows=rows[start:start + 25])
+        return Response(result)

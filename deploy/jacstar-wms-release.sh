@@ -4,7 +4,7 @@ set +x
 set -Eeuo pipefail
 umask 077
 
-branch=codex/release-jacstar-wms-inventory-20261201
+branch=codex/jacstar-main-inventory-reconciliation-20261201
 app=${DONGBO_APP_DIR:-/opt/dongbo/app}
 python=${DONGBO_PYTHON:-/opt/dongbo/venv/bin/python}
 service=${DONGBO_SERVICE:-dongbo-erp.service}
@@ -15,7 +15,6 @@ worker=dongbo-wms-inventory.service
 timer=dongbo-wms-inventory.timer
 config=/etc/dongbo/jfwms.env
 timetable=dongbo-timetable-worker.service
-dropin="/etc/systemd/system/$service.d/60-jfwms.conf"
 backup=''
 old=''
 changed=0
@@ -81,14 +80,18 @@ verify_assets() {
 }
 
 stop_sync() {
-  if [[ -f "/etc/systemd/system/$timer" ]]; then systemctl disable --now "$timer"; fi
-  if [[ -f "/etc/systemd/system/$worker" ]]; then systemctl stop "$worker"; fi
+  systemctl stop "$timer"
+  systemctl stop "$worker"
 }
 
 start_web() {
   systemctl start "$service" || return 1
   if ((resume_timetable)); then systemctl start "$timetable" || return 1; fi
   health
+}
+
+start_sync() {
+  systemctl start "$timer" && systemctl is-active --quiet "$timer"
 }
 
 recover() {
@@ -101,50 +104,14 @@ recover() {
     systemctl stop "$service"
     if ((resume_timetable)); then systemctl stop "$timetable"; fi
     if ((!changed)) || { git_app switch --detach "$old" && public_build; }; then
-      if start_web; then printf 'Previous application verified: %s\n' "$old" >&2; fi
+      if start_web && verify_assets "$old" && start_sync; then
+        printf 'Previous application and WMS timer verified: %s\n' "$old" >&2
+      else
+        printf 'Automatic recovery could not verify the previous application and WMS timer.\n' >&2
+      fi
     fi
   fi
   exit "$rc"
-}
-
-install_units() {
-  install -d -m 0755 "/etc/systemd/system/$service.d"
-  umask 022
-  cat > "$dropin" <<EOF
-[Service]
-EnvironmentFile=-$config
-EOF
-  cat > "/etc/systemd/system/$worker" <<EOF
-[Unit]
-Description=Dongbo ERP JFWMS inventory reconciliation
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=oneshot
-User=$service_user
-WorkingDirectory=$app/backend
-EnvironmentFile=$app/.env
-EnvironmentFile=-/etc/dongbo/scheduling.env
-EnvironmentFile=-$config
-ExecStart=$python $app/backend/manage.py sync_wms_inventory
-TimeoutStartSec=20min
-EOF
-  cat > "/etc/systemd/system/$timer" <<EOF
-[Unit]
-Description=Process inventory requests and refresh due WMS warehouses
-
-[Timer]
-OnBootSec=30s
-OnUnitInactiveSec=60s
-AccuracySec=5s
-Unit=$worker
-
-[Install]
-WantedBy=timers.target
-EOF
-  umask 077
-  systemctl daemon-reload
 }
 
 rollback() {
@@ -164,7 +131,8 @@ rollback() {
   public_build
   start_web
   verify_assets "$previous"
-  printf 'Restored application %s. WMS job stopped. Database backup retained in %s.\n' "$previous" "$backup"
+  start_sync
+  printf 'Restored application %s and WMS timer. Database backup retained in %s.\n' "$previous" "$backup"
 }
 
 if [[ "${1:-}" == rollback ]]; then
@@ -178,10 +146,12 @@ git_app fetch origin "$branch"
 [[ "$(git_app rev-parse FETCH_HEAD)" == "$target" ]] || fail 'Remote SHA differs from the specified SHA.'
 old=$(git_app rev-parse HEAD)
 git_app merge-base --is-ancestor "$old" "$target" || fail 'Server checkout has diverged. Reconcile branches before deploying.'
-git_app merge-base --is-ancestor 4f725f5e41f0a6dbbdb562c615a980fd5a3cb5b6 "$old" || fail 'The server is outside the verified WMS release baseline.'
+git_app merge-base --is-ancestor 2c56735251e0c7aa242509d108189d0efa981615 "$old" || fail 'Install the verified WMS baseline before this release.'
 [[ -z "$(git_app diff --name-only "$old" "$target" -- backend/requirements.txt)" ]] || fail 'Dependencies changed. Prepare the virtualenv separately.'
 nginx -t
 health
+systemctl is-enabled --quiet "$timer"
+systemctl is-active --quiet "$timer"
 manage_as "$service_user" "$python" manage.py migrate --check
 db_info=$(manage_as "$service_user" "$python" manage.py shell -c \
   'from django.db import connection; d=connection.settings_dict; assert connection.vendor=="postgresql" and d.get("HOST","") in ("","localhost","127.0.0.1","/var/run/postgresql") and str(d.get("PORT") or "5432")=="5432"; c=connection.cursor(); c.execute("SELECT current_database(), current_user"); print(" ".join(c.fetchone()))')
@@ -208,19 +178,12 @@ public_build
 manage_as "$service_user" "$python" manage.py check
 manage_as "$service_user" "$python" manage.py makemigrations --check --dry-run
 # Validate the upgrade plan before using the elevated local migration role.
-manage_as "$service_user" "$python" manage.py shell -c 'from django.db import connection; from django.db.migrations.executor import MigrationExecutor; e=MigrationExecutor(connection); p=e.migration_plan(e.loader.graph.leaf_nodes()); assert all(m.app_label=="erp" and m.name=="0041_wms_inventory" and not backwards for m, backwards in p), "Unexpected pending migration"'
+manage_as "$service_user" "$python" manage.py shell -c 'from django.db import connection; from django.db.migrations.executor import MigrationExecutor; e=MigrationExecutor(connection); p=e.migration_plan(e.loader.graph.leaf_nodes()); assert all(m.app_label=="erp" and m.name=="0042_wms_order_snapshot" and not backwards for m, backwards in p), "Unexpected pending migration"'
 manage_as postgres env "DATABASE_URL=postgresql:///$db?host=/var/run/postgresql" "$python" manage.py migrate --noinput
-runuser -u postgres -- psql --dbname="$db" --set=ON_ERROR_STOP=1 --set="app_role=$db_role" <<'SQL'
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
-  erp_wmsinventorybatch, erp_wmsinventoryconnection, erp_wmsinventoryrow,
-  erp_wmsskumapping, erp_wmswarehousebinding TO :"app_role";
-SQL
 manage_as "$service_user" "$python" manage.py migrate --check
-install_units
 start_web
 verify_assets "$target"
-systemctl enable --now "$timer"
-systemctl is-active --quiet "$timer"
+start_sync
 trap - ERR
 printf 'Verified ERP release %s\nBackup: %s\nWMS timer: active\n' "$target" "$backup"
-printf 'Authorize WMS and bind the warehouse in ERP, then verify a known SKU.\n'
+printf 'The next scheduled warehouse sync will populate order reconciliation.\n'

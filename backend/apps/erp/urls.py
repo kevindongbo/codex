@@ -53,6 +53,8 @@ urlpatterns = [
     path("wms-inventory/bindings/", wms_views.BindingsView.as_view()),
     path("wms-inventory/sku-mappings/", wms_views.MappingView.as_view()),
     path("wms-inventory/bindings/<uuid:binding_id>/snapshot/", wms_views.SnapshotView.as_view()),
+    path("wms-inventory/warehouse/<uuid:warehouse_id>/overview/", wms_views.WarehouseInventoryOverviewView.as_view()),
+    path("wms-inventory/bindings/<uuid:binding_id>/orders/", wms_views.OrderSnapshotView.as_view()),
     path("profit-calculator/v2/", include("apps.erp.market_urls")),
     path("scheduling/", include("apps.erp.scheduling_urls")),
     path("health/", views.health, name="health"),

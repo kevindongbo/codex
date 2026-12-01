@@ -13,6 +13,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 WAREHOUSES = "/api/warehouse/getList"
 INVENTORY = "/api/inventory/queryInventory"
+ORDERS = "/api/order/page"
 
 
 class WmsError(Exception):

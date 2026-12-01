@@ -21,6 +21,7 @@ class WmsWarehouseBinding(OrganizationScopedModel):
     warehouse = models.ForeignKey("erp.Warehouse", on_delete=models.PROTECT)
     external_code = models.CharField(max_length=80)
     enabled = models.BooleanField(default=True)
+    order_snapshot = models.JSONField(default=dict, blank=True)
     current_batch = models.ForeignKey(
         "erp.WmsInventoryBatch", null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
     )

@@ -1928,11 +1928,18 @@ function renderWarehouseSummary() {
   const openPurchases = state.purchaseOrders.filter(function (item) { return isCurrentWarehouseRecord(item) && isPurchaseOpen(item); }).length;
   const pendingOrders = state.salesOrders.filter(function (item) { return isCurrentWarehouseRecord(item) && !['shipped', 'cancelled'].includes(item.status); }).length;
   setText('#warehouseTransitTotal', transit);
-  setText('#warehouseInStockTotal', onHand);
-  setText('#warehouseAvailableTotal', Math.max(0, onHand - reserved));
+  const wms = currentWmsOverview();
+  setText('#warehouseInStockTotal', wms ? (wms.stock.total ?? '—') : onHand);
+  setText('#warehouseAvailableTotal', wms ? (wms.stock.available ?? '—') : Math.max(0, onHand - reserved));
+  setText('#warehouseStockSource', wms
+    ? '极风 ' + wms.external_code + (wms.captured_at ? ' · ' + formatDate(wms.captured_at, true) : ' · 等待同步')
+      + (wmsOverview.failed || wms.last_status === 'failed' ? ' · 最新读取失败' : '')
+    : 'ERP 账面库存' + (wmsOverview.failed ? ' · 极风读取失败' : ''));
   setText('#warehousePendingOrderTotal', pendingOrders);
   setText('#warehouseTransitFoot', openPurchases + ' 张未完成采购单');
-  setText('#warehouseReservedFoot', '已锁定 ' + reserved + ' 件');
+  setText('#warehouseReservedFoot', wms
+    ? '极风锁定 ' + (wms.stock.locked ?? '—') + ' 件 · ERP 锁定 ' + reserved + ' 件'
+    : 'ERP 已锁定 ' + reserved + ' 件');
   setText('#warehouseValueFoot', warehouseValueText());
   setText('#purchaseTabCount', openPurchases);
   setText('#inventoryTabCount', owns.filter(function (item) { return balanceFor(item.id).onHand > 0; }).length);
@@ -2062,7 +2069,7 @@ function paintWmsRows(data) {
     const erp = row.erp || {};
     const wms = row.wms || {};
     return '<tr>' + [
-      row.external_sku, row.erp_sku, erp.on_hand, erp.available,
+      row.external_sku, row.erp_sku, erp.on_hand, erp.reserved, erp.available,
       wms.total, wms.available, wms.locked, wms.non_good, wms.in_transit, wms.pending_listing,
       WMS_ROW_LABELS[row.status] || '待核对'
     ].map(function (value) {
@@ -2116,6 +2123,7 @@ async function loadWmsInventory() {
       return loadWmsInventory();
     }
     paintWmsRows(data);
+    if (active === false && data.snapshot_id !== currentWmsOverview()?.snapshot_id && wmsOverview.key) loadWmsOverview();
     wmsPanelState.timer = setTimeout(loadWmsInventory, active ? 4000 : 60000);
   } catch (error) {
     if (serial !== wmsPanelState.serial) return;
@@ -2215,34 +2223,214 @@ function bindWmsEvents() {
     wmsPanelState.page += 1;
     loadWmsInventory();
   });
+  bindWmsOrderEvents();
+}
+
+const wmsOverview = { key: '', data: null, timer: null, generation: 0, loading: false, failed: false };
+
+function wmsOverviewKey() {
+  return teamAuthenticated() && state.ui.module === 'warehouse' && state.ui.warehouseTab === 'inventory' && teamGateway.warehouseId
+    ? teamGateway.organizationId + ':' + teamGateway.warehouseId : '';
+}
+
+function currentWmsOverview() {
+  return wmsOverview.key === wmsOverviewKey() && wmsOverview.data?.bound ? wmsOverview.data : null;
+}
+
+function watchWmsOverview() {
+  const key = wmsOverviewKey();
+  if (key !== wmsOverview.key) {
+    clearTimeout(wmsOverview.timer);
+    Object.assign(wmsOverview, { key: key, data: null, timer: null, loading: false, failed: false });
+    wmsOverview.generation += 1;
+  }
+  if (key && !wmsOverview.timer && !wmsOverview.loading) loadWmsOverview();
+}
+
+async function loadWmsOverview() {
+  clearTimeout(wmsOverview.timer);
+  const key = wmsOverviewKey();
+  if (!key || key !== wmsOverview.key) return;
+  const generation = ++wmsOverview.generation;
+  wmsOverview.loading = true;
+  try {
+    const result = await teamGateway.request(WMS_PATH + 'warehouse/' + encodeURIComponent(teamGateway.warehouseId) + '/overview/');
+    if (generation !== wmsOverview.generation || key !== wmsOverviewKey()) return;
+    wmsOverview.data = result;
+    wmsOverview.failed = false;
+    renderWmsOrderContext();
+  } catch (_) {
+    if (generation !== wmsOverview.generation || key !== wmsOverviewKey()) return;
+    wmsOverview.failed = true;
+  } finally {
+    if (generation === wmsOverview.generation && key === wmsOverviewKey()) {
+      wmsOverview.loading = false;
+      wmsOverview.timer = setTimeout(loadWmsOverview, 60000);
+      renderWarehouseSummary();
+      renderInventory();
+    }
+  }
+}
+
+function wmsStockCell(value, erpValue, className, bound) {
+  const text = value == null ? '—' : escapeHtml(String(value));
+  const main = className ? '<span class="stock-number ' + className + '">' + text + '</span>' : text;
+  if (!bound) return main;
+  const caption = value == null ? '极风待核对' : '极风';
+  return main + '<small class="wms-main-source">' + caption +
+    (erpValue == null ? '' : ' · ERP ' + escapeHtml(String(erpValue))) + '</small>';
+}
+
+function wmsAdditionalRows(overview, seen) {
+  if (!overview || inventoryFilter === 'low') return '';
+  const needle = typeof searchTerm === 'string' ? searchTerm : '';
+  return overview.rows.filter(function (row) {
+    return row.external_sku && row.wms && !seen.has(row.external_sku) &&
+      (!needle || [row.external_sku, row.erp_sku].some(function (value) { return String(value || '').toLowerCase().includes(needle); }));
+  }).map(function (row) {
+    return '<tr><td>极风仓库商品</td><td>' + escapeHtml(row.external_sku) + '</td><td>' +
+      wmsStockCell(row.wms.total, null, 'instock', true) + '</td><td>' +
+      wmsStockCell(row.wms.locked, null, '', true) + '</td><td>' +
+      wmsStockCell(row.wms.available, null, 'instock', true) + '</td><td>—</td><td>—</td><td>—</td><td>' +
+      escapeHtml(WMS_ROW_LABELS[row.status] || '待核对') + '</td><td>—</td></tr>';
+  }).join('');
+}
+
+const wmsOrderPanel = { binding: '', page: 1, serial: 0, snapshot: null };
+const WMS_ORDER_RESULTS = {
+  order_conflict: '订单号匹配冲突', missing_erp_order: 'ERP 缺少对应订单', missing_sku: 'SKU 待匹配',
+  missing_erp_line: 'ERP 缺少对应 SKU', missing_wms_line: '极风订单缺少对应 SKU',
+  missing_wms_items: '极风未返回商品明细',
+  missing_wms_order: '本次范围内未匹配到极风单', quantity_difference: '订单件数有差异',
+  status_difference: '履约或锁定状态有差异', review_status: '极风状态待确认',
+  terminal_match: '出库或取消核对一致', reservation_candidate: 'ERP 锁定等于极风订单件数',
+  reservation_difference: 'ERP 锁定与极风订单件数有差异',
+};
+const WMS_ORDER_STATES = {
+  1: '待移货', 2: '待生成', 3: '待拣货', 4: '待包装', 5: '包装中', 6: '待发货',
+  7: '已发货', 8: '异常', 9: '已取消', 10: '获取中', 11: '获取失败',
+};
+const ERP_ORDER_STATES_FOR_WMS = {
+  draft: '草稿', ready: '待锁库', allocated: '已锁库', picking: '拣货中',
+  verified: '已复核', shipped: '已出库', cancelled: '已取消',
+};
+
+function renderWmsOrderContext() {
+  const panel = $('#wmsOrdersPanel');
+  const overview = currentWmsOverview();
+  const binding = overview?.binding_id || '';
+  panel.hidden = !binding;
+  if (binding !== wmsOrderPanel.binding) {
+    Object.assign(wmsOrderPanel, { binding: binding, page: 1, snapshot: null, serial: wmsOrderPanel.serial + 1 });
+    $('#wmsOrderRows').replaceChildren();
+    $('#wmsOrderStatus').textContent = '';
+    $('#wmsOrderPrev').disabled = true;
+    $('#wmsOrderNext').disabled = true;
+  }
+  if (binding && panel.open && wmsOrderPanel.snapshot !== overview.snapshot_id) {
+    wmsOrderPanel.snapshot = overview.snapshot_id;
+    loadWmsOrders();
+  }
+}
+
+async function loadWmsOrders() {
+  const binding = wmsOrderPanel.binding;
+  if (!binding || !$('#wmsOrdersPanel').open) return;
+  const serial = ++wmsOrderPanel.serial;
+  const fields = $('#wmsOrderFilter').elements;
+  const query = new URLSearchParams({ page: wmsOrderPanel.page, filter: fields.filter.value, search: fields.search.value });
+  $('#wmsOrderStatus').textContent = '正在读取订单核对结果…';
+  try {
+    const data = await teamGateway.request(WMS_PATH + 'bindings/' + binding + '/orders/?' + query);
+    if (serial !== wmsOrderPanel.serial) return;
+    const last = Math.max(1, Math.ceil(data.total / 25));
+    if (wmsOrderPanel.page > last) {
+      wmsOrderPanel.page = last;
+      return loadWmsOrders();
+    }
+    $('#wmsOrderRows').innerHTML = data.rows.map(function (row) {
+      return '<tr>' + [
+        row.wms_number, row.platform_number, row.erp_number, WMS_ORDER_STATES[row.wms_status] || row.wms_status,
+        ERP_ORDER_STATES_FOR_WMS[row.erp_status], row.wms_sku, row.erp_sku, row.wms_ordered, row.erp_reserved,
+        WMS_ORDER_RESULTS[row.result],
+      ].map(value => '<td>' + escapeHtml(value == null || value === '' ? '—' : String(value)) + '</td>').join('') + '</tr>';
+    }).join('');
+    $('#wmsOrderPrev').disabled = wmsOrderPanel.page <= 1;
+    $('#wmsOrderNext').disabled = wmsOrderPanel.page >= last;
+    $('#wmsOrderStatus').textContent = data.error ? '极风订单同步失败（' + data.error + '）' :
+      data.to ? '订单范围 ' + formatDate(data.from, true) + ' 至 ' + formatDate(data.to, true) +
+        ' · ' + data.total + ' 条 SKU 明细 · 第 ' + wmsOrderPanel.page + ' / ' + last + ' 页' :
+        '等待首次订单同步';
+  } catch (_) {
+    if (serial === wmsOrderPanel.serial) {
+      $('#wmsOrderRows').replaceChildren();
+      $('#wmsOrderStatus').textContent = '读取订单核对结果失败';
+      wmsOrderPanel.snapshot = null;
+    }
+  }
+}
+
+function bindWmsOrderEvents() {
+  $('#wmsOrdersPanel').addEventListener('toggle', function () {
+    if (this.open) {
+      wmsOrderPanel.snapshot = currentWmsOverview()?.snapshot_id;
+      loadWmsOrders();
+    } else wmsOrderPanel.serial += 1;
+  });
+  $('#wmsOrderFilter').addEventListener('submit', function (event) {
+    event.preventDefault();
+    wmsOrderPanel.page = 1;
+    loadWmsOrders();
+  });
+  $('#wmsOrderPrev').addEventListener('click', function () { wmsOrderPanel.page -= 1; loadWmsOrders(); });
+  $('#wmsOrderNext').addEventListener('click', function () { wmsOrderPanel.page += 1; loadWmsOrders(); });
 }
 
 function renderInventory() {
   renderWmsPanel();
+  watchWmsOverview();
+  renderWmsOrderContext();
+  const overview = currentWmsOverview();
+  const bySku = new Map((overview?.rows || []).filter(function (row) {
+    return row.wms && ['matched', 'difference', 'missing_balance'].includes(row.status);
+  }).map(function (row) { return [row.erp_sku, row]; }));
+  const seen = new Set();
   let products = ownProducts(state, true).filter(function (product) {
-    // A deleted/missing balance is still a valid SKU master.  Keep it visible so
-    // the operator can see the SKU and recreate/adjust its stock deliberately.
-    // Filtering it here made the whole inventory page look empty after a balance
-    // was deleted, even though other inventory data still existed.
-    return (product.status !== 'draft' || hasBusinessReferences(product.id)) && (!product.needsReview || hasBusinessReferences(product.id)) && searchMatches(product);
+    return (product.status !== 'draft' || hasBusinessReferences(product.id)) && (!product.needsReview || hasBusinessReferences(product.id)) && searchMatches(product, bySku.get(product.sku)?.external_sku);
   });
   if (inventoryFilter === 'low') {
-    products = products.filter(function (product) { return product.status === 'active' && availableFor(product.id) < integer(product.safetyStock); });
+    products = products.filter(function (product) {
+      const available = overview ? bySku.get(product.sku)?.wms.available : availableFor(product.id);
+      return product.status === 'active' && available != null && available < integer(product.safetyStock);
+    });
   }
-  $('#warehouseRows').innerHTML = products.map(function (product) {
+  const rows = products.map(function (product) {
     const balance = balanceFor(product.id);
-    const available = Math.max(0, balance.onHand - balance.reserved);
-    const low = available < integer(product.safetyStock);
+    const localAvailable = Math.max(0, balance.onHand - balance.reserved);
+    const row = bySku.get(product.sku);
+    if (row) seen.add(row.external_sku);
+    const onHand = overview ? row?.wms.total : balance.onHand;
+    const reserved = overview ? row?.wms.locked : balance.reserved;
+    const available = overview ? row?.wms.available : localAvailable;
+    const low = available != null && available < integer(product.safetyStock);
     const canDeleteBalance = TEAM_MODE && teamCapabilityAllowed('inventory') && balance.apiBalanceId;
     const inbound = inboundFor(product.id);
+    const label = product.status === 'draft' ? statusPill('草稿 · 有库存', 'shortage') :
+      product.status === 'inactive' ? statusPill('已停用', 'inactive') :
+      product.needsReview ? statusPill('待完善', 'shortage') :
+      available == null ? statusPill('极风待核对', 'shortage') :
+      low ? statusPill('需补货', 'shortage') : statusPill('正常', 'active');
     return '<tr><td>' + productMedia(product) + '</td><td>' + escapeHtml(product.sku || '待完善') + '</td>' +
-      '<td><span class="stock-number instock">' + balance.onHand + '</span></td><td>' + balance.reserved + '</td>' +
-      '<td><span class="stock-number ' + (low ? 'low' : 'instock') + '">' + available + '</span></td><td><button class="stock-number transit transit-number-button" type="button" data-action="view-transit-sources" data-id="' + escapeHtml(product.id) + '" aria-label="查看在途库存来源">' + inbound + '</button></td><td>' + integer(product.safetyStock) + '</td>' +
+      '<td>' + wmsStockCell(onHand, balance.onHand, 'instock', overview) + '</td>' +
+      '<td>' + wmsStockCell(reserved, balance.reserved, '', overview) + '</td>' +
+      '<td>' + wmsStockCell(available, localAvailable, low ? 'low' : 'instock', overview) +
+      '</td><td><button class="stock-number transit transit-number-button" type="button" data-action="view-transit-sources" data-id="' + escapeHtml(product.id) + '" aria-label="查看在途库存来源">' + inbound + '</button></td><td>' + integer(product.safetyStock) + '</td>' +
       '<td>' + money(balance.onHand * nonNegative(product.standardCost), product.costCurrency) + '</td>' +
-      '<td>' + (product.status === 'draft' ? statusPill('草稿 · 有库存', 'shortage') : (product.status === 'inactive' ? statusPill('已停用', 'inactive') : (product.needsReview ? statusPill('待完善', 'shortage') : (low ? statusPill('需补货', 'shortage') : statusPill('正常', 'active'))))) + '</td>' +
+      '<td>' + label + (row?.status === 'difference' ? '<small class="wms-main-source">ERP 库存有差异</small>' : '') + '</td>' +
       '<td><div class="row-actions">' + (teamCapabilityAllowed('inventory') && product.status === 'active' && !product.needsReview ? rowButton('adjust-stock', product.id, '库存调整', 'primary') : (teamCapabilityAllowed('catalog') && product.needsReview ? rowButton('edit-product', product.id, '完善商品', 'primary') : '')) + rowButton('view-movements', product.id, '看流水') + (canDeleteBalance ? rowButton('delete-stock-balance', product.id, '彻底删除库存', 'danger') : '') + '</div></td></tr>';
-  }).join('');
-  toggleEmpty('#warehouseEmpty', products.length === 0);
+  }).join('') + wmsAdditionalRows(overview, seen);
+  $('#warehouseRows').innerHTML = rows;
+  toggleEmpty('#warehouseEmpty', !rows);
   requestAnimationFrame(updateInventoryStickyHeader);
 }
 function productQuantityMedia(product, quantity, options) {

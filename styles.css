@@ -1107,3 +1107,5 @@ body.team-readonly [data-team-write] { opacity: .5; pointer-events: none; }
 .wms-form label input, .wms-form label select { max-width: 100%; }
 .wms-panel .table-wrap { overflow-x: auto; }
 .wms-panel table th, .wms-panel table td { white-space: nowrap; }
+
+.wms-main-source { display: block; margin-top: 3px; font-size: .75rem; color: var(--muted, #64748b); white-space: nowrap; }

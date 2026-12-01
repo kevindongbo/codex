@@ -20,7 +20,7 @@
   <meta name="twitter:description" content="商品、多仓库存、智能补货、订单履约与数据分析一体化运营工作台。" />
   <meta name="twitter:image" content="https://dongbokeji.com/assets/dongbo-erp-mark.png" />
   <title>东铂跨境 · 跨境电商运营管理系统</title>
-  <link rel="stylesheet" href="styles.css?v=20261201-wms-1" />
+  <link rel="stylesheet" href="styles.css?v=20261201-wms-2" />
   <link rel="stylesheet" href="scheduling.css?v=20261028-data-display-1" />
 </head>
 <body>
@@ -274,9 +274,9 @@
 
       <section class="summary-strip warehouse-summary" aria-label="仓配指标">
         <article><span>在途数量</span><strong id="warehouseTransitTotal">0</strong><small id="warehouseTransitFoot">0 张未完成采购单</small></article>
-        <article><span>已在库</span><strong id="warehouseInStockTotal">0</strong><small>实际物理库存</small></article>
+        <article><span>已在库</span><strong id="warehouseInStockTotal">0</strong><small id="warehouseStockSource">ERP 账面库存</small></article>
         <article><span>可用库存</span><strong id="warehouseAvailableTotal">0</strong><small id="warehouseReservedFoot">已锁定 0 件</small></article>
-        <article><span>待出库订单</span><strong id="warehousePendingOrderTotal">0</strong><small id="warehouseValueFoot">库存金额 ¥0.00</small></article>
+        <article><span>ERP 待出库订单</span><strong id="warehousePendingOrderTotal">0</strong><small id="warehouseValueFoot">库存金额 ¥0.00</small></article>
       </section>
 
       <section class="subpage active" data-warehouse-page="purchase">
@@ -311,7 +311,7 @@
         <section class="panel inventory-panel" id="inventoryListPanel">
           <div class="table-wrap" id="inventoryTableWrap">
             <table id="inventoryTable">
-              <thead><tr><th>仓库商品</th><th>SKU</th><th>已在库</th><th>锁定</th><th>可用</th><th>在途库存</th><th>安全库存</th><th>库存金额</th><th>状态</th><th>操作</th></tr></thead>
+              <thead><tr><th>仓库商品</th><th>SKU</th><th>已在库</th><th>锁定</th><th>可用</th><th>在途库存</th><th>安全库存</th><th>ERP 库存金额</th><th>状态</th><th>操作</th></tr></thead>
               <tbody id="warehouseRows"></tbody>
             </table>
             <div class="empty-state compact" id="warehouseEmpty"><p>还没有本店 SKU。请先在商品中心添加本店商品。</p></div>
@@ -351,13 +351,33 @@
               </form>
               <div class="table-wrap">
                 <table>
-                  <thead><tr><th scope="col">极风 SKU</th><th scope="col">ERP SKU</th><th scope="col">ERP 在库</th><th scope="col">ERP 可用</th><th scope="col">极风总量</th><th scope="col">极风可用</th><th scope="col">极风锁定</th><th scope="col">极风不良品</th><th scope="col">极风在途</th><th scope="col">极风待上架</th><th scope="col">状态</th></tr></thead>
+                  <thead><tr><th scope="col">极风 SKU</th><th scope="col">ERP SKU</th><th scope="col">ERP 在库</th><th scope="col">ERP 锁定</th><th scope="col">ERP 可用</th><th scope="col">极风总量</th><th scope="col">极风可用</th><th scope="col">极风锁定</th><th scope="col">极风不良品</th><th scope="col">极风在途</th><th scope="col">极风待上架</th><th scope="col">状态</th></tr></thead>
                   <tbody id="wmsRows"></tbody>
                 </table>
               </div>
               <p id="wmsEmpty"></p>
               <div class="wms-form"><button type="button" class="button" id="wmsPrev">上一页</button><span id="wmsPage"></span><button type="button" class="button" id="wmsNext">下一页</button></div>
             </div>
+          </div>
+        </details>
+
+        <details class="panel wms-panel" id="wmsOrdersPanel" hidden>
+          <summary>极风订单与锁定核对</summary>
+          <div class="wms-content">
+            <p>极风提供每个 SKU 的锁定合计。逐单以极风出库单件数核对 ERP 预占，逐单锁定以仓库明细为准。</p>
+            <form id="wmsOrderFilter" class="wms-form">
+              <label>查找订单或 SKU<input name="search" maxlength="160" /></label>
+              <label>对账结果<select name="filter"><option value="review">待核对</option><option value="open">待处理订单</option><option value="all">全部</option></select></label>
+              <button type="submit" class="button">查找</button>
+            </form>
+            <p id="wmsOrderStatus" role="status" aria-live="polite"></p>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th scope="col">极风单号</th><th scope="col">平台单号</th><th scope="col">ERP 单号</th><th scope="col">极风状态</th><th scope="col">ERP 状态</th><th scope="col">极风 SKU</th><th scope="col">ERP SKU</th><th scope="col">极风订单件数</th><th scope="col">ERP 订单锁定</th><th scope="col">核对结果</th></tr></thead>
+                <tbody id="wmsOrderRows"></tbody>
+              </table>
+            </div>
+            <div class="wms-form"><button type="button" class="button" id="wmsOrderPrev" disabled>上一页</button><button type="button" class="button" id="wmsOrderNext" disabled>下一页</button></div>
           </div>
         </details>
 
@@ -1427,7 +1447,7 @@
   <script src="profit-calculator.js?v=20261028-data-display-1"></script>
   <script src="scheduling.js?v=20261028-data-display-1"></script>
   <script src="market-profit.js?v=20261028-data-display-1"></script>
-  <script src="app.js?v=20261201-wms-1"></script>
+  <script src="app.js?v=20261201-wms-2"></script>
 </body>
 </html>
 
