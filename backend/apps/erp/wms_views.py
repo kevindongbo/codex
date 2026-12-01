@@ -167,7 +167,7 @@ class BindingsView(ConnectionView):
         ):
             raise WmsError("warehouse_not_authorized")
         with transaction.atomic():
-            Organization.objects.select_for_update().get(pk=self.organization.pk)
+            Organization.objects.select_for_update(no_key=True).get(pk=self.organization.pk)
             binding = WmsWarehouseBinding.objects.select_for_update().filter(
                 connection=conn, external_code=data["external_code"],
             ).first()
