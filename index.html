@@ -20,7 +20,7 @@
   <meta name="twitter:description" content="商品、多仓库存、智能补货、订单履约与数据分析一体化运营工作台。" />
   <meta name="twitter:image" content="https://dongbokeji.com/assets/dongbo-erp-mark.png" />
   <title>东铂跨境 · 跨境电商运营管理系统</title>
-  <link rel="stylesheet" href="styles.css?v=20261201-wms-2" />
+  <link rel="stylesheet" href="styles.css?v=20261201-wms-3" />
   <link rel="stylesheet" href="scheduling.css?v=20261028-data-display-1" />
 </head>
 <body>
@@ -306,7 +306,12 @@
       <section class="subpage" data-warehouse-page="inventory" hidden>
         <div class="subpage-heading">
           <div><h2>库存管理</h2><p>查看已在库、锁定、可用、安全库存和每一笔库存流水。</p></div>
-          <button class="button primary" id="openStockModal">＋ 库存调整</button>
+          <div class="inventory-toolbar">
+            <span id="warehouseRefreshStatus" role="status"></span>
+            <button class="button secondary" id="refreshWarehouseInventory" type="button" hidden>刷新库存同步</button>
+            <button class="button secondary" id="manageWarehouseItems" type="button" hidden>管理仓库商品</button>
+            <button class="button primary" id="openStockModal">＋ 库存调整</button>
+          </div>
         </div>
         <section class="panel inventory-panel" id="inventoryListPanel">
           <div class="table-wrap" id="inventoryTableWrap">
@@ -314,7 +319,7 @@
               <thead><tr><th>仓库商品</th><th>SKU</th><th>已在库</th><th>锁定</th><th>可用</th><th>在途库存</th><th>安全库存</th><th>ERP 库存金额</th><th>状态</th><th>操作</th></tr></thead>
               <tbody id="warehouseRows"></tbody>
             </table>
-            <div class="empty-state compact" id="warehouseEmpty"><p>还没有本店 SKU。请先在商品中心添加本店商品。</p></div>
+            <div class="empty-state compact" id="warehouseEmpty"><p>没有符合条件的仓库商品。可以在「管理仓库商品」里加入已建档的 SKU。</p></div>
           </div>
         </section>
 
@@ -324,7 +329,7 @@
             <p id="wmsStatus" role="status" aria-live="polite"></p>
             <p id="wmsFeedback" role="status" aria-live="polite"></p>
             <details id="wmsSettings" hidden>
-              <summary>连接与映射设置</summary>
+              <summary>连接与仓库设置</summary>
               <form id="wmsAuthorizeForm" class="wms-form">
                 <label>OMS 邮箱<input name="email" type="email" required autocomplete="off" /></label>
                 <label>一次性授权口令<input name="token" type="password" maxlength="300" required autocomplete="off" /></label>
@@ -335,11 +340,6 @@
                 <button type="button" class="button" id="wmsDiscover">读取授权仓库</button>
                 <button type="submit" class="button">绑定到当前 ERP 仓库</button>
                 <button type="button" class="button" id="wmsDisable" hidden>停用当前绑定</button>
-              </form>
-              <form id="wmsMappingForm" class="wms-form">
-                <label>极风原始 SKU<input name="external_sku" maxlength="160" required autocomplete="off" /></label>
-                <label>ERP SKU<input name="erp_sku" maxlength="80" required autocomplete="off" /></label>
-                <button type="submit" class="button">保存 SKU 映射</button>
               </form>
             </details>
             <div id="wmsRowsPanel" hidden>
@@ -1166,6 +1166,22 @@
     </section>
   </div>
 
+  <div class="modal-backdrop" id="warehouseItemsModal" aria-hidden="true">
+    <section class="modal" role="dialog" aria-modal="true" aria-labelledby="warehouseItemsTitle">
+      <button class="modal-close" data-close="warehouseItemsModal" aria-label="关闭">×</button>
+      <h2 id="warehouseItemsTitle">管理仓库商品</h2>
+      <p id="warehouseItemsName" class="modal-intro"></p>
+      <form id="warehouseItemsForm">
+        <label>操作<select id="warehouseItemsAction"><option value="add">加入本仓</option><option value="remove">移出本仓</option></select></label>
+        <label>商品 SKU<select id="warehouseItemsSku" required></select></label>
+        <div class="modal-actions">
+          <button class="button secondary" type="button" data-close="warehouseItemsModal">取消</button>
+          <button class="button primary" type="submit">确认</button>
+        </div>
+      </form>
+    </section>
+  </div>
+
   <div class="modal-backdrop" id="stockModal" aria-hidden="true">
     <section class="modal" role="dialog" aria-modal="true" aria-labelledby="stockModalTitle">
       <button class="modal-close" data-close="stockModal" aria-label="关闭">×</button>
@@ -1443,11 +1459,11 @@
   <div class="toast" id="toast" role="status"></div>
 
   <script src="runtime-config.js?v=20260728-profit-calculator-server-1"></script>
-  <script src="team.js?v=20261028-data-display-1"></script>
+  <script src="team.js?v=20261201-wms-3"></script>
   <script src="profit-calculator.js?v=20261028-data-display-1"></script>
   <script src="scheduling.js?v=20261028-data-display-1"></script>
   <script src="market-profit.js?v=20261028-data-display-1"></script>
-  <script src="app.js?v=20261201-wms-2"></script>
+  <script src="app.js?v=20261201-wms-3"></script>
 </body>
 </html>
 

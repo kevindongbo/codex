@@ -51,7 +51,6 @@ urlpatterns = [
     path("wms-inventory/connection/", wms_views.ConnectionView.as_view()),
     path("wms-inventory/warehouses/", wms_views.WarehouseView.as_view()),
     path("wms-inventory/bindings/", wms_views.BindingsView.as_view()),
-    path("wms-inventory/sku-mappings/", wms_views.MappingView.as_view()),
     path("wms-inventory/bindings/<uuid:binding_id>/snapshot/", wms_views.SnapshotView.as_view()),
     path("wms-inventory/warehouse/<uuid:warehouse_id>/overview/", wms_views.WarehouseInventoryOverviewView.as_view()),
     path("wms-inventory/bindings/<uuid:binding_id>/orders/", wms_views.OrderSnapshotView.as_view()),

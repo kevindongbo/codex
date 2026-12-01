@@ -44,7 +44,7 @@ class ApiTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"status": "ok", "database": "ok"})
 
-    def test_store_product_profit_summary_and_sku_identity_protection(self):
+    def test_store_product_profit_summary_and_sku_code_update(self):
         self.client.force_authenticate(self.user)
         product = Product.objects.create(organization=self.organization, name="帆布包", status=Product.Status.ACTIVE)
         sku = SKU.objects.create(
@@ -124,7 +124,10 @@ class ApiTests(TestCase):
             f"/api/skus/{sku.pk}/", {"code": "RENAMED"}, format="json",
             HTTP_X_ORGANIZATION_ID=str(self.organization.pk),
         )
-        self.assertEqual(renamed.status_code, 400)
+        self.assertEqual(renamed.status_code, 200, renamed.data)
+        self.assertEqual(renamed.data["code"], "RENAMED")
+        self.assertTrue(sku.store_products.filter(pk=listing.data["id"]).exists())
+        self.assertTrue(AuditLog.objects.filter(action="sku.code.update", object_id=str(sku.pk)).exists())
         blocked_delete = self.client.delete(
             f"/api/stores/{store_id}/", HTTP_X_ORGANIZATION_ID=str(self.organization.pk)
         )
@@ -133,7 +136,7 @@ class ApiTests(TestCase):
         other_organization = Organization.objects.create(name="另一组织", slug="other-org")
         other_product = Product.objects.create(organization=other_organization, name="重复编码测试")
         with self.assertRaises(IntegrityError), transaction.atomic():
-            SKU.objects.create(organization=other_organization, product=other_product, code="BAG-001")
+            SKU.objects.create(organization=other_organization, product=other_product, code="RENAMED")
 
     def test_product_write_permissions_are_granular(self):
         membership = Membership.objects.get(organization=self.organization, user=self.user)

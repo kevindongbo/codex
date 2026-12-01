@@ -16,9 +16,12 @@ try {
   const html = await readFile(new URL('../../index.html', import.meta.url), 'utf8');
   const app = await readFile(new URL('../../app.js', import.meta.url), 'utf8');
   const css = await readFile(new URL('../../styles.css', import.meta.url), 'utf8');
-  const panelStart = html.indexOf('<section class="panel inventory-panel"');
+  const panelStart = html.indexOf('<div class="inventory-toolbar">');
   const panelEnd = html.indexOf('<section class="panel movement-panel"', panelStart);
-  await page.setContent('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">' + html.slice(panelStart, panelEnd));
+  const modalStart = html.indexOf('<div class="modal-backdrop" id="warehouseItemsModal"');
+  const modalEnd = html.indexOf('<div class="modal-backdrop" id="stockModal"', modalStart);
+  await page.setContent('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">' +
+    html.slice(panelStart, panelEnd) + html.slice(modalStart, modalEnd));
   await page.addStyleTag({ content: css });
   await page.addScriptTag({ content: `
     const $ = selector => document.querySelector(selector);
@@ -29,11 +32,23 @@ try {
     const inventoryFilter = 'all';
     const searchTerm = '';
     const TEAM_MODE = true;
-    const ownProducts = () => [{ id: 'bag', status: 'active', sku: 'AI-BAG-JALUR-08', safetyStock: 50 }];
-    const balanceFor = () => ({ onHand: 37, reserved: 0 });
-    const hasBusinessReferences = () => false;
+    const ownProducts = () => [
+      { id: 'bag', skuId: 'bag-sku', status: 'active', sku: 'AI-BAG-JALUR-08', safetyStock: 50 },
+      { id: 'catalog', skuId: 'catalog-sku', status: 'active', sku: 'CATALOG-ONLY', safetyStock: 50 },
+    ];
+    let bagListed = true;
+    let catalogListed = false;
+    const balanceFor = id => id === 'bag' ? { apiBalanceId: 'stock-id', listed: bagListed, onHand: 37, reserved: 0 } :
+      { apiBalanceId: catalogListed ? 'catalog-stock' : '', onHand: 0, reserved: 0 };
+    const productById = id => ownProducts().find(product => product.id === id);
+    const selectedWarehouse = () => ({ id: teamGateway.warehouseId, name: '马来仓库' });
+    const openModal = id => { $('#' + id).classList.add('open'); $('#' + id).setAttribute('aria-hidden', 'false'); };
+    const closeModal = id => { $('#' + id).classList.remove('open'); $('#' + id).setAttribute('aria-hidden', 'true'); };
+    const askConfirm = (_message, confirm) => confirm();
     const searchMatches = () => true;
     const teamCapabilityAllowed = () => true;
+    const teamCapabilityWritable = () => true;
+    const executeTeamCommand = async command => { await command(); return true; };
     const integer = value => Number(value);
     const inboundFor = () => 150;
     const statusPill = value => value;
@@ -53,6 +68,10 @@ try {
       organizationId: 'erp',
       calls: [],
       state: 'complete',
+      async setWarehouseItem(warehouse, sku, listed) {
+        if (warehouse !== 'malaysia' || sku !== 'catalog-sku') throw Error('Unexpected warehouse item');
+        catalogListed = listed;
+      },
       async request(path, options = {}) {
         this.calls.push(path);
         if (path.endsWith('/connection/')) return { connected: true, can_configure: true, can_sync: true };
@@ -61,7 +80,8 @@ try {
         }
         if (path.endsWith('/overview/')) {
           return this.warehouseId === 'malaysia' ? {
-            bound: true, binding_id: 'binding', snapshot_id: 'past', rows: [
+            bound: true, binding_id: 'binding', snapshot_id: 'past', last_status: this.state,
+            rows: [
               stock, { external_sku: 'WMS-ONLY', status: 'unmatched', wms: { total: 6, available: 4, locked: 2 } }
             ],
           } : { bound: false };
@@ -80,8 +100,10 @@ try {
         return { snapshot_id: 'past', total: 1, rows: [stock] };
       }
     };
-    ` + app.slice(app.indexOf('const wmsPanelState'), app.indexOf('function productQuantityMedia(')) + `
+    ` + app.slice(app.indexOf('function isWarehouseListed('), app.indexOf('function inboundFor(')) +
+       app.slice(app.indexOf('const wmsPanelState'), app.indexOf('function productQuantityMedia(')) + `
     bindWmsEvents();
+    bindWarehouseInventoryActions();
     renderInventory();
   ` });
   const mainRows = page.locator('#warehouseRows');
@@ -90,7 +112,23 @@ try {
   assert.deepEqual((await sku.getByRole('cell').allTextContents()).slice(2, 5), [
     '15极风 · ERP 37', '1极风 · ERP 0', '14极风 · ERP 37',
   ]);
-  await mainRows.getByText('WMS-ONLY', { exact: true }).waitFor();
+  assert.equal(await mainRows.getByText('WMS-ONLY', { exact: true }).count(), 0);
+  assert.equal(await mainRows.getByText('CATALOG-ONLY', { exact: true }).count(), 0);
+  const manage = page.getByRole('button', { name: '管理仓库商品' });
+  const dialog = page.getByRole('dialog', { name: '管理仓库商品' });
+  await manage.click();
+  await dialog.getByLabel('商品 SKU').selectOption('catalog');
+  await dialog.getByRole('button', { name: '确认' }).click();
+  await mainRows.getByText('CATALOG-ONLY', { exact: true }).waitFor();
+  await manage.click();
+  await dialog.getByLabel('操作').selectOption('remove');
+  await dialog.getByLabel('商品 SKU').selectOption('catalog');
+  await dialog.getByRole('button', { name: '确认' }).click();
+  await mainRows.getByText('CATALOG-ONLY', { exact: true }).waitFor({ state: 'detached' });
+  await page.getByRole('button', { name: '刷新库存同步' }).click();
+  await page.getByText('正在同步库存和订单…', { exact: true }).waitFor();
+  await page.evaluate(() => { teamGateway.state = 'complete'; return loadWmsOverview(); });
+  await page.getByText('库存和订单已刷新', { exact: true }).waitFor();
   await page.getByText('极风订单与锁定核对', { exact: true }).click();
   await page.getByText('ERP 锁定与极风订单件数有差异', { exact: true }).waitFor();
   await page.getByLabel('查找订单或 SKU').fill('TEST-W01');
@@ -112,6 +150,8 @@ try {
   await page.getByText('当前 ERP 仓库尚未绑定极风仓库。', { exact: true }).waitFor();
   assert.equal(await row.count(), 0);
   assert.equal(await mainRows.getByText('WMS-ONLY', { exact: true }).count(), 0);
+  await page.evaluate(() => { bagListed = false; renderInventory(); });
+  assert.equal(await sku.count(), 0);
   assert.deepEqual(errors, []);
   console.log('WMS inventory browser flow passed (mock transport).');
 } finally {

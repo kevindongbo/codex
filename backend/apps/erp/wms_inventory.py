@@ -8,11 +8,11 @@ from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import transaction
 from django.utils import timezone
 
-from .models import Organization, SKU, StockBalance
+from .models import Organization, StockBalance
 from .secure_config import decrypt_secret, encrypt_secret
 from .services import write_audit
 from .wms_client import INVENTORY, WAREHOUSES, WmsClient, WmsError
-from .wms_models import WmsInventoryBatch, WmsInventoryConnection, WmsInventoryRow, WmsSkuMapping, WmsWarehouseBinding
+from .wms_models import WmsInventoryBatch, WmsInventoryConnection, WmsInventoryRow, WmsWarehouseBinding
 from .wms_orders import pull_orders
 
 logger = logging.getLogger(__name__)
@@ -314,54 +314,33 @@ def pull_inventory(binding_id, *, source):
 def reconciliation(binding):
     if not binding.current_batch_id:
         return []
-    organization = binding.organization
-    sku_by_code = {sku.code: sku for sku in SKU.objects.filter(organization=organization).select_related("product")}
-    sku_by_id = {sku.pk: sku for sku in sku_by_code.values()}
-    overrides = dict(WmsSkuMapping.objects.filter(organization=organization, connection=binding.connection).values_list(
-        "external_sku", "sku_id",
-    ))
-    balances = {balance.sku_id: balance for balance in StockBalance.objects.filter(
-        organization=organization, warehouse=binding.warehouse,
-    )}
-    pairs = []
-    for row in binding.current_batch.rows.order_by("external_sku"):
-        sku = sku_by_id.get(overrides[row.external_sku]) if row.external_sku in overrides else sku_by_code.get(row.external_sku)
-        pairs.append((row, sku))
-    counts = Counter(sku.pk for _, sku in pairs if sku is not None)
-    seen = set()
-
-    def format_row(row, sku, status, balance):
-        return {
-            "external_sku": row.external_sku if row else None,
-            "external_sku_no": row.external_sku_no if row else "",
-            "erp_sku": sku.code if sku else None,
-            "status": status,
-            "wms": {field: getattr(row, field) for field in QUANTITIES} if row else None,
-            "erp": {
-                "on_hand": str(balance.on_hand), "reserved": str(balance.reserved), "available": str(balance.available),
-            } if balance else None,
-        }
-
+    balances = StockBalance.objects.filter(
+        organization=binding.organization, warehouse=binding.warehouse, listed=True,
+        sku__organization=binding.organization,
+    ).select_related("sku__product").order_by("sku__code")
+    external_rows = {row.external_sku: row for row in binding.current_batch.rows.all()}
     result = []
-    for row, sku in pairs:
-        balance = balances.get(sku.pk) if sku else None
-        if sku:
-            seen.add(sku.pk)
-        if row.error:
+    for balance in balances:
+        sku = balance.sku
+        row = external_rows.get(sku.code)
+        if row is None:
+            status = "missing_wms"
+        elif row.error:
             status = "upstream_error"
-        elif sku is None:
-            status = "unmatched"
         elif not sku.active or sku.product.status != "active":
             status = "inactive_sku"
-        elif counts[sku.pk] > 1:
-            status = "mapping_conflict"
-        elif balance is None:
-            status = "missing_balance"
         elif balance.on_hand != row.total or balance.available != row.available or balance.reserved != row.locked:
             status = "difference"
         else:
             status = "matched"
-        result.append(format_row(row, sku, status, balance))
-    for sku_id in sorted(balances.keys() - seen, key=lambda pk: str(pk)):
-        result.append(format_row(None, sku_by_id.get(sku_id), "missing_wms", balances[sku_id]))
+        result.append({
+            "external_sku": row.external_sku if row else None,
+            "external_sku_no": row.external_sku_no if row else "",
+            "erp_sku": sku.code,
+            "status": status,
+            "wms": {field: getattr(row, field) for field in QUANTITIES} if row else None,
+            "erp": {
+                "on_hand": str(balance.on_hand), "reserved": str(balance.reserved), "available": str(balance.available),
+            },
+        })
     return result

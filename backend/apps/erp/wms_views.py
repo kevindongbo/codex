@@ -7,12 +7,12 @@ from rest_framework.exceptions import APIException, PermissionDenied
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import Membership, Organization, SKU, Warehouse
+from .models import Membership, Organization, Warehouse
 from .permissions import OrganizationRolePermission, allowed_warehouse_ids, is_owner, user_has_capability
 from .services import write_audit
 from .wms_client import WmsClient, WmsError
 from .wms_inventory import authorized_warehouses, connect, queue_inventory, reconciliation
-from .wms_models import WmsInventoryBatch, WmsInventoryConnection, WmsSkuMapping, WmsWarehouseBinding
+from .wms_models import WmsInventoryBatch, WmsInventoryConnection, WmsWarehouseBinding
 from .wms_orders import ORDER_DAYS, reconcile_orders
 
 MESSAGES = {
@@ -58,16 +58,6 @@ class BindingInput(serializers.Serializer):
     enabled = serializers.BooleanField(default=True)
 
 
-class MappingInput(serializers.Serializer):
-    external_sku = serializers.CharField(max_length=160, trim_whitespace=False)
-    erp_sku = serializers.CharField(max_length=80, trim_whitespace=False)
-
-    def validate_external_sku(self, value):
-        if not value.strip():
-            raise serializers.ValidationError("请输入极风 SKU。")
-        return value
-
-
 class SnapshotQuery(serializers.Serializer):
     page = serializers.IntegerField(min_value=1, default=1)
     page_size = serializers.IntegerField(min_value=10, max_value=100, default=25)
@@ -97,7 +87,7 @@ class WmsView(APIView):
 
     def require_admin(self):
         if not self.is_admin():
-            raise PermissionDenied("只有管理员可以维护极风连接、仓库或 SKU 映射。")
+            raise PermissionDenied("只有管理员可以维护极风连接或仓库绑定。")
 
     def connection(self):
         found = WmsInventoryConnection.objects.filter(organization=self.organization).first()
@@ -202,23 +192,6 @@ class BindingsView(ConnectionView):
         return Response({"id": binding.pk, "enabled": binding.enabled})
 
 
-class MappingView(ConnectionView):
-    def post(self, request):
-        self.require_admin()
-        parsed = MappingInput(data=request.data)
-        parsed.is_valid(raise_exception=True)
-        data = parsed.validated_data
-        conn = self.connection()
-        sku = get_object_or_404(SKU, organization=self.organization, code=data["erp_sku"], active=True, product__status="active")
-        with transaction.atomic():
-            mapping, _ = WmsSkuMapping.objects.update_or_create(
-                connection=conn, external_sku=data["external_sku"], defaults={"organization": self.organization, "sku": sku},
-            )
-            write_audit(organization=self.organization, actor=request.user, action="wms.map_sku", instance=mapping,
-                        after={"external_sku": mapping.external_sku, "erp_sku": sku.code})
-        return Response({"external_sku": mapping.external_sku, "erp_sku": sku.code})
-
-
 class SnapshotView(WmsView):
     def get(self, request, binding_id):
         binding = get_object_or_404(self.allowed_bindings(), pk=binding_id)
@@ -264,7 +237,8 @@ class WarehouseInventoryOverviewView(WmsView):
         stock = {}
         for key in ("total", "available", "locked"):
             values = [row[key] for row in wms_rows]
-            stock[key] = sum(values) if binding.current_batch_id and None not in values else None
+            stock[key] = sum(values) if binding.current_batch_id and (values or not rows) and None not in values else None
+        last = binding.batches.order_by("-created_at").first()
         return Response({
             "bound": True,
             "binding_id": binding.pk,
@@ -273,7 +247,9 @@ class WarehouseInventoryOverviewView(WmsView):
             "captured_at": binding.current_batch.finished_at if binding.current_batch_id else None,
             "stock": stock,
             "rows": rows,
-            "last_status": binding.batches.order_by("-created_at").values_list("status", flat=True).first(),
+            "last_status": last.status if last else None,
+            "last_error": wms_message(last.error_code) if last and last.error_code else "",
+            "order_error": wms_message(binding.order_snapshot["error"]) if binding.order_snapshot.get("error") else "",
         })
 
 

@@ -1109,3 +1109,5 @@ body.team-readonly [data-team-write] { opacity: .5; pointer-events: none; }
 .wms-panel table th, .wms-panel table td { white-space: nowrap; }
 
 .wms-main-source { display: block; margin-top: 3px; font-size: .75rem; color: var(--muted, #64748b); white-space: nowrap; }
+.inventory-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.inventory-toolbar [role="status"] { color: var(--muted); font-size: 12px; }

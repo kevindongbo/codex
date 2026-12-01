@@ -331,6 +331,8 @@ function normalizeV5(saved) {
   base.receipts = Array.isArray(saved.receipts) ? saved.receipts : [];
   base.inventoryBalances = Array.isArray(saved.inventoryBalances) ? saved.inventoryBalances.map(function (item) {
     return {
+      apiBalanceId: item.apiBalanceId,
+      listed: item.listed !== false,
       warehouseId: item.warehouseId || DEFAULT_WAREHOUSE_ID,
       productId: item.productId,
       onHand: integer(item.onHand),
@@ -363,7 +365,7 @@ function normalizeV5(saved) {
     base.warehouses.find(function (item) { return item.active; }) || base.warehouses[0];
   base.ui.warehouseId = activeWarehouse ? activeWarehouse.id : DEFAULT_WAREHOUSE_ID;
   base.version = STATE_VERSION;
-  ownProducts(base, true).forEach(function (product) {
+  if (!TEAM_MODE) ownProducts(base, true).forEach(function (product) {
     if (!base.inventoryBalances.some(function (item) { return item.productId === product.id && item.warehouseId === base.ui.warehouseId; })) {
       base.inventoryBalances.push({ warehouseId: base.ui.warehouseId, productId: product.id, onHand: 0, reserved: 0, updatedAt: '' });
     }
@@ -606,6 +608,12 @@ function balanceFor(productId, source, warehouseId) {
   return root.inventoryBalances.find(function (item) {
     return item.productId === productId && item.warehouseId === targetWarehouseId;
   }) || { warehouseId: targetWarehouseId, productId: productId, onHand: 0, reserved: 0, purchasedPendingShipment: 0, inTransit: 0, inboundTotal: 0, purchasedPendingSources: [], inTransitSources: [], updatedAt: '' };
+}
+
+function isWarehouseListed(productId) {
+  if (!TEAM_MODE) return true;
+  const balance = balanceFor(productId);
+  return Boolean(balance.apiBalanceId && balance.listed !== false);
 }
 
 function inboundFor(productId, source, warehouseId) {
@@ -1910,7 +1918,7 @@ function renderWarehouseDirectory() {
 
 function warehouseValueText() {
   const groups = new Map();
-  ownProducts(state, true).forEach(function (product) {
+  ownProducts(state, true).filter(function (product) { return isWarehouseListed(product.id); }).forEach(function (product) {
     const value = balanceFor(product.id).onHand * nonNegative(product.standardCost);
     if (!value) return;
     const code = product.costCurrency || 'CNY';
@@ -1922,9 +1930,10 @@ function warehouseValueText() {
 function renderWarehouseSummary() {
   renderWarehouseSwitcher();
   const owns = ownProducts(state, true);
-  const transit = owns.reduce(function (sum, item) { return sum + inboundFor(item.id); }, 0);
-  const onHand = owns.reduce(function (sum, item) { return sum + balanceFor(item.id).onHand; }, 0);
-  const reserved = owns.reduce(function (sum, item) { return sum + balanceFor(item.id).reserved; }, 0);
+  const listed = owns.filter(function (item) { return isWarehouseListed(item.id); });
+  const transit = listed.reduce(function (sum, item) { return sum + inboundFor(item.id); }, 0);
+  const onHand = listed.reduce(function (sum, item) { return sum + balanceFor(item.id).onHand; }, 0);
+  const reserved = listed.reduce(function (sum, item) { return sum + balanceFor(item.id).reserved; }, 0);
   const openPurchases = state.purchaseOrders.filter(function (item) { return isCurrentWarehouseRecord(item) && isPurchaseOpen(item); }).length;
   const pendingOrders = state.salesOrders.filter(function (item) { return isCurrentWarehouseRecord(item) && !['shipped', 'cancelled'].includes(item.status); }).length;
   setText('#warehouseTransitTotal', transit);
@@ -1932,7 +1941,7 @@ function renderWarehouseSummary() {
   setText('#warehouseInStockTotal', wms ? (wms.stock.total ?? '—') : onHand);
   setText('#warehouseAvailableTotal', wms ? (wms.stock.available ?? '—') : Math.max(0, onHand - reserved));
   setText('#warehouseStockSource', wms
-    ? '极风 ' + wms.external_code + (wms.captured_at ? ' · ' + formatDate(wms.captured_at, true) : ' · 等待同步')
+    ? '极风已配对 SKU' + (wms.captured_at ? ' · ' + formatDate(wms.captured_at, true) : ' · 等待同步')
       + (wmsOverview.failed || wms.last_status === 'failed' ? ' · 最新读取失败' : '')
     : 'ERP 账面库存' + (wmsOverview.failed ? ' · 极风读取失败' : ''));
   setText('#warehousePendingOrderTotal', pendingOrders);
@@ -1942,7 +1951,7 @@ function renderWarehouseSummary() {
     : 'ERP 已锁定 ' + reserved + ' 件');
   setText('#warehouseValueFoot', warehouseValueText());
   setText('#purchaseTabCount', openPurchases);
-  setText('#inventoryTabCount', owns.filter(function (item) { return balanceFor(item.id).onHand > 0; }).length);
+  setText('#inventoryTabCount', listed.length);
   setText('#orderTabCount', pendingOrders);
   setText('#navWarehouseCount', transit + onHand);
 }
@@ -2039,8 +2048,8 @@ function renderPurchases() {
 const wmsPanelState = { context: '', serial: 0, page: 1, total: 0, binding: null, timer: null, busy: false };
 const WMS_PATH = '/wms-inventory/';
 const WMS_ROW_LABELS = {
-  matched: '库存一致', difference: '库存有差异', unmatched: 'ERP SKU 未匹配', inactive_sku: 'ERP SKU 或商品未启用',
-  mapping_conflict: '映射冲突', missing_balance: 'ERP 无库存记录', missing_wms: '极风未返回此 SKU', upstream_error: '极风记录异常'
+  matched: '库存一致', difference: '库存有差异', inactive_sku: 'ERP SKU 或商品未启用',
+  missing_wms: '极风未返回此 SKU', upstream_error: '极风记录异常'
 };
 
 function renderWmsPanel() {
@@ -2197,14 +2206,6 @@ function bindWmsEvents() {
       warehouse_id: binding.warehouse_id, external_code: binding.external_code, enabled: false
     }), '仓库绑定已停用。');
   });
-  $('#wmsMappingForm').addEventListener('submit', function (event) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    perform(event.submitter, async function () {
-      await post('sku-mappings/', { external_sku: form.elements.external_sku.value, erp_sku: form.elements.erp_sku.value });
-      form.reset();
-    }, 'SKU 映射已保存。');
-  });
   $('#wmsSync').addEventListener('click', function (event) {
     const binding = wmsPanelState.binding;
     if (!binding) return;
@@ -2226,7 +2227,7 @@ function bindWmsEvents() {
   bindWmsOrderEvents();
 }
 
-const wmsOverview = { key: '', data: null, timer: null, generation: 0, loading: false, failed: false };
+const wmsOverview = { key: '', data: null, timer: null, generation: 0, loading: false, failed: false, requestedBatch: null, refreshMessage: '' };
 
 function wmsOverviewKey() {
   return teamAuthenticated() && state.ui.module === 'warehouse' && state.ui.warehouseTab === 'inventory' && teamGateway.warehouseId
@@ -2241,7 +2242,7 @@ function watchWmsOverview() {
   const key = wmsOverviewKey();
   if (key !== wmsOverview.key) {
     clearTimeout(wmsOverview.timer);
-    Object.assign(wmsOverview, { key: key, data: null, timer: null, loading: false, failed: false });
+    Object.assign(wmsOverview, { key: key, data: null, timer: null, loading: false, failed: false, requestedBatch: null, refreshMessage: '' });
     wmsOverview.generation += 1;
   }
   if (key && !wmsOverview.timer && !wmsOverview.loading) loadWmsOverview();
@@ -2252,20 +2253,26 @@ async function loadWmsOverview() {
   const key = wmsOverviewKey();
   if (!key || key !== wmsOverview.key) return;
   const generation = ++wmsOverview.generation;
+  const requested = wmsOverview.requestedBatch;
   wmsOverview.loading = true;
   try {
     const result = await teamGateway.request(WMS_PATH + 'warehouse/' + encodeURIComponent(teamGateway.warehouseId) + '/overview/');
     if (generation !== wmsOverview.generation || key !== wmsOverviewKey()) return;
     wmsOverview.data = result;
     wmsOverview.failed = false;
-    renderWmsOrderContext();
+    if (requested && requested === wmsOverview.requestedBatch && !['queued', 'running'].includes(result.last_status)) {
+      wmsOverview.requestedBatch = null;
+      wmsOverview.refreshMessage = !result.bound ? '' : result.last_error ||
+        (result.order_error ? '库存已同步，订单同步失败' : '库存和订单已刷新');
+    }
   } catch (_) {
     if (generation !== wmsOverview.generation || key !== wmsOverviewKey()) return;
     wmsOverview.failed = true;
   } finally {
     if (generation === wmsOverview.generation && key === wmsOverviewKey()) {
       wmsOverview.loading = false;
-      wmsOverview.timer = setTimeout(loadWmsOverview, 60000);
+      const active = wmsOverview.requestedBatch || ['queued', 'running'].includes(wmsOverview.data?.last_status);
+      wmsOverview.timer = setTimeout(loadWmsOverview, active ? 4000 : 60000);
       renderWarehouseSummary();
       renderInventory();
     }
@@ -2279,21 +2286,6 @@ function wmsStockCell(value, erpValue, className, bound) {
   const caption = value == null ? '极风待核对' : '极风';
   return main + '<small class="wms-main-source">' + caption +
     (erpValue == null ? '' : ' · ERP ' + escapeHtml(String(erpValue))) + '</small>';
-}
-
-function wmsAdditionalRows(overview, seen) {
-  if (!overview || inventoryFilter === 'low') return '';
-  const needle = typeof searchTerm === 'string' ? searchTerm : '';
-  return overview.rows.filter(function (row) {
-    return row.external_sku && row.wms && !seen.has(row.external_sku) &&
-      (!needle || [row.external_sku, row.erp_sku].some(function (value) { return String(value || '').toLowerCase().includes(needle); }));
-  }).map(function (row) {
-    return '<tr><td>极风仓库商品</td><td>' + escapeHtml(row.external_sku) + '</td><td>' +
-      wmsStockCell(row.wms.total, null, 'instock', true) + '</td><td>' +
-      wmsStockCell(row.wms.locked, null, '', true) + '</td><td>' +
-      wmsStockCell(row.wms.available, null, 'instock', true) + '</td><td>—</td><td>—</td><td>—</td><td>' +
-      escapeHtml(WMS_ROW_LABELS[row.status] || '待核对') + '</td><td>—</td></tr>';
-  }).join('');
 }
 
 const wmsOrderPanel = { binding: '', page: 1, serial: 0, snapshot: null };
@@ -2392,12 +2384,12 @@ function renderInventory() {
   watchWmsOverview();
   renderWmsOrderContext();
   const overview = currentWmsOverview();
+  renderWarehouseInventoryActions(overview);
   const bySku = new Map((overview?.rows || []).filter(function (row) {
-    return row.wms && ['matched', 'difference', 'missing_balance'].includes(row.status);
+    return row.wms && row.external_sku === row.erp_sku && ['matched', 'difference'].includes(row.status);
   }).map(function (row) { return [row.erp_sku, row]; }));
-  const seen = new Set();
   let products = ownProducts(state, true).filter(function (product) {
-    return (product.status !== 'draft' || hasBusinessReferences(product.id)) && (!product.needsReview || hasBusinessReferences(product.id)) && searchMatches(product, bySku.get(product.sku)?.external_sku);
+    return isWarehouseListed(product.id) && searchMatches(product);
   });
   if (inventoryFilter === 'low') {
     products = products.filter(function (product) {
@@ -2409,12 +2401,11 @@ function renderInventory() {
     const balance = balanceFor(product.id);
     const localAvailable = Math.max(0, balance.onHand - balance.reserved);
     const row = bySku.get(product.sku);
-    if (row) seen.add(row.external_sku);
     const onHand = overview ? row?.wms.total : balance.onHand;
     const reserved = overview ? row?.wms.locked : balance.reserved;
     const available = overview ? row?.wms.available : localAvailable;
     const low = available != null && available < integer(product.safetyStock);
-    const canDeleteBalance = TEAM_MODE && teamCapabilityAllowed('inventory') && balance.apiBalanceId;
+    const canRemoveItem = TEAM_MODE && teamCapabilityAllowed('inventory') && product.skuId;
     const inbound = inboundFor(product.id);
     const label = product.status === 'draft' ? statusPill('草稿 · 有库存', 'shortage') :
       product.status === 'inactive' ? statusPill('已停用', 'inactive') :
@@ -2428,12 +2419,104 @@ function renderInventory() {
       '</td><td><button class="stock-number transit transit-number-button" type="button" data-action="view-transit-sources" data-id="' + escapeHtml(product.id) + '" aria-label="查看在途库存来源">' + inbound + '</button></td><td>' + integer(product.safetyStock) + '</td>' +
       '<td>' + money(balance.onHand * nonNegative(product.standardCost), product.costCurrency) + '</td>' +
       '<td>' + label + (row?.status === 'difference' ? '<small class="wms-main-source">ERP 库存有差异</small>' : '') + '</td>' +
-      '<td><div class="row-actions">' + (teamCapabilityAllowed('inventory') && product.status === 'active' && !product.needsReview ? rowButton('adjust-stock', product.id, '库存调整', 'primary') : (teamCapabilityAllowed('catalog') && product.needsReview ? rowButton('edit-product', product.id, '完善商品', 'primary') : '')) + rowButton('view-movements', product.id, '看流水') + (canDeleteBalance ? rowButton('delete-stock-balance', product.id, '彻底删除库存', 'danger') : '') + '</div></td></tr>';
-  }).join('') + wmsAdditionalRows(overview, seen);
+      '<td><div class="row-actions">' + (teamCapabilityAllowed('inventory') && product.status === 'active' && !product.needsReview ? rowButton('adjust-stock', product.id, '库存调整', 'primary') : (teamCapabilityAllowed('catalog') && product.needsReview ? rowButton('edit-product', product.id, '完善商品', 'primary') : '')) + rowButton('view-movements', product.id, '看流水') + (canRemoveItem ? rowButton('remove-warehouse-item', product.id, '移出本仓', 'danger') : '') + '</div></td></tr>';
+  }).join('');
   $('#warehouseRows').innerHTML = rows;
   toggleEmpty('#warehouseEmpty', !rows);
   requestAnimationFrame(updateInventoryStickyHeader);
 }
+
+function renderWarehouseInventoryActions(overview) {
+  const refresh = $('#refreshWarehouseInventory');
+  $('#manageWarehouseItems').hidden = !TEAM_MODE || !teamCapabilityAllowed('inventory') || !teamGateway.warehouseId;
+  refresh.hidden = !overview || !teamCapabilityAllowed('inventory');
+  const active = ['queued', 'running'].includes(overview?.last_status);
+  const waiting = wmsOverview.requestedBatch && !wmsOverview.failed;
+  refresh.disabled = !teamCapabilityWritable('inventory') || active || Boolean(waiting);
+  let message = overview ? wmsOverview.refreshMessage : '';
+  if (overview && (active || waiting)) message = '正在同步库存和订单…';
+  else if (overview && wmsOverview.requestedBatch && wmsOverview.failed) message = '读取同步进度失败';
+  $('#warehouseRefreshStatus').textContent = message;
+}
+
+async function refreshWarehouseInventory() {
+  const overview = currentWmsOverview();
+  if (!overview) return;
+  const key = wmsOverviewKey();
+  const submitted = await executeTeamCommand(async function () {
+    const response = await teamGateway.request(WMS_PATH + 'bindings/' + overview.binding_id + '/snapshot/', {
+      method: 'POST', body: {},
+    });
+    if (key === wmsOverviewKey()) {
+      wmsOverview.requestedBatch = response.batch_id;
+      wmsOverview.refreshMessage = '';
+    }
+  }, '', 'inventory');
+  if (submitted && key === wmsOverviewKey()) await loadWmsOverview();
+}
+
+function warehouseItemChoices() {
+  const adding = $('#warehouseItemsAction').value === 'add';
+  const products = ownProducts(state, true).filter(function (product) {
+    return Boolean(product.skuId) && (adding
+      ? product.status === 'active' && !isWarehouseListed(product.id)
+      : isWarehouseListed(product.id));
+  });
+  const select = $('#warehouseItemsSku');
+  select.replaceChildren(new Option(products.length ? '请选择商品 SKU' : '没有可选商品', ''));
+  products.forEach(function (product) {
+    select.add(new Option(product.sku + ' · ' + product.name, product.id));
+  });
+  $('#warehouseItemsForm button[type="submit"]').disabled = !products.length;
+}
+
+function openWarehouseItems() {
+  const warehouse = selectedWarehouse();
+  if (!warehouse || !teamCapabilityWritable('inventory')) return;
+  $('#warehouseItemsForm').dataset.warehouse = String(warehouse.id);
+  $('#warehouseItemsName').textContent = warehouse.name;
+  $('#warehouseItemsForm').reset();
+  warehouseItemChoices();
+  openModal('warehouseItemsModal');
+}
+
+async function changeWarehouseItem(product, listed, warehouseId) {
+  if (!product?.skuId || warehouseId !== String(teamGateway.warehouseId)) return;
+  const success = await executeTeamCommand(
+    () => teamGateway.setWarehouseItem(warehouseId, product.skuId, listed),
+    listed ? '已加入当前仓库。' : '已移出当前仓库列表。', 'inventory'
+  );
+  if (success) {
+    closeModal('warehouseItemsModal');
+    await loadWmsOverview();
+    if ($('#wmsInventoryPanel').open) loadWmsInventory();
+  }
+}
+
+function confirmWarehouseItemRemoval(product, warehouseId) {
+  if (!product || !isWarehouseListed(product.id)) return;
+  const warehouse = selectedWarehouse();
+  if (!warehouse || String(warehouse.id) !== warehouseId) return;
+  return askConfirm('确认将「' + product.sku + '」移出「' + warehouse.name +
+    '」的库存列表？商品档案、账面数量和库存流水会保留，之后可以重新加入。', function () {
+    return changeWarehouseItem(product, false, warehouseId);
+  });
+}
+
+function bindWarehouseInventoryActions() {
+  $('#refreshWarehouseInventory').addEventListener('click', refreshWarehouseInventory);
+  $('#manageWarehouseItems').addEventListener('click', openWarehouseItems);
+  $('#warehouseItemsAction').addEventListener('change', warehouseItemChoices);
+  $('#warehouseItemsForm').addEventListener('submit', function (event) {
+    event.preventDefault();
+    const product = productById($('#warehouseItemsSku').value);
+    const warehouseId = event.currentTarget.dataset.warehouse;
+    if ($('#warehouseItemsAction').value === 'add') return changeWarehouseItem(product, true, warehouseId);
+    closeModal('warehouseItemsModal');
+    return confirmWarehouseItemRemoval(product, warehouseId);
+  });
+}
+
 function productQuantityMedia(product, quantity, options) {
   const config = options || {};
   const suffix = config.suffix || '';
@@ -3474,8 +3557,15 @@ function renderSelects() {
     const select = $(selector);
     if (!select) return;
     const previous = select.value;
-    select.innerHTML = productOptions || '<option value="">请先完善本店 SKU</option>';
-    if (warehouseProducts.some(function (item) { return item.id === previous; })) select.value = previous;
+    if (selector === '#stockProduct') {
+      const choices = warehouseProducts.filter(function (item) { return isWarehouseListed(item.id); });
+      select.replaceChildren(...choices.map(function (item) { return new Option(item.sku + ' · ' + item.name, item.id); }));
+      if (!choices.length) select.add(new Option('请先加入仓库商品', ''));
+      if (choices.some(function (item) { return item.id === previous; })) select.value = previous;
+    } else {
+      select.innerHTML = productOptions || '<option value="">请先完善本店 SKU</option>';
+      if (warehouseProducts.some(function (item) { return item.id === previous; })) select.value = previous;
+    }
   });
   const transferDestination = $('#transferDestination');
   if (transferDestination) {
@@ -4311,7 +4401,11 @@ function openOrderEditor() {
   openModal('orderModal');
 }
 function openStockEditor(productId) {
-  const readyProducts = ownProducts(state).filter(function (item) { return !item.needsReview; });
+  const readyProducts = ownProducts(state).filter(function (item) { return !item.needsReview && isWarehouseListed(item.id); });
+  if (TEAM_MODE && !productId && !readyProducts.length) {
+    showToast('请先在「管理仓库商品」加入可调整库存的 SKU。');
+    return openWarehouseItems();
+  }
   if (!readyProducts.length) {
     const incomplete = ownProducts(state, true).find(function (item) { return item.status !== 'inactive'; });
     showToast(incomplete ? '该商品资料尚未完善，请先补齐 SKU、成本、链接和图片。' : '请先新增并完善一个本店 SKU。');
@@ -5304,14 +5398,7 @@ async function handleAction(action, id) {
     document.querySelector('.movement-panel').scrollIntoView({ behavior: 'smooth', block: 'start' });
     return;
   }
-  if (action === 'delete-stock-balance') {
-    const product = productById(id);
-    const balance = balanceFor(id);
-    if (!product || !balance.apiBalanceId) return showToast('库存记录不存在或尚未同步。');
-    return askConfirm('二次确认：仅彻底删除“' + product.name + '”在当前仓的这条库存记录及该 SKU 在当前仓的库存流水；不会删除其他商品或其他 SKU。此操作不可恢复。', function () {
-      return executeTeamCommand(function () { return teamGateway.deleteStockBalance(balance, true); }, '当前 SKU 在当前仓的库存记录及流水已彻底删除。', 'inventory');
-    });
-  }
+  if (action === 'remove-warehouse-item') return confirmWarehouseItemRemoval(productById(id), String(teamGateway.warehouseId));
   if (action === 'revoke-movement') {
     const movement = state.inventoryMovements.find(function (item) { return item.id === id; });
     if (!movement || movement.isReversed) return showToast('该流水已撤回或不存在。');
@@ -6184,6 +6271,7 @@ function bindEvents() {
   $('#returnCondition').addEventListener('change', updateReturnHint);
   $('#returnForm').addEventListener('submit', handleReturnSubmit);
   $('#openStockModal').addEventListener('click', function () { openStockEditor(''); });
+  bindWarehouseInventoryActions();
   $('#stockProduct').addEventListener('change', updateStockHint);
   $('#stockForm').addEventListener('submit', handleStockSubmit);
   $('#manageWarehouses').addEventListener('click', openWarehouseManager);

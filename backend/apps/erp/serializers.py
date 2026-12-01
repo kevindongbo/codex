@@ -306,9 +306,8 @@ class SKUSerializer(OrganizationValidationMixin, ScopedSerializer):
         self.require_same_organization(attrs.get("product", getattr(self.instance, "product", None)), "product")
         if self.instance is None and not str(attrs.get("code", "")).strip():
             attrs["code"] = f"SKU-{uuid.uuid4().hex[:8].upper()}"
-        if self.instance is not None and "code" in attrs and attrs["code"] != self.instance.code:
-            if self.instance.store_products.exists() or self.instance.stock_ledger.exists() or self.instance.stock_balances.exists():
-                raise serializers.ValidationError({"code": "SKU 已有关联店铺、库存或业务流水，不能直接改码"})
+        if self.instance is not None and "code" in attrs and not attrs["code"].strip():
+            raise serializers.ValidationError({"code": "请输入 SKU 编码"})
         for field in ("packed_weight_g", "purchase_cost_cny", "default_creator_commission_percent"):
             value = attrs.get(field)
             if value is not None and value < 0:
@@ -670,6 +669,12 @@ class ReceiveInputSerializer(OrganizationValidationMixin, serializers.Serializer
         return lines
 
 
+class WarehouseItemInputSerializer(serializers.Serializer):
+    warehouse = serializers.UUIDField()
+    sku = serializers.UUIDField()
+    listed = serializers.BooleanField()
+
+
 class StockBalanceSerializer(ScopedSerializer):
     available = serializers.DecimalField(max_digits=14, decimal_places=3, read_only=True)
     purchased_pending_shipment = serializers.SerializerMethodField()
@@ -725,7 +730,7 @@ class StockBalanceSerializer(ScopedSerializer):
     class Meta(ScopedSerializer.Meta):
         model = StockBalance
         fields = "__all__"
-        read_only_fields = ScopedSerializer.Meta.read_only_fields + ["on_hand", "reserved", "purchased_pending_shipment", "in_transit"]
+        read_only_fields = ScopedSerializer.Meta.read_only_fields + ["on_hand", "reserved", "purchased_pending_shipment", "in_transit", "listed"]
 
 
 class StockLedgerSerializer(ScopedSerializer):

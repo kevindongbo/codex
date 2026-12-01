@@ -58,7 +58,7 @@ from .serializers import (
     ProductSelectionKeywordInputSerializer, ProductSelectionReportInputSerializer, ProfitCalculationStrategySerializer, ProfitCalculationWorkingConfigSerializer,
     StockTransferPackageSerializer, TransferPackagesInputSerializer,
     CreatorAttributionSerializer, CreatorCollaborationSerializer, CreatorContentSerializer, CreatorFollowUpSerializer, CreatorProfileSerializer, CreatorSampleSerializer,
-    ProfitBatchSaveInputSerializer, ProfitPlanSerializer, ProfitPlanVersionSerializer, ProfitRecalculateInputSerializer,
+    ProfitBatchSaveInputSerializer, ProfitPlanSerializer, ProfitPlanVersionSerializer, ProfitRecalculateInputSerializer, WarehouseItemInputSerializer,
 )
 from . import alphashop, integrations
 from .services import (
@@ -1507,11 +1507,19 @@ class SKUViewSet(OrganizationScopedViewSet):
 
     @transaction.atomic
     def perform_update(self, serializer):
+        serializer.instance = SKU.objects.select_for_update().get(pk=serializer.instance.pk)
         requested_active = serializer.validated_data.get("active", serializer.instance.active)
         capability = "product_status" if requested_active != serializer.instance.active else "product_edit"
         _require_capability(self.request, capability, "当前账号没有修改该 SKU 的权限")
+        if serializer.validated_data.get("code", serializer.instance.code) != serializer.instance.code:
+            _require_capability(self.request, "product_edit", "当前账号没有修改 SKU 编码权限")
         before = {"cost": str(serializer.instance.cost), "active": serializer.instance.active, "code": serializer.instance.code}
         sku = _save_serializer(serializer)
+        if before["code"] != sku.code:
+            write_audit(
+                organization=sku.organization, actor=self.request.user, action="sku.code.update", instance=sku,
+                before={"code": before["code"]}, after={"code": sku.code},
+            )
         if before["cost"] != str(sku.cost):
             write_audit(
                 organization=sku.organization, actor=self.request.user,
@@ -1956,6 +1964,36 @@ class StockBalanceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixi
             before={"warehouse": str(balance.warehouse_id), "sku": str(balance.sku_id), "on_hand": str(balance.on_hand), "reserved": str(balance.reserved)},
         )
         balance.delete()
+
+    @action(detail=False, methods=["post"], url_path="warehouse-item")
+    @transaction.atomic
+    def warehouse_item(self, request):
+        data = WarehouseItemInputSerializer(data=request.data)
+        data.is_valid(raise_exception=True)
+        values = data.validated_data
+        organization = self.get_organization()
+        warehouse = get_object_or_404(Warehouse, pk=values["warehouse"], organization=organization, active=True)
+        _require_warehouse_access(request, organization, warehouse)
+        sku = get_object_or_404(SKU, pk=values["sku"], organization=organization)
+        listed = values["listed"]
+        scope = {"organization": organization, "warehouse": warehouse, "sku": sku}
+        if listed:
+            if not sku.active or sku.product.status != Product.Status.ACTIVE:
+                raise ValidationError("请先在商品中心启用该 SKU")
+            balance, created = StockBalance.objects.select_for_update().get_or_create(**scope)
+        else:
+            balance = get_object_or_404(StockBalance.objects.select_for_update(), **scope)
+            created = False
+        if created or balance.listed != listed:
+            if not created:
+                balance.listed = listed
+                balance.save(update_fields=["listed", "updated_at"])
+            write_audit(
+                organization=organization, actor=request.user, instance=balance,
+                action="inventory.warehouse_item.add" if listed else "inventory.warehouse_item.remove",
+                after={"warehouse": str(warehouse.pk), "sku": str(sku.pk), "listed": listed},
+            )
+        return Response({"id": balance.pk, "listed": balance.listed})
 
     @action(detail=False, methods=["post"])
     def adjust(self, request):

@@ -16,7 +16,7 @@ from apps.erp.models import (
 )
 from apps.erp.wms_client import INVENTORY, ORDERS, WAREHOUSES, WmsError
 from apps.erp.wms_inventory import pull_inventory
-from apps.erp.wms_models import WmsInventoryConnection, WmsInventoryBatch
+from apps.erp.wms_models import WmsInventoryConnection, WmsInventoryBatch, WmsSkuMapping
 
 
 def grant(access="test-access"):
@@ -104,12 +104,12 @@ class WmsInventoryTests(TestCase):
         self.assertEqual(batch.status, "complete")
         self.assertEqual(batch.page_count, 2)
         response = self.client.get(path)
-        self.assertEqual(response.data["total"], 2)
+        self.assertEqual(response.data["total"], 1)
         results = {row["external_sku"]: row for row in response.data["rows"]}
         self.assertEqual(results[self.sku.code]["status"], "difference")
         self.assertEqual(results[self.sku.code]["wms"]["available"], 14)
-        self.assertEqual(results["Spacing - 01"]["wms"]["available"], 0)
-        self.assertEqual(results["Spacing - 01"]["status"], "unmatched")
+        self.assertNotIn("Spacing - 01", results)
+        self.assertEqual(SKU.objects.count(), 1)
         self.balance.refresh_from_db()
         self.assertEqual(self.balance.on_hand, 10)
         self.assertEqual(self.balance.reserved, 2)
@@ -155,17 +155,58 @@ class WmsInventoryTests(TestCase):
         self.assertEqual(self.client.get(orders).status_code, 200)
         self.assertEqual(self.client.post(path, {}, format="json").status_code, 202)
 
-    def test_explicit_mapping_reports_collision_instead_of_combining_stock(self):
+    def test_renaming_warehouse_sku_rematches_by_exact_code_and_ignores_old_manual_mapping(self):
         binding = self._connect_and_bind()
         with patch("apps.erp.wms_client.WmsClient.query", side_effect=self._query):
             pull_inventory(binding, source="manual")
-        mapped = self.client.post(self.api + "sku-mappings/", {
-            "external_sku": "Spacing - 01", "erp_sku": self.sku.code,
+        WmsSkuMapping.objects.create(
+            connection=WmsInventoryConnection.objects.get(), organization=self.org, sku=self.sku, external_sku="Spacing - 01",
+        )
+        original = self.client.get(self.api + f"bindings/{binding}/snapshot/").data["rows"]
+        self.assertEqual([row["external_sku"] for row in original], [self.sku.code])
+        edited = self.client.patch(f"/api/skus/{self.sku.pk}/", {
+            "code": "Spacing - 01",
         }, format="json")
-        self.assertEqual(mapped.status_code, 200, mapped.data)
-        data = self.client.get(self.api + f"bindings/{binding}/snapshot/?filter=review").data
-        self.assertEqual({row["status"] for row in data["rows"]}, {"mapping_conflict"})
-        self.assertEqual(data["total"], 2)
+        self.assertEqual(edited.status_code, 200, edited.data)
+        rows = self.client.get(self.api + f"bindings/{binding}/snapshot/").data["rows"]
+        self.assertEqual([row["external_sku"] for row in rows], ["Spacing - 01"])
+        self.assertEqual(rows[0]["wms"]["available"], 0)
+        self.balance.refresh_from_db()
+        self.assertEqual(self.balance.sku_id, self.sku.pk)
+        self.assertEqual(self.balance.on_hand, 10)
+
+    def test_warehouse_membership_is_manual_idempotent_and_preserves_balances(self):
+        binding = self._connect_and_bind()
+        new_sku = SKU.objects.create(organization=self.org, product=self.product, code="Spacing - 01")
+        overview = self.api + f"warehouse/{self.warehouse.pk}/overview/"
+        path = "/api/stock-balances/warehouse-item/"
+        with patch("apps.erp.wms_client.WmsClient.query", side_effect=self._query):
+            pull_inventory(binding, source="manual")
+        self.assertEqual(len(self.client.get(overview).data["rows"]), 1)
+        payload = {"warehouse": self.warehouse.pk, "sku": new_sku.pk, "listed": True}
+        first = self.client.post(path, payload, format="json")
+        self.assertEqual(first.status_code, 200, first.data)
+        self.assertEqual(first.data, self.client.post(path, payload, format="json").data)
+        self.assertEqual(len(self.client.get(overview).data["rows"]), 2)
+
+        removed = self.client.post(path, dict(payload, sku=self.sku.pk, listed=False), format="json")
+        self.assertEqual(removed.status_code, 200, removed.data)
+        self.balance.refresh_from_db()
+        self.assertFalse(self.balance.listed)
+        self.assertEqual(self.balance.on_hand, 10)
+        self.assertEqual(self.balance.reserved, 2)
+        self.assertFalse(StockLedger.objects.exists())
+        with patch("apps.erp.wms_client.WmsClient.query", side_effect=self._query):
+            pull_inventory(binding, source="manual")
+        self.assertEqual([row["erp_sku"] for row in self.client.get(overview).data["rows"]], [new_sku.code])
+        restored = self.client.post(path, dict(payload, sku=self.sku.pk), format="json")
+        self.assertEqual(restored.data["id"], self.balance.pk)
+        self.assertEqual(len(self.client.get(overview).data["rows"]), 2)
+
+        worker = get_user_model().objects.create_user(username="other-warehouse")
+        Membership.objects.create(organization=self.org, user=worker, role=Membership.Role.WAREHOUSE)
+        self.client.force_authenticate(worker)
+        self.assertEqual(self.client.post(path, payload, format="json").status_code, 403)
 
     def test_warehouse_overview_compares_lock_even_with_equal_on_hand_and_available(self):
         binding = self._connect_and_bind()

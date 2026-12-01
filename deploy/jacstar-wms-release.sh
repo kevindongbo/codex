@@ -69,7 +69,7 @@ health() {
 
 verify_assets() {
   local asset expected actual path
-  for asset in index.html app.js styles.css; do
+  for asset in index.html app.js team.js styles.css; do
     path=$asset
     [[ "$asset" != index.html ]] || path=''
     expected=$(sha256sum "$app/$asset")
@@ -146,7 +146,7 @@ git_app fetch origin "$branch"
 [[ "$(git_app rev-parse FETCH_HEAD)" == "$target" ]] || fail 'Remote SHA differs from the specified SHA.'
 old=$(git_app rev-parse HEAD)
 git_app merge-base --is-ancestor "$old" "$target" || fail 'Server checkout has diverged. Reconcile branches before deploying.'
-git_app merge-base --is-ancestor 2c56735251e0c7aa242509d108189d0efa981615 "$old" || fail 'Install the verified WMS baseline before this release.'
+git_app merge-base --is-ancestor df83e654d04620eab1f440b381e35c84b19590a7 "$old" || fail 'Install the verified WMS baseline before this release.'
 [[ -z "$(git_app diff --name-only "$old" "$target" -- backend/requirements.txt)" ]] || fail 'Dependencies changed. Prepare the virtualenv separately.'
 nginx -t
 health
@@ -178,7 +178,7 @@ public_build
 manage_as "$service_user" "$python" manage.py check
 manage_as "$service_user" "$python" manage.py makemigrations --check --dry-run
 # Validate the upgrade plan before using the elevated local migration role.
-manage_as "$service_user" "$python" manage.py shell -c 'from django.db import connection; from django.db.migrations.executor import MigrationExecutor; e=MigrationExecutor(connection); p=e.migration_plan(e.loader.graph.leaf_nodes()); assert all(m.app_label=="erp" and m.name=="0042_wms_order_snapshot" and not backwards for m, backwards in p), "Unexpected pending migration"'
+manage_as "$service_user" "$python" manage.py shell -c 'from django.db import connection; from django.db.migrations.executor import MigrationExecutor; e=MigrationExecutor(connection); p=e.migration_plan(e.loader.graph.leaf_nodes()); assert all(m.app_label=="erp" and m.name=="0043_stockbalance_listed" and not backwards for m, backwards in p), "Unexpected pending migration"'
 manage_as postgres env "DATABASE_URL=postgresql:///$db?host=/var/run/postgresql" "$python" manage.py migrate --noinput
 manage_as "$service_user" "$python" manage.py migrate --check
 start_web

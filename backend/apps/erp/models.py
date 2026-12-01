@@ -452,6 +452,7 @@ class StockBalance(OrganizationScopedModel):
     reserved = models.DecimalField(max_digits=14, decimal_places=3, default=Decimal("0"))
     purchased_pending_shipment = models.DecimalField(max_digits=14, decimal_places=3, default=Decimal("0"))
     in_transit = models.DecimalField(max_digits=14, decimal_places=3, default=Decimal("0"))
+    listed = models.BooleanField(default=True, db_default=True)
 
     class Meta:
         constraints = [

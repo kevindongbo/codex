@@ -631,6 +631,7 @@
       const inventoryBalances = raw.balances.filter((item) => String(item.warehouse) === this.warehouseId).map(function (item) {
         return {
           apiBalanceId: String(item.id), warehouseId: LOCAL_WAREHOUSE_ID, productId: productBySku.get(String(item.sku)) || '',
+          listed: item.listed !== false,
           onHand: number(item.on_hand), reserved: number(item.reserved),
           purchasedPendingShipment: number(item.purchased_pending_shipment), inTransit: number(item.in_transit),
           inboundTotal: number(item.inbound_total),
@@ -1131,6 +1132,12 @@
 
     async deleteStockBalance(balance, force) {
       return this.request('/stock-balances/' + balance.apiBalanceId + (force ? '/force-delete/' : '/'), { method: 'DELETE' });
+    }
+
+    async setWarehouseItem(warehouseId, skuId, listed) {
+      return this.request('/stock-balances/warehouse-item/', {
+        method: 'POST', body: { warehouse: warehouseId, sku: skuId, listed: listed }
+      });
     }
 
     async revokeStockLedger(movement, reason) {
