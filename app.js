@@ -2349,8 +2349,9 @@ async function loadWmsOrders() {
       return loadWmsOrders();
     }
     $('#wmsOrderRows').innerHTML = data.rows.map(function (row) {
+      const wmsState = row.wms_status == null ? null : (WMS_ORDER_STATES[row.wms_status] || '状态待确认（' + row.wms_status + '）');
       return '<tr>' + [
-        row.wms_number, row.platform_number, row.erp_number, WMS_ORDER_STATES[row.wms_status] || row.wms_status,
+        row.wms_number, row.platform_number, row.erp_number, wmsState,
         ERP_ORDER_STATES_FOR_WMS[row.erp_status], row.wms_sku, row.erp_sku, row.wms_ordered, row.erp_reserved,
         WMS_ORDER_RESULTS[row.result],
       ].map(value => '<td>' + escapeHtml(value == null || value === '' ? '—' : String(value)) + '</td>').join('') + '</tr>';
