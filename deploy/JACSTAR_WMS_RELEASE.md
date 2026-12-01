@@ -2,7 +2,7 @@
 
 适用于当前东铂 ERP 的 Linux、PostgreSQL、systemd 和 Nginx 部署。仓库中的历史上线脚本将应用目录写为 `/opt/dongbo/app`，Python 写为 `/opt/dongbo/venv/bin/python`。正式执行前核对服务、域名和数据库。不同环境可以通过 `DONGBO_APP_DIR`、`DONGBO_PYTHON`、`DONGBO_SERVICE`、`DONGBO_DOMAIN`、`DONGBO_BACKUP_DIR` 和 `DONGBO_DB_NAME` 传入实际值。
 
-脚本要求现有部署包含审计基线 `9abce183`，且能向前升级到本分支。它只执行库存新增表的迁移 `0041_wms_inventory`。如果服务器版本较旧、已有分歧或尚有其他迁移待执行，先核对版本历史和实际迁移状态，再制订升级路径。
+脚本要求现有部署包含审计基线 `4f725f5e`，且能向前升级到本分支。它只执行库存新增表的迁移 `0041_wms_inventory`。如果服务器版本较旧、已有分歧或尚有其他迁移待执行，先核对版本历史和实际迁移状态，再制订升级路径。
 
 ## 1. 配置凭证
 
@@ -22,7 +22,7 @@ JFWMS_SYNC_INTERVAL_MINUTES=15
 
 ```bash
 cd /opt/dongbo/app
-branch=codex/implement-jacstar-wms-inventory-20261201
+branch=codex/release-jacstar-wms-inventory-20261201
 git fetch origin "$branch"
 sha=$(git rev-parse FETCH_HEAD)
 release=$(mktemp /tmp/dongbo-wms-release.XXXXXX)

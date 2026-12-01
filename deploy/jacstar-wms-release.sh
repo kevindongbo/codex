@@ -4,7 +4,7 @@ set +x
 set -Eeuo pipefail
 umask 077
 
-branch=codex/implement-jacstar-wms-inventory-20261201
+branch=codex/release-jacstar-wms-inventory-20261201
 app=${DONGBO_APP_DIR:-/opt/dongbo/app}
 python=${DONGBO_PYTHON:-/opt/dongbo/venv/bin/python}
 service=${DONGBO_SERVICE:-dongbo-erp.service}
@@ -178,7 +178,7 @@ git_app fetch origin "$branch"
 [[ "$(git_app rev-parse FETCH_HEAD)" == "$target" ]] || fail 'Remote SHA differs from the specified SHA.'
 old=$(git_app rev-parse HEAD)
 git_app merge-base --is-ancestor "$old" "$target" || fail 'Server checkout has diverged. Reconcile branches before deploying.'
-git_app merge-base --is-ancestor 9abce183 "$old" || fail 'The installed ERP predates the tested October baseline.'
+git_app merge-base --is-ancestor 4f725f5e41f0a6dbbdb562c615a980fd5a3cb5b6 "$old" || fail 'The server is outside the verified WMS release baseline.'
 [[ -z "$(git_app diff --name-only "$old" "$target" -- backend/requirements.txt)" ]] || fail 'Dependencies changed. Prepare the virtualenv separately.'
 nginx -t
 health
