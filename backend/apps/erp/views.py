@@ -3250,6 +3250,12 @@ class AIRecommendationViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, 
     def get_queryset(self):
         return self.queryset.filter(organization=self.organization or request_organization(self.request))
 
+    @action(detail=False, methods=["post"])
+    def assistant(self, request):
+        from .assistant import propose
+
+        return Response(_service_call(propose, organization=self.organization, actor=request.user, data=request.data))
+
     def create(self, request, *args, **kwargs):
         data = AIRecommendationInputSerializer(data=request.data, context=self.get_serializer_context())
         data.is_valid(raise_exception=True)

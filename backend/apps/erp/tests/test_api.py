@@ -547,6 +547,26 @@ class ApiTests(TestCase):
         self.assertEqual(unsafe.status_code, 400, unsafe.data)
         self.assertIn("default_parameters", unsafe.data)
 
+    def test_assistant_uses_configured_model_and_only_proposes_purchase(self):
+        headers = {"HTTP_X_ORGANIZATION_ID": str(self.organization.pk)}
+        path = "/api/ai-recommendations/assistant/"
+        data = {"page": "#warehouse/inventory", "messages": [{"role": "user", "content": "采购 10 件"}]}
+        owner = get_user_model().objects.create_superuser(username="assistant-owner", password="test")
+        self.client.force_authenticate(self.user)
+        self.assertEqual(self.client.post(path, data, format="json", **headers).status_code, 403)
+        self.client.force_authenticate(owner)
+        provider = AIProviderConfig.objects.create(
+            organization=self.organization, enabled=True, name="DeepSeek", api_base_url="https://llm.example.com",
+            model_name="deepseek-test", api_key_encrypted="unused",
+        )
+        model_output = '{"reply":"请核对草稿","action":{"type":"purchase","lines":[{"sku":"BAG","quantity":10}]}}'
+        with patch("apps.erp.assistant.invoke_ai", return_value=({"choices": [{"message": {"content": model_output}}]}, None)) as invoke:
+            response = self.client.post(path, data, format="json", **headers)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["action"]["lines"][0]["quantity"], 10)
+        self.assertEqual(invoke.call_args.kwargs["provider"], provider)
+        self.assertFalse(PurchaseOrder.objects.filter(organization=self.organization).exists())
+
     def test_ai_recommendation_decisions_are_audited_and_never_post_inventory(self):
         owner = get_user_model().objects.create_superuser(
             username="owner-ai-workbench", password="test-pass-123", email="owner@example.com"

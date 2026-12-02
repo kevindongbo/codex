@@ -22,6 +22,8 @@ try {
   const modalEnd = html.indexOf('<div class="modal-backdrop" id="stockModal"', modalStart);
   const stockEnd = html.indexOf('<div class="modal-backdrop" id="forwarderDispatchModal"', modalEnd);
   const receiveStart = html.indexOf('<div class="modal-backdrop" id="receiveModal"');
+  const assistantButton = html.match(/<button[^>]+id="erpAssistantOpen"[^>]*>[^<]+<\/button>/)[0];
+  const assistantPanel = html.slice(html.indexOf('<aside class="erp-assistant"'), html.indexOf('<div class="app-body">'));
   const reviewStart = html.indexOf('<div class="modal-backdrop" id="forwarderReviewModal"');
   const reviewEnd = html.indexOf('<div class="modal-backdrop" id="forwarderAssignmentModal"');
   const transferStart = html.indexOf('<div class="modal-backdrop" id="transferModal"');
@@ -29,7 +31,8 @@ try {
   await page.setContent('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">' +
     '<main id="module-warehouse">' + html.slice(panelStart, panelEnd) + '</main>' +
     html.slice(modalStart, stockEnd) + html.slice(transferStart, transferEnd) + html.slice(receiveStart, modalStart) +
-    html.slice(reviewStart, reviewEnd));
+    html.slice(reviewStart, reviewEnd) + assistantButton + assistantPanel +
+    '<div class="modal-backdrop" id="purchaseModal"><select id="purchaseStatus"><option value="draft">草稿</option></select></div>');
   await page.addStyleTag({ content: css });
   await page.addScriptTag({ content: `
     const $ = selector => document.querySelector(selector);
@@ -74,7 +77,11 @@ try {
     const selectedWarehouse = () => ({ id: teamGateway.warehouseId, name: '马来仓库', code: teamGateway.warehouseId === 'malaysia' ? 'MY-JLP' : 'ZG-YW' });
     const activeWarehouses = () => [selectedWarehouse(), { id: 'destination', name: '目标仓' }];
     const setText = (selector, text) => { $(selector).textContent = text; };
+    const setControlValue = (selector, value) => { $(selector).value = value; };
     const showToast = () => {};
+    const openPurchaseEditor = () => openModal('purchaseModal');
+    const renderPurchaseDraft = () => {};
+    let draftPurchaseLines = [];
     const localDateTime = () => '2026-12-02T12:00';
     const today = () => '2026-12-02';
     let id = 0;
@@ -109,6 +116,7 @@ try {
       wms: { total: 15, available: 14, locked: 1, non_good: 0 }, erp: { on_hand: 37, reserved: 0, available: 37 },
     };
     const teamGateway = {
+      user: { id: 1, is_owner: true },
       warehouseId: 'malaysia',
       organizationId: 'erp',
       calls: [],
@@ -130,6 +138,11 @@ try {
       },
       async request(path, options = {}) {
         this.calls.push(path);
+        if (path === '/ai-recommendations/assistant/') {
+          return options.body.messages.at(-1).content.includes('采购')
+            ? { reply: '请核对采购。', action: { type: 'purchase', lines: [{ sku: 'AI-BAG-JALUR-08', quantity: 10 }] } }
+            : { reply: '可以预览字号。', action: { type: 'appearance', font: 'large' } };
+        }
         if (path.endsWith('/connection/')) return { connected: true, can_configure: true, can_sync: true };
         if (path.endsWith('/bindings/')) {
           return [{ id: 'binding', warehouse_id: 'malaysia', external_code: 'JACSTAR', enabled: true, last_status: this.state }];
@@ -173,6 +186,8 @@ try {
     });
     bindWmsEvents();
     bindWarehouseInventoryActions();
+    bindErpAssistant();
+    syncErpAssistant();
     renderInventory();
   ` });
   const mainRows = page.locator('#warehouseRows');
@@ -318,6 +333,18 @@ try {
   assert.equal(await mainRows.getByText('WMS-ONLY', { exact: true }).count(), 0);
   await page.evaluate(() => { bagListed = false; renderInventory(); });
   assert.equal(await sku.count(), 0);
+  await page.getByRole('button', { name: 'AI 助手' }).click();
+  await page.getByLabel('给助手发送消息').fill('把字号放大');
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+  await page.getByRole('button', { name: '预览', exact: true }).click();
+  assert.equal(await page.locator('body').getAttribute('data-erp-font'), 'large');
+  await page.getByRole('button', { name: '取消预览' }).click();
+  assert.equal(await page.locator('body').getAttribute('data-erp-font'), null);
+  await page.getByLabel('给助手发送消息').fill('采购 AI-BAG-JALUR-08 10 件');
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+  await page.getByRole('button', { name: '打开采购草稿' }).click();
+  assert.equal(await page.locator('#purchaseStatus').inputValue(), 'draft');
+  assert.equal(await page.evaluate(() => draftPurchaseLines[0].quantity), 10);
   assert.deepEqual(errors, []);
   console.log('WMS inventory browser flow passed (mock transport).');
 } finally {

@@ -1025,6 +1025,7 @@ function renderMigrationPreview(preview) {
 }
 
 function renderRuntimeState() {
+  syncErpAssistant();
   const button = $('#runtimeStateButton');
   const banner = $('#connectionBanner');
   if (!button || !banner) return;
@@ -5899,7 +5900,174 @@ async function handleAction(action, id, button) {
   });
 }
 
+const assistantAppearance = {
+  font: { normal: '标准字号', large: '大字号' },
+  density: { normal: '标准行距', compact: '紧凑行距' },
+  accent: { teal: '青绿色', blue: '蓝色' }
+};
+let assistantAccount = '';
+let assistantMessages = [];
+let assistantSettings = {};
+
+function showAssistantAppearance(settings) {
+  for (const key of Object.keys(assistantAppearance)) {
+    const attribute = 'data-erp-' + key;
+    if (Object.hasOwn(assistantAppearance[key], settings[key])) document.body.setAttribute(attribute, settings[key]);
+    else document.body.removeAttribute(attribute);
+  }
+  requestAnimationFrame(updateInventoryStickyHeader);
+}
+
+function syncErpAssistant() {
+  const trigger = $('#erpAssistantOpen');
+  const user = TEAM_MODE && teamAuthenticated() && teamGateway.user;
+  const account = user?.is_owner && user.id ? 'dongbo-erp-appearance:' + teamGateway.organizationId + ':' + user.id : '';
+  trigger.hidden = !account;
+  if (account === assistantAccount) return;
+  assistantAccount = account;
+  assistantMessages = [];
+  assistantSettings = {};
+  if (account) {
+    try { assistantSettings = JSON.parse(localStorage.getItem(account)) || {}; } catch {}
+  }
+  showAssistantAppearance(assistantSettings);
+  $('#erpAssistantChat').replaceChildren();
+  appendAssistantMessage('assistant', '你可以让我调整页面外观，或把采购需求整理成可编辑的草稿。');
+  setAssistantOpen(false);
+  $('#erpAssistantPrompt').value = '';
+}
+
+function setAssistantOpen(open) {
+  $('#erpAssistant').hidden = !open;
+  $('#erpAssistantOpen').setAttribute('aria-expanded', String(open));
+  if (!open) return;
+  $('#erpAssistantContext').textContent = selectedWarehouse()?.name || 'ERP 工作台';
+  $('#erpAssistantPrompt').focus();
+}
+
+function appendAssistantMessage(role, content) {
+  const message = document.createElement('p');
+  message.className = 'assistant-' + role;
+  message.textContent = content;
+  const chat = $('#erpAssistantChat');
+  chat.append(message);
+  chat.scrollTop = chat.scrollHeight;
+  return message;
+}
+
+function assistantPurchaseLines(action) {
+  if (!Array.isArray(action.lines) || !action.lines.length || action.lines.length > 20) return [];
+  const products = ownProducts(state).filter(product => !product.needsReview);
+  const lines = action.lines.map(item => {
+    const product = products.find(product => product.sku === item?.sku);
+    return product && Number.isSafeInteger(item.quantity) && item.quantity > 0 && item.quantity <= 1000000
+      ? { productId: product.id, quantity: item.quantity, unitCost: nonNegative(product.standardCost) } : null;
+  });
+  return lines.every(Boolean) && new Set(lines.map(item => item.productId)).size === lines.length ? lines : [];
+}
+
+function appendAssistantProposal(action, warehouseId) {
+  if (!action) return;
+  const proposal = document.createElement('article');
+  proposal.className = 'erp-assistant-proposal';
+  const buttons = document.createElement('div');
+  buttons.className = 'row-actions';
+  function button(label, run) {
+    const control = document.createElement('button');
+    control.type = 'button';
+    control.className = 'row-action';
+    control.textContent = label;
+    control.addEventListener('click', run);
+    buttons.append(control);
+  }
+  if (action.type === 'appearance') {
+    const changes = Object.fromEntries(Object.keys(assistantAppearance).filter(key =>
+      Object.hasOwn(assistantAppearance[key], action[key])).map(key => [key, action[key]]));
+    if (!Object.keys(changes).length) return;
+    proposal.textContent = Object.entries(changes).map(([key, value]) => assistantAppearance[key][value]).join(' · ');
+    button('预览', () => showAssistantAppearance({ ...assistantSettings, ...changes }));
+    button('应用到此浏览器', () => {
+      const next = { ...assistantSettings, ...changes };
+      try { localStorage.setItem(assistantAccount, JSON.stringify(next)); }
+      catch { return showToast('浏览器无法保存外观设置。'); }
+      assistantSettings = next;
+      showAssistantAppearance(next);
+      showToast('外观已保存。');
+    });
+    button('取消预览', () => showAssistantAppearance(assistantSettings));
+    button('恢复默认', () => {
+      try { localStorage.removeItem(assistantAccount); }
+      catch { return showToast('浏览器无法保存外观设置。'); }
+      assistantSettings = {};
+      showAssistantAppearance(assistantSettings);
+    });
+  } else if (action.type === 'purchase' && teamCapabilityAllowed('purchase') && warehouseId) {
+    const lines = assistantPurchaseLines(action);
+    if (!lines.length) return appendAssistantMessage('assistant', '采购建议中的 SKU 或数量无法核对，请提供准确 SKU 和件数。');
+    proposal.textContent = '采购草稿 · ' + (selectedWarehouse()?.name || '') + '\n' +
+      lines.map(line => productById(line.productId).sku + ' × ' + line.quantity + ' 件').join('\n');
+    button('打开采购草稿', async () => {
+      if (!teamCapabilityWritable('purchase') || String(teamGateway.warehouseId) !== warehouseId) {
+        return showToast('请切回提出需求时的仓库，再打开采购草稿。');
+      }
+      const currentLines = assistantPurchaseLines(action);
+      if (!currentLines.length) return showToast('商品资料已变更，请重新生成建议。');
+      setAssistantOpen(false);
+      try {
+        await openPurchaseEditor();
+        if (!$('#purchaseModal').classList.contains('open') || String(teamGateway.warehouseId) !== warehouseId) return;
+        draftPurchaseLines = currentLines;
+        setControlValue('#purchaseStatus', 'draft');
+        renderPurchaseDraft();
+      } catch (error) { handleTeamError(error); }
+    });
+  } else return;
+  proposal.append(buttons);
+  const chat = $('#erpAssistantChat');
+  chat.append(proposal);
+  chat.scrollTop = chat.scrollHeight;
+}
+
+function bindErpAssistant() {
+  $('#erpAssistantOpen').addEventListener('click', () => setAssistantOpen($('#erpAssistant').hidden));
+  $('#erpAssistantClose').addEventListener('click', () => {
+    setAssistantOpen(false);
+    $('#erpAssistantOpen').focus();
+  });
+  $('#erpAssistantForm').addEventListener('submit', async event => {
+    event.preventDefault();
+    const input = $('#erpAssistantPrompt');
+    const send = event.currentTarget.querySelector('button[type="submit"]');
+    const account = assistantAccount;
+    const warehouseId = String(teamGateway?.warehouseId || '');
+    const content = input.value.trim();
+    if (!content || !account || send.disabled) return;
+    send.disabled = true;
+    input.value = '';
+    appendAssistantMessage('user', content);
+    const loading = appendAssistantMessage('assistant', '正在整理…');
+    try {
+      const messages = [...assistantMessages.slice(-8), { role: 'user', content }];
+      const result = await teamGateway.request('/ai-recommendations/assistant/', {
+        method: 'POST', body: { messages, page: location.hash.slice(0, 100) }
+      });
+      if (account !== assistantAccount) return;
+      assistantMessages = [...messages, { role: 'assistant', content: result.reply }];
+      appendAssistantMessage('assistant', result.reply);
+      if (warehouseId === String(teamGateway.warehouseId || '') || result.action?.type !== 'purchase') {
+        appendAssistantProposal(result.action, warehouseId);
+      }
+    } catch (error) {
+      if (account === assistantAccount) appendAssistantMessage('assistant', error.message || '请求失败，请重试。');
+    } finally {
+      loading.remove();
+      send.disabled = false;
+    }
+  });
+}
+
 function bindEvents() {
+  bindErpAssistant();
   bindWmsEvents();
   document.addEventListener('click', function (event) {
     const sideLink = event.target.closest('[data-side-link]');

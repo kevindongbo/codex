@@ -20,7 +20,7 @@
   <meta name="twitter:description" content="商品、多仓库存、智能补货、订单履约与数据分析一体化运营工作台。" />
   <meta name="twitter:image" content="https://dongbokeji.com/assets/dongbo-erp-mark.png" />
   <title>东铂跨境 · 跨境电商运营管理系统</title>
-  <link rel="stylesheet" href="styles.css?v=20261202-parcel-compact-1" />
+  <link rel="stylesheet" href="styles.css?v=20261202-erp-assistant-1" />
   <link rel="stylesheet" href="scheduling.css?v=20261028-data-display-1" />
 </head>
 <body>
@@ -41,6 +41,7 @@
     </nav>
 
     <div class="header-tools">
+      <button class="button secondary erp-assistant-trigger" type="button" id="erpAssistantOpen" aria-controls="erpAssistant" aria-expanded="false" hidden>AI 助手</button>
       <button class="sidebar-toggle" id="sidebarToggle" type="button" aria-controls="moduleSidebar" aria-expanded="false"><span aria-hidden="true">☰</span><span>功能</span></button>
       <label class="global-search"><span>⌕</span><input id="globalSearch" type="search" placeholder="搜索商品、SKU 或链接" aria-label="全局搜索" /></label>
       <button class="storage-state" id="runtimeStateButton" type="button" aria-haspopup="dialog" aria-controls="sessionModal"><i></i><span id="runtimeStateText">本机已保存</span></button>
@@ -48,6 +49,18 @@
       <button class="button secondary header-secondary" id="importCsv">导入</button>
     </div>
   </header>
+
+  <aside class="erp-assistant" id="erpAssistant" aria-labelledby="erpAssistantTitle" hidden>
+    <header><div><h2 id="erpAssistantTitle">东铂 AI 助手</h2><span id="erpAssistantContext"></span></div><button class="row-action" id="erpAssistantClose" type="button">收起</button></header>
+    <div class="erp-assistant-chat" id="erpAssistantChat" role="log" aria-label="对话记录">
+      <p>试试「把页面字号调大」，或「给 SKU AI-BAG-JALUR-08 采购 10 件」。</p>
+    </div>
+    <form id="erpAssistantForm">
+      <label for="erpAssistantPrompt">给助手发送消息</label>
+      <textarea id="erpAssistantPrompt" rows="3" maxlength="2000" required placeholder="输入你的需求"></textarea>
+      <button class="button primary" type="submit">发送</button>
+    </form>
+  </aside>
 
   <div class="app-body">
     <aside class="module-sidebar" id="moduleSidebar" aria-label="当前模块功能导航">
@@ -1503,7 +1516,7 @@
   <script src="profit-calculator.js?v=20261028-data-display-1"></script>
   <script src="scheduling.js?v=20261028-data-display-1"></script>
   <script src="market-profit.js?v=20261028-data-display-1"></script>
-  <script src="app.js?v=20261202-parcel-compact-1"></script>
+  <script src="app.js?v=20261202-erp-assistant-1"></script>
 </body>
 </html>
 
