@@ -39,6 +39,8 @@ try {
     let bagListed = true;
     let catalogListed = false;
     const balanceFor = id => id === 'bag' ? { apiBalanceId: 'stock-id', listed: bagListed, onHand: 37, reserved: 0,
+      inTransitSources: [{ source_type: 'purchase', shipment_id: 'arrival', source_number: 'PO-IN',
+        tracking_number: 'CN-IN', remaining_quantity: '4' }],
       forwarderStock: teamGateway.warehouseId === 'domestic' ? { unassigned: '0', candidates: [], parcels: [
         { shipment: 'lot-a', tracking: 'CN-A', purchase: 'PO-A', received: '10', remaining: '5' }
       ] } : null } :
@@ -157,6 +159,8 @@ try {
   await parcel.locator('summary').click();
   await parcel.getByText('CN-A', { exact: true }).waitFor();
   assert.match(await parcel.innerText(), /剩余 5/);
+  await parcel.getByText('CN-IN', { exact: true }).waitFor();
+  assert.equal(await parcel.getByRole('button', { name: '确认收货' }).getAttribute('data-shipment'), 'arrival');
   assert.equal(await row.count(), 0);
   assert.equal(await mainRows.getByText('WMS-ONLY', { exact: true }).count(), 0);
   await page.evaluate(() => { bagListed = false; renderInventory(); });

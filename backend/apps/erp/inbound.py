@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from django.db.models import Q, Sum
+from .forwarder import tracking_number
 
 from .models import (
     PurchaseOrder,
@@ -149,7 +150,10 @@ def calculate_inbound_snapshot(*, organization, warehouse, sku, balance=None):
                 "source_type": "purchase",
                 "source_stage": "in_transit",
                 "source_number": line.purchase_shipment.purchase_order.number,
-                "tracking_number": line.purchase_shipment.tracking_number,
+                "tracking_number": tracking_number(line.purchase_shipment),
+                "purchase_id": str(line.purchase_shipment.purchase_order_id),
+                "shipment_id": str(line.purchase_shipment_id),
+                "purchase_line_id": str(line.purchase_line_id),
                 "planned_quantity": line.quantity_shipped,
                 "received_quantity": received,
                 "exception_closed_quantity": line.quantity_exception_closed,

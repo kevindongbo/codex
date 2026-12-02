@@ -34,7 +34,7 @@ from .models import (
     CreatorAttribution, CreatorCollaboration, CreatorContent, CreatorFollowUp, CreatorProfile, CreatorSample,
 )
 from .owner_security import consume_challenge, create_challenge, email_verification_enabled
-from .forwarder import assign_receipt_stock
+from .forwarder import assign_manual_stock, assign_receipt_stock
 from .permissions import (
     PERMISSION_CATALOG,
     OrganizationRolePermission,
@@ -1358,7 +1358,9 @@ class ProductViewSet(OrganizationScopedViewSet):
         skus = list(instance.skus.select_for_update())
         sku_ids = [sku.pk for sku in skus]
         if sku_ids:
-            if StockBalance.objects.filter(sku_id__in=sku_ids, forwarder_parcels__isnull=False).exists():
+            if StockBalance.objects.filter(sku_id__in=sku_ids).filter(
+                Q(forwarder_parcels__isnull=False) | Q(manual_forwarder_parcels__isnull=False)
+            ).exists():
                 raise ValidationError("商品已有货代采购包裹记录，请保留商品及其历史")
             balances = StockBalance.objects.select_for_update().filter(sku_id__in=sku_ids)
             if balances.exclude(on_hand=0, reserved=0).exists():
@@ -1454,6 +1456,10 @@ class ProductViewSet(OrganizationScopedViewSet):
         skus = list(instance.skus.select_for_update())
         sku_ids = [sku.pk for sku in skus]
         if sku_ids:
+            if StockBalance.objects.filter(sku_id__in=sku_ids).filter(
+                Q(forwarder_parcels__isnull=False) | Q(manual_forwarder_parcels__isnull=False)
+            ).exists():
+                raise ValidationError("商品已有货代采购包裹记录，请保留商品及其历史")
             purchase_line_ids = list(PurchaseOrderLine.objects.filter(sku_id__in=sku_ids).values_list("pk", flat=True))
             sales_line_ids = list(SalesOrderLine.objects.filter(sku_id__in=sku_ids).values_list("pk", flat=True))
             return_line_ids = list(ReturnLine.objects.filter(sku_id__in=sku_ids).values_list("pk", flat=True))
@@ -1947,7 +1953,7 @@ class StockBalanceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixi
     @transaction.atomic
     def perform_destroy(self, instance):
         balance = StockBalance.objects.select_for_update().get(pk=instance.pk)
-        if balance.forwarder_parcels.exists():
+        if balance.forwarder_parcels.exists() or balance.manual_forwarder_parcels.exists():
             raise ValidationError("该库存有关联采购包裹记录，可移出列表并保留历史")
         if balance.on_hand != 0 or balance.reserved != 0:
             raise ValidationError("只有在库、锁定和可用库存都为 0 的库存记录才能删除；请先清空库存并释放占用")
@@ -2017,7 +2023,7 @@ class StockBalanceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixi
     def force_delete(self, request, pk=None):
         """Irreversibly delete the balance and its stock ledger for this warehouse/SKU."""
         balance = StockBalance.objects.select_for_update().get(pk=self.get_object().pk)
-        if balance.forwarder_parcels.exists():
+        if balance.forwarder_parcels.exists() or balance.manual_forwarder_parcels.exists():
             raise ValidationError("该库存有关联采购包裹记录，不能彻底删除")
         ledgers = StockLedger.objects.filter(
             organization=balance.organization, warehouse=balance.warehouse, sku=balance.sku
@@ -2048,14 +2054,20 @@ class StockBalanceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixi
         data.is_valid(raise_exception=True)
         balance = StockBalance.objects.select_for_update().get(pk=self.get_object().pk)
         _require_warehouse_access(request, balance.organization, balance.warehouse)
-        shipment = get_object_or_404(
-            PurchaseShipment, pk=data.validated_data["shipment"], purchase_order__warehouse_id=balance.warehouse_id,
-            purchase_order__organization_id=balance.organization_id,
-        )
-        added = _service_call(assign_receipt_stock, balance=balance, shipment=shipment, quantity=data.validated_data["quantity"])
+        values = data.validated_data
+        if "shipment" in values:
+            shipment = get_object_or_404(
+                PurchaseShipment, pk=values["shipment"], purchase_order__warehouse_id=balance.warehouse_id,
+                purchase_order__organization_id=balance.organization_id,
+            )
+            added = _service_call(assign_receipt_stock, balance=balance, shipment=shipment, quantity=values["quantity"])
+            source = {"shipment": str(shipment.pk)}
+        else:
+            added = _service_call(assign_manual_stock, balance=balance, tracking=values["tracking"], quantity=values["quantity"])
+            source = {"tracking": values["tracking"].upper()}
         if added:
             write_audit(organization=balance.organization, actor=request.user, action="inventory.forwarder.assign", instance=balance,
-                        after={"shipment": str(shipment.pk), "quantity": str(added)})
+                        after={**source, "quantity": str(added)})
         return Response(self.get_serializer(balance).data)
 
     def _manual_move(self, request, direction):

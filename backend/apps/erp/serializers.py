@@ -211,7 +211,9 @@ class WarehouseSerializer(ScopedSerializer):
     def validate(self, attrs):
         if self.instance and self.instance.warehouse_type == Warehouse.Type.FORWARDER and (
             attrs.get("warehouse_type", Warehouse.Type.FORWARDER) != Warehouse.Type.FORWARDER
-        ) and ForwarderParcelStock.objects.filter(balance__warehouse=self.instance, remaining__gt=0).exists():
+        ) and StockBalance.objects.filter(warehouse=self.instance).filter(
+            models.Q(forwarder_parcels__remaining__gt=0) | models.Q(manual_forwarder_parcels__remaining__gt=0)
+        ).exists():
             raise serializers.ValidationError({"warehouse_type": "有未发完的采购包裹，暂不能改为其他仓库类型"})
         if self.instance is None:
             if not str(attrs.get("code", "")).strip():
@@ -681,8 +683,14 @@ class WarehouseItemInputSerializer(serializers.Serializer):
 
 
 class ForwarderAssignmentSerializer(serializers.Serializer):
-    shipment = serializers.UUIDField()
+    shipment = serializers.UUIDField(required=False)
+    tracking = serializers.CharField(max_length=120, required=False)
     quantity = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0.001"))
+
+    def validate(self, attrs):
+        if bool(attrs.get("shipment")) == bool(attrs.get("tracking")):
+            raise serializers.ValidationError("请选择采购包裹，或输入一个实际快递单号")
+        return attrs
 
 
 class ParcelAllocationsField(serializers.DictField):
@@ -697,10 +705,17 @@ class StockBalanceSerializer(ScopedSerializer):
         if balance.warehouse.warehouse_type != Warehouse.Type.FORWARDER:
             return None
         rows = list(balance.forwarder_parcels.select_related("shipment__purchase_order").order_by("shipment__created_at", "shipment_id"))
+        manual_rows = list(balance.manual_forwarder_parcels.order_by("created_at", "pk"))
+        active_manual = set(StockBalance.objects.filter(
+            warehouse_id=balance.warehouse_id, organization_id=balance.organization_id,
+        ).filter(
+            manual_forwarder_parcels__tracking__in=[row.tracking for row in manual_rows],
+            manual_forwarder_parcels__remaining__gt=0,
+        ).values_list("manual_forwarder_parcels__tracking", flat=True)) if manual_rows else set()
         active = set(ForwarderParcelStock.objects.filter(
             shipment_id__in=[row.shipment_id for row in rows], remaining__gt=0,
         ).values_list("shipment_id", flat=True)) if rows else set()
-        unassigned = balance.on_hand - sum(row.remaining for row in rows)
+        unassigned = balance.on_hand - sum(row.remaining for row in rows + manual_rows)
         candidates = []
         if unassigned > 0:
             totals = dict(ReceiptLine.objects.filter(
@@ -723,8 +738,12 @@ class StockBalanceSerializer(ScopedSerializer):
                 "shipment": row.shipment_id, "tracking": tracking_number(row.shipment),
                 "purchase": row.shipment.purchase_order.number, "received": str(row.received),
                 "remaining": str(row.remaining),
-            } for row in rows if row.shipment_id in active],
+            } for row in rows if row.shipment_id in active] + [{
+                "shipment": row.pk, "tracking": row.tracking, "purchase": "手工归属",
+                "received": str(row.received), "remaining": str(row.remaining),
+            } for row in manual_rows if row.tracking in active_manual],
             "candidates": candidates,
+            "manual_registered": {row.tracking: str(row.received) for row in manual_rows},
         }
     available = serializers.DecimalField(max_digits=14, decimal_places=3, read_only=True)
     purchased_pending_shipment = serializers.SerializerMethodField()

@@ -3,10 +3,10 @@ from decimal import Decimal
 from django.core.exceptions import ValidationError
 from django.test import TestCase
 
-from apps.erp.forwarder import assign_receipt_stock
-from apps.erp.models import Organization, Product, PurchaseOrder, PurchaseOrderLine, PurchaseShipment, SKU, StockBalance, StockTransfer, StockTransferLine, Supplier, Warehouse
+from apps.erp.forwarder import assign_manual_stock, assign_receipt_stock
+from apps.erp.models import Organization, Product, PurchaseOrder, PurchaseOrderLine, PurchaseShipment, PurchaseShipmentLine, SKU, StockBalance, StockTransfer, StockTransferLine, Supplier, Warehouse
 from apps.erp.serializers import StockBalanceSerializer
-from apps.erp.services import dispatch_stock_transfer, manual_stock_movement, receive_purchase, reserve_stock_transfer_draft, reverse_stock_ledger
+from apps.erp.services import confirm_purchase_shipment, dispatch_stock_transfer, manual_stock_movement, receive_purchase, reserve_stock_transfer_draft, reverse_stock_ledger, submit_purchase
 
 
 class ForwarderTests(TestCase):
@@ -87,3 +87,36 @@ class ForwarderTests(TestCase):
         self.assertEqual(assign_receipt_stock(balance, package, Decimal("4")), 0)
         self.assertEqual(self.stock(self.a).on_hand, 10)
         self.assertEqual(self.stock(self.a).forwarder_parcels.get().remaining, 4)
+
+    def test_manual_tracking_uses_only_unassigned_stock_and_can_be_dispatched(self):
+        self.receive("OLD", [(self.a, 7)], track=False)
+        balance = self.stock(self.a)
+        self.assertEqual(assign_manual_stock(balance, "cn-history", Decimal("4")), 4)
+        self.assertEqual(assign_manual_stock(balance, "CN-HISTORY", Decimal("4")), 0)
+        with self.assertRaises(ValidationError):
+            assign_manual_stock(balance, "CN-OTHER", Decimal("4"))
+        self.assertEqual(self.stock(self.a).on_hand, 7)
+        details = StockBalanceSerializer(self.stock(self.a)).data["forwarder_stock"]
+        self.assertEqual(Decimal(details["unassigned"]), 3)
+        self.assertEqual(details["parcels"][0]["tracking"], "CN-HISTORY")
+        self.outbound(self.a, 2, "send-manual", {str(details["parcels"][0]["shipment"]): Decimal("2")})
+        self.assertEqual(self.stock(self.a).manual_forwarder_parcels.get().remaining, 2)
+
+    def test_domestic_tracking_source_advances_both_inventory_and_purchase_receipts(self):
+        order = PurchaseOrder.objects.create(
+            organization=self.org, number="INCOMING", warehouse=self.source, supplier=self.supplier,
+        )
+        line = PurchaseOrderLine.objects.create(purchase_order=order, sku=self.a, quantity_ordered=10, unit_cost=2)
+        shipment = PurchaseShipment.objects.create(purchase_order=order, domestic_tracking_number="CN-IN")
+        PurchaseShipmentLine.objects.create(purchase_shipment=shipment, purchase_line=line, quantity_shipped=10)
+        submit_purchase(purchase_order=order)
+        confirm_purchase_shipment(purchase_shipment=shipment)
+        source = StockBalanceSerializer(self.stock(self.a)).data["in_transit_sources"][0]
+        self.assertEqual((source["tracking_number"], source["shipment_id"]), ("CN-IN", str(shipment.pk)))
+        receive_purchase(organization=self.org, purchase_order=order, purchase_shipment=shipment,
+                         number="GRN-IN", lines=[{"purchase_line": line, "quantity": 5}], idempotency_key="incoming")
+        updated = StockBalanceSerializer(self.stock(self.a)).data
+        line.refresh_from_db()
+        self.assertEqual(line.quantity_received, 5)
+        self.assertEqual(Decimal(updated["in_transit_sources"][0]["remaining_quantity"]), 5)
+        self.assertEqual(Decimal(updated["forwarder_stock"]["parcels"][0]["remaining"]), 5)

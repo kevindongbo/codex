@@ -1545,17 +1545,17 @@ def receive_purchase(*, organization, purchase_order, number, lines, idempotency
             shipment_allocations = PurchaseShipmentLine.objects.filter(
                 purchase_shipment=purchase_shipment,
             )
-            allocated = shipment_allocations.filter(
+            allocation = shipment_allocations.filter(
                 purchase_line=purchase_line,
-            ).values_list("quantity_shipped", flat=True).first()
-            if shipment_allocations.exists() and allocated is None:
+            ).first()
+            if shipment_allocations.exists() and allocation is None:
                 raise ValidationError(f"SKU {purchase_line.sku.code} 未分配到该物流单号，不能在此包裹收货")
-            if allocated is not None:
+            if allocation is not None:
                 received_in_package = sum(
                     (line.quantity for receipt in purchase_shipment.receipts.exclude(pk=receipt.pk) for line in receipt.lines.filter(purchase_line=purchase_line)),
                     Decimal("0"),
                 )
-                if quantity > allocated - received_in_package:
+                if quantity > allocation.quantity_shipped - received_in_package - allocation.quantity_exception_closed:
                     raise ValidationError(f"SKU {purchase_line.sku.code} 的本次收货超过该物流单的已分配数量。")
         receipt_line = ReceiptLine.objects.create(
             receipt=receipt,

@@ -480,6 +480,19 @@ class ForwarderParcelStock(TimeStampedModel):
         ]
 
 
+class ForwarderManualStock(TimeStampedModel):
+    balance = models.ForeignKey(StockBalance, on_delete=models.CASCADE, related_name="manual_forwarder_parcels")
+    tracking = models.CharField(max_length=120)
+    received = models.DecimalField(max_digits=14, decimal_places=3)
+    remaining = models.DecimalField(max_digits=14, decimal_places=3)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["balance", "tracking"], name="uniq_forwarder_manual_tracking"),
+            models.CheckConstraint(condition=Q(remaining__gte=0, received__gte=F("remaining")), name="forwarder_manual_stock_valid"),
+        ]
+
+
 class ReplenishmentPolicy(OrganizationScopedModel):
     warehouse = models.ForeignKey(
         Warehouse, on_delete=models.PROTECT, related_name="replenishment_policies", verbose_name="仓库"
