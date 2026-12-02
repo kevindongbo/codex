@@ -1155,7 +1155,8 @@ body.team-readonly [data-team-write] { opacity: .5; pointer-events: none; }
 .parcel-quantity > span { color: inherit; }
 .parcel-quantity input[type="number"] { width: 70px; height: 34px; margin: 0; padding: 0 8px; border: 1px solid #cbd9e2; border-radius: 7px; color: var(--navy); background: #fff; font-size: 13px; font-variant-numeric: tabular-nums; }
 .parcel-quantity input:invalid { border-color: var(--red); }
-.parcel-footer { justify-content: flex-start; gap: 6px 14px; font-size: 13px; }
+.parcel-footer { justify-content: flex-start; gap: 6px 22px; font-size: 13px; }
+.parcel-footer-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .forwarder-inputs fieldset { min-width: 0; margin: 8px 0; padding: 8px 10px 10px; border: 1px solid var(--line); border-radius: 9px; }
 .forwarder-inputs legend { padding: 0 4px; color: var(--navy); font-size: 12px; font-weight: 700; }
 .forwarder-inputs p { margin: 6px 0 0; color: var(--muted); font-size: 11px; }

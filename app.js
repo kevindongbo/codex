@@ -2602,17 +2602,15 @@ function renderForwarderParcels(product, balance, draft) {
   const renderCard = function (parcel) {
     const remaining = Number(parcel.remaining);
     const received = Number(parcel.received);
-    const manual = parcel.source === 'manual';
     const hasQuantity = (canAdjust || canTransfer) && remaining > 0 && parcel.tracking;
     return '<li class="parcel-card"><div class="parcel-card-heading"><strong>' + escapeHtml(parcel.tracking || '单号待核对') +
-      '</strong><span>' + escapeHtml(parcel.purchase) + '</span></div><div class="parcel-counts">' +
-      '<span>' + (manual ? '补登' : '实收') + ' <b>' + received + '</b></span><span>已发 <b>' + Number((received - remaining).toFixed(3)) + '</b></span>' +
+      '</strong>' + (parcel.source !== 'manual' ? '<span>' + escapeHtml(parcel.purchase) + '</span>' : '') + '</div><div class="parcel-counts">' +
+      '<span>登记 <b>' + received + '</b></span><span>已发 <b>' + Number((received - remaining).toFixed(3)) + '</b></span>' +
       '<span class="parcel-remaining">剩余 <b>' + remaining + '</b></span></div>' +
       (hasQuantity ? '<label class="parcel-quantity">本次取用' +
         renderParcelQuantity(product, parcel, draft?.quantities?.[parcel.shipment], detailId + '-qty-' + encodeURIComponent(parcel.shipment)) + '<span>件</span></label>' : '') + '</li>';
   };
-  const receivedCards = stock.parcels.filter(parcel => parcel.source !== 'manual').map(renderCard).join('');
-  const manualCards = stock.parcels.filter(parcel => parcel.source === 'manual').map(renderCard).join('');
+  const stockCards = stock.parcels.map(renderCard).join('');
   const incoming = pending.map(item => {
     const waiting = item.source_stage === 'pending_shipment';
     const candidates = waiting ? pendingShipmentChoices(item) : [];
@@ -2633,6 +2631,7 @@ function renderForwarderParcels(product, balance, draft) {
     (teamCapabilityAllowed('inventory') && parcel.id ? '<div class="parcel-incoming"><button class="row-action" type="button" data-action="review-forwarder-parcel" data-id="' +
       escapeHtml(product.id) + '" data-parcel="' + escapeHtml(parcel.id) + '">核对归属</button></div>' : '') + '</li>').join('');
   const actions = stock.parcels.some(parcel => parcel.tracking && Number(parcel.remaining) > 0) && (canAdjust || canTransfer);
+  const unassigned = Number(stock.unassigned);
   const expanded = Boolean(draft?.open);
   return {
     product: '<div class="inventory-product">' + media + '<button type="button" class="parcel-toggle" id="' + detailId + '-toggle' +
@@ -2640,15 +2639,15 @@ function renderForwarderParcels(product, balance, draft) {
       '" aria-expanded="' + expanded + '"><span aria-hidden="true"></span></button></div>',
     details: '<tr class="inventory-parcel-detail" id="' + detailId + '" data-forwarder-sku="' + escapeHtml(product.id) +
       '"' + (expanded ? '' : ' hidden') + '><td colspan="10"><div class="forwarder-panel">' +
-      (receivedCards ? '<section><h3>已收货的采购包裹</h3><ul class="parcel-grid">' + receivedCards + '</ul></section>' : '') +
-      (manualCards ? '<section><h3>历史包裹归属</h3><ul class="parcel-grid">' + manualCards + '</ul></section>' : '') +
-      (actions ? '<div class="parcel-footer"><span>本次取用合计 <strong data-parcel-total>0</strong> 件</span><div class="row-actions">' +
+      (stockCards ? '<section><h3>在库包裹</h3><ul class="parcel-grid">' + stockCards + '</ul></section>' : '') +
+      (actions || unassigned > 0 ? '<div class="parcel-footer">' +
+      (actions ? '<div class="parcel-footer-group"><span>本次取用合计 <strong data-parcel-total>0</strong> 件</span><div class="row-actions">' +
         (canTransfer ? '<button type="button" class="row-action" data-use-parcels="transfer" disabled>仓间调拨</button>' : '') +
         (canAdjust ? '<button type="button" class="row-action primary" data-use-parcels="outbound" disabled>手动出库</button>' : '') + '</div></div>' : '') +
+      (unassigned > 0 ? '<div class="parcel-footer-group"><span>未归属在库 <strong>' + unassigned + '</strong> 件</span>' +
+        (teamCapabilityAllowed('inventory') ? rowButton('assign-forwarder-parcel', product.id, '补登归属') : '') + '</div>' : '') + '</div>' : '') +
       (incoming ? '<section><h3>采购待收货</h3><ul class="parcel-grid">' + incoming + '</ul></section>' : '') +
-      (blockedCards ? '<section><h3>手工归属待核对</h3><ul class="parcel-grid">' + blockedCards + '</ul></section>' : '') +
-      (Number(stock.unassigned) > 0 ? '<div class="parcel-footer"><span>未归属在库 <strong>' + Number(stock.unassigned) + '</strong> 件</span>' +
-        (teamCapabilityAllowed('inventory') ? rowButton('assign-forwarder-parcel', product.id, '补登历史归属') : '') + '</div>' : '') + '</div></td></tr>'
+      (blockedCards ? '<section><h3>手工归属待核对</h3><ul class="parcel-grid">' + blockedCards + '</ul></section>' : '') + '</div></td></tr>'
   };
 }
 

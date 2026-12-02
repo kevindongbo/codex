@@ -62,7 +62,7 @@ try {
       purchasedPendingSources: [{ source_type: 'purchase', source_stage: 'pending_shipment', source_number: 'PO-PENDING',
         purchase_id: 'po-pending', purchase_line_id: 'line-pending', remaining_quantity: 3 }],
       forwarderStock: teamGateway.warehouseId === 'domestic' ? {
-        unassigned: '0', candidates: [], blocked_manual_parcels: [{ id: 'blocked', tracking: 'CN-BLOCKED', remaining: '1' }], parcels: [
+        unassigned: '3', candidates: [], blocked_manual_parcels: [{ id: 'blocked', tracking: 'CN-BLOCKED', remaining: '1' }], parcels: [
           { shipment: 'lot-a', source: 'receipt', tracking: 'CN-A', purchase: 'PO-A', received: '10', remaining: '5' },
           { shipment: 'lot-b', source: 'receipt', tracking: 'CN-B', purchase: 'PO-B', received: '8', remaining: '6' },
           { shipment: 'lot-history', source: 'manual', tracking: 'CN-OLD', purchase: '手工归属', received: '2', remaining: '2' },
@@ -233,7 +233,8 @@ try {
   assert.equal(await arrival.getByRole('button', { name: '确认收货' }).getAttribute('data-shipment'), 'arrival');
   assert.equal(await parcel.getByLabel('CN-IN 取用数量').count(), 0);
   assert.equal(await parcel.getByLabel('CN-BLOCKED 取用数量').count(), 0);
-  assert.match(await parcel.locator('.parcel-card').filter({ hasText: 'CN-OLD' }).innerText(), /补登 2/);
+  const historical = parcel.locator('.parcel-card').filter({ hasText: 'CN-OLD' });
+  assert.match(await historical.innerText(), /登记 2/);
   const pending = parcel.locator('.parcel-card-incoming').filter({ hasText: 'PO-PENDING' });
   assert.match(await pending.innerText(), /待发货/);
   assert.match(await pending.innerText(), /CN-PENDING/);
@@ -244,6 +245,12 @@ try {
   const second = parcel.locator('.parcel-card').filter({ has: page.getByText('CN-B', { exact: true }) });
   const [firstBox, secondBox] = await Promise.all([first.boundingBox(), second.boundingBox()]);
   assert.equal(firstBox.y, secondBox.y);
+  assert.equal((await historical.boundingBox()).y, firstBox.y);
+  const footer = parcel.locator('.parcel-footer');
+  const [totalBox, unassignedBox] = await Promise.all([
+    footer.getByText(/本次取用合计/).boundingBox(), footer.getByText(/未归属在库/).boundingBox()
+  ]);
+  assert.ok(Math.abs(totalBox.y - unassignedBox.y) <= 1);
   assert.ok(secondBox.x >= firstBox.x + firstBox.width);
   assert.equal(await parcel.locator('td').getAttribute('colspan'), '10');
   assert.equal(await mainRows.locator('summary').count(), 0);
