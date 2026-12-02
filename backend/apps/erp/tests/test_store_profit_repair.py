@@ -71,6 +71,19 @@ class StoreProfitRepairTests(TestCase):
         self.assertEqual(summary['stores'][0]['missing'], ['包装重量'])
         self.assertIsNone(summary['break_even_roi'])
 
+    def test_recalculating_one_sku_returns_current_summary_and_excluded_stores(self):
+        self.client.put(self.url, {"items": [self.row(0, commission="0"), dict(self.row(1), include_in_list_calculation=False)]}, format="json")
+        listing = StoreProduct.objects.get(sku=self.sku, store=self.stores[0])
+        listing.sale_price_myr = Decimal("95.00")
+        listing.save(update_fields=["sale_price_myr"])
+        response = self.client.get(f"/api/skus/{self.sku.pk}/profit-comparison/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response["Cache-Control"], "no-store")
+        self.assertEqual(response.data["sale_price"], {"min": "95.00", "max": "95.00"})
+        self.assertEqual(response.data["calculable_store_count"], 1)
+        self.assertEqual(response.data["excluded_stores"][0]["reason"], "未勾选参与列表测算")
+        self.assertIsNotNone(response.data["gross_profit"])
+
     def test_shared_manual_rates_work_without_external_rate_snapshot(self):
         ExchangeRateSnapshot.objects.all().delete()
         ProfitCalculationWorkingConfig.objects.create(organization=self.org, rate_mode='manual', manual_cny_per_myr='1.68', manual_usd_per_myr='0.235', config={'seller_type':'local'})

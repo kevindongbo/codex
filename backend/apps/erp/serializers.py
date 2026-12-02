@@ -331,6 +331,7 @@ class SKUSerializer(OrganizationValidationMixin, ScopedSerializer):
 
 
 class ProductSerializer(OrganizationValidationMixin, ScopedSerializer):
+    activate_on_create = serializers.BooleanField(write_only=True, required=False)
     images = ProductImageSerializer(many=True, read_only=True)
     skus = SKUSerializer(many=True, read_only=True)
 
@@ -345,8 +346,16 @@ class ProductSerializer(OrganizationValidationMixin, ScopedSerializer):
             attrs.get("default_supplier", getattr(self.instance, "default_supplier", None)),
             "default_supplier",
         )
+        if self.instance is not None and "activate_on_create" in attrs:
+            raise serializers.ValidationError({"activate_on_create": "仅用于新建商品"})
         if self.instance is None and not str(attrs.get("name", "")).strip():
+            if attrs.get("activate_on_create"):
+                raise serializers.ValidationError({"name": "请填写商品名称"})
             attrs["name"] = "待完善商品"
+        if attrs.get("monitoring_enabled", getattr(self.instance, "monitoring_enabled", False)) and not attrs.get(
+            "source_url", getattr(self.instance, "source_url", "")
+        ):
+            raise serializers.ValidationError({"source_url": "开启商品监控需要填写商品链接"})
         return attrs
 
     class Meta(ScopedSerializer.Meta):
@@ -611,12 +620,13 @@ class PurchaseOrderEditInputSerializer(OrganizationValidationMixin, serializers.
             from django.db.models import Q
             self.fields["purchaser"].queryset = get_user_model().objects.filter(
                 Q(pk__in=self.fields["purchaser"].queryset.values("pk")) | Q(pk=original.purchaser_id))
-        self.fields["lines"].child.fields["sku"].queryset = SKU.objects.filter(
-            organization=organization, active=True, product__status=Product.Status.ACTIVE
+        existing_skus = original.lines.values("sku_id") if original is not None else SKU.objects.none().values("pk")
+        self.fields["lines"].child.fields["sku"].queryset = SKU.objects.filter(organization=organization).filter(
+            models.Q(active=True, product__status=Product.Status.ACTIVE) | models.Q(pk__in=existing_skus)
         )
         self.fields["shipments"].child.fields["lines"].child.fields["sku"].queryset = SKU.objects.filter(
-            organization=organization, active=True
-        )
+            organization=organization
+        ).filter(models.Q(active=True) | models.Q(pk__in=existing_skus))
 
     def validate(self, attrs):
         seen = set()
@@ -630,9 +640,14 @@ class PurchaseOrderEditInputSerializer(OrganizationValidationMixin, serializers.
             if number and number.lower() in shipment_numbers:
                 raise serializers.ValidationError({"shipments": "同一采购单的物流单号不能重复。"})
             shipment_numbers.add(number.lower())
+            assigned = set()
             for shipment_line in shipment.get("lines", []):
-                if shipment_line["sku"].pk not in seen:
+                sku_id = shipment_line["sku"].pk
+                if sku_id not in seen:
                     raise serializers.ValidationError({"shipments": "物流包裹中只能选择本采购单的 SKU。"})
+                if sku_id in assigned:
+                    raise serializers.ValidationError({"shipments": "同一物流包裹内不能重复填写 SKU。"})
+                assigned.add(sku_id)
         return attrs
 
 

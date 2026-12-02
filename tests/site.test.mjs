@@ -37,12 +37,12 @@ test("serves the Dongbo cross-border Chinese operations shell", async () => {
 
 test("versions browser assets so production never mixes new markup with cached scripts", async () => {
   const html = await (await fetchPath("/index.html")).text();
-  assert.match(html, /styles\.css\?v=20261202-erp-assistant-1/);
-  assert.match(html, /team\.js\?v=20261202-received-time-1/);
+  assert.match(html, /styles\.css\?v=20261203-erp-catalog-1/);
+  assert.match(html, /team\.js\?v=20261203-erp-catalog-1/);
   assert.match(html, /profit-calculator\.js\?v=20261028-data-display-1/);
   assert.match(html, /scheduling\.js\?v=20261028-data-display-1/);
   assert.match(html, /scheduling\.css\?v=20261028-data-display-1/);
-  assert.match(html, /app\.js\?v=20261202-erp-assistant-1/);
+  assert.match(html, /app\.js\?v=20261203-erp-catalog-1/);
   assert.match(html, /for="productImageFile">从电脑选择<\/label>/);
   assert.match(html, /id="productImageStatus" aria-live="polite"/);
 });
@@ -390,9 +390,9 @@ test("serves application assets with local and team data modes", async () => {
   assert.match(scriptText, /route \+= '\/low'/);
   assert.match(scriptText, /inventorySection = parts\[2\] === 'movements'/);
   assert.match(scriptText, /executeTeamCommand/);
-  assert.match(scriptText, /Treat the currently typed tracking number as a pending logistics record/);
-  assert.match(scriptText, /const pendingDomestic = \$\('#purchaseTrackingNumber'\)\.value\.trim\(\)/);
-  assert.match(scriptText, /internationalTrackingNumber: pendingInternational/);
+  assert.match(scriptText, /purchaseShipmentsFromDraft\(\)/);
+  assert.match(scriptText, /data-purchase-line-tracking/);
+  assert.match(scriptText, /purchaseInternationalTrackingNumber/);
   assert.match(scriptText, /保存成功，但页面数据刷新失败/);
   assert.match(scriptText, /applyResult: function \(savedPurchase\) \{ return teamGateway\.applyPurchaseOrderResult\(savedPurchase\); \}/);
   assert.match(scriptText, /refreshOnError: false/);

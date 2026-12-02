@@ -84,9 +84,11 @@ test("draft products remain drafts and cannot enter warehouse selectors", async 
   state.products.push(draft);
 
   assert.equal(draft.status, "draft");
-  assert.deepEqual(Array.from(domain.productMissingFields(draft, "")), ["商品链接", "商品图片", "SKU 编码", "大于 0 的 SKU 成本"]);
+  assert.deepEqual(Array.from(domain.productMissingFields(draft)), []);
   assert.equal(domain.ownProducts(state).length, 0);
-  assert.equal(domain.ownProducts(state, true).length, 1);
+  state.products.push(domain.normalizeProduct({ ...draft, id: "active-name-only", status: "active" }));
+  assert.equal(domain.ownProducts(state, true).length, 0);
+  assert.equal(state.products.length, 2);
 });
 
 test("invalid persisted navigation falls back to safe ERP routes", async () => {

@@ -130,6 +130,8 @@ let analyticsState = { overview: null, stores: [], skus: [], loading: '', loaded
 let creatorState = { rows: [], loading: false, loaded: false, error: '', active: null };
 let profitPlanState = { rows: [], loading: false, loaded: false, error: '', active: null, versions: [] };
 let expandedProfitSkuIds = new Set();
+const pendingSkuProfits = new Set();
+const skuProfitErrors = new Map();
 let monitoringPickerTerm = '';
 let monitoringPickerSelected = new Set();
 let toastTimer = null;
@@ -217,7 +219,7 @@ function productById(productId, source) {
 function ownProducts(source, includeInactive) {
   const root = source || state;
   return root.products.filter(function (item) {
-    return item.kind === 'own' && (includeInactive || item.status === 'active');
+    return item.kind === 'own' && Boolean(item.sku) && (includeInactive || (item.status === 'active' && item.skuActive));
   });
 }
 function monitoredProducts(source) {
@@ -1638,7 +1640,7 @@ function statusPill(label, className) {
   return '<span class="status-pill ' + escapeHtml(className) + '">' + escapeHtml(label) + '</span>';
 }
 function rowButton(action, id, label, className) {
-  const readOnlyActions = ['edit-product', 'open-warehouse', 'view-movements'];
+  const readOnlyActions = ['edit-product', 'open-warehouse', 'view-movements', 'toggle-profit-details'];
   const writeAction = !readOnlyActions.includes(action);
   const disabled = writeAction && TEAM_MODE && !teamWriteAuthorized();
   return '<button class="row-action ' + (className || '') + '" data-action="' + action + '" data-id="' + escapeHtml(id) + '"' +
@@ -1852,32 +1854,51 @@ function renderProductSummary() {
 function renderProducts() {
   let products = state.products.filter(function (product) {
     if (product.kind !== 'own') return false;
-    if (productFilter === 'inactive') return product.status === 'inactive';
+    const inactive = product.status === 'inactive' || (Boolean(product.sku) && !product.skuActive);
+    if (productFilter === 'inactive') return inactive;
     if (productFilter === 'own') return true;
-    return product.status === 'active';
+    return product.status === 'active' && !inactive;
   }).filter(function (product) { return searchMatches(product); });
   products.sort(function (a, b) { return new Date(b.updatedAt) - new Date(a.updatedAt); });
   $('#productRows').innerHTML = products.map(function (product) {
     const available = availableFor(product.id);
     const summary = product.profitSummary || {};
-    const range = function (item, prefix, suffix) {
-      if (!item) return '<span class="profit-range">—<small>参数待完善</small></span>';
+    const range = function (item, prefix, suffix, label) {
+      if (!item) return '<span class="profit-range">—<small>' + escapeHtml(label) + '</small></span>';
       const min = Number(item.min); const max = Number(item.max);
       return '<span class="profit-range">' + escapeHtml(prefix + min.toFixed(2) + (min !== max ? '–' + prefix + max.toFixed(2) : '') + suffix) + '</span>';
     };
-    const metric = function (item, prefix, suffix) {
-      return '<button class="profit-range-button" type="button" data-action="toggle-profit-details" data-id="' + escapeHtml(product.id) + '">' + range(item, prefix, suffix) + '</button>';
+    const unavailable = !product.sku ? '待添加 SKU' : summary.mixed_currency ? '多币种，查看明细' :
+      !(summary.stores || []).length ? ((summary.excluded_stores || []).length ? '无参与测算的店铺' : '未设置店铺售价') : '参数待完善';
+    const metric = function (item, prefix, suffix, label) {
+      const value = range(item, prefix, suffix, label || unavailable);
+      return product.sku ? '<button class="profit-range-button" type="button" data-action="toggle-profit-details" data-id="' + escapeHtml(product.id) + '">' + value + '</button>' : value;
     };
     let actions = teamCapabilityAllowed('catalog') ? rowButton('edit-product', product.id, '编辑', 'primary') : '';
-    actions += rowButton('toggle-profit-details', product.id, expandedProfitSkuIds.has(product.id) ? '收起' : '测算');
-    if (teamCapabilityAllowed('catalog') && product.status === 'inactive') actions += rowButton('activate-product', product.id, '启用');
-    else if (teamCapabilityAllowed('catalog')) actions += rowButton('delete-product', product.id, '删除/停用', 'danger');
-    const detail = (summary.stores || []).map(function (store) {
+    if (product.sku) {
+      const hasDetails = expandedProfitSkuIds.has(product.id);
+      actions += rowButton('toggle-profit-details', product.id, hasDetails ? '收起' : '测算');
+      if (teamCapabilityAllowed('product_status') && (product.skuActive || product.status === 'active')) {
+        actions += rowButton(product.skuActive ? 'deactivate-sku' : 'activate-sku', product.id, product.skuActive ? '停用' : '启用');
+      }
+      if (!product.skuActive && teamCapabilityAllowed('product_delete')) {
+        actions += rowButton('delete-sku', product.id, '彻底删除', 'danger');
+      }
+    } else if (product.status === 'inactive' && teamCapabilityAllowed('product_status')) {
+      actions += rowButton('activate-product', product.id, '启用商品');
+    }
+    const details = (summary.stores || []).map(function (store) {
       return '<article class="store-profit-card"><strong>' + escapeHtml(store.store_name) + '</strong>' +
-        (store.calculable ? '<span>' + escapeHtml(store.currency || 'MYR') + ' 售价 ' + escapeHtml(store.sale_price) + ' · 毛利 ' + escapeHtml(store.gross_profit) + (store.calculation_mode === 'merchant_scenario' ? '（商家情景快照）' : '') + '</span><span>毛利率 ' + escapeHtml(store.gross_margin) + '% · ROI ' + escapeHtml(store.break_even_roi == null ? '不可盈利' : store.break_even_roi) + '</span>' : '<span>售价 ' + escapeHtml((store.currency || 'MYR') + ' ' + store.sale_price) + ' · 待完善：' + escapeHtml((store.missing || []).join('、')) + '</span>') + '</article>';
-    }).join('') || '<span>尚未配置参与试算的店铺售价。</span>';
-    return '<tr><td>' + productMedia(product) + '</td><td>' + metric(summary.sale_price, summary.currency || '', '') + '</td><td>' + metric(summary.gross_profit, summary.currency || '', '') + '</td><td>' + metric(summary.gross_margin, '', '%') + '</td><td>' + metric(summary.break_even_roi, '', '') + '</td>' +
-      '<td><span class="stock-number ' + (available < product.safetyStock ? 'low' : 'instock') + '">' + available + '</span></td><td><div class="row-actions">' + actions + '</div></td></tr>' +
+        (store.calculable ? '<span>' + escapeHtml(store.currency || 'MYR') + ' 售价 ' + escapeHtml(store.sale_price) + ' · 毛利 ' + escapeHtml(store.gross_profit) + (store.calculation_mode === 'merchant_scenario' ? '（商家情景快照）' : '') + '</span><span>毛利率 ' + escapeHtml(store.gross_margin) + '% · ROI ' + escapeHtml(store.break_even_roi == null ? '不可盈利' : store.break_even_roi) + '</span>' : '<span>售价 ' + escapeHtml((store.currency || 'MYR') + ' ' + store.sale_price) + ' · ' + escapeHtml((store.missing || []).join('、')) + '</span>') + '</article>';
+    }).concat((summary.excluded_stores || []).map(function (store) {
+      return '<article class="store-profit-card"><strong>' + escapeHtml(store.store_name) + '</strong><span>' + escapeHtml(store.reason) + '</span></article>';
+    })).join('');
+    const detail = pendingSkuProfits.has(product.id) ? '<span role="status">正在测算…</span>' :
+      skuProfitErrors.has(product.id) ? '<span role="status">' + escapeHtml(skuProfitErrors.get(product.id)) + '</span>' :
+      details || '<span>尚未配置参与试算的店铺售价。</span>';
+    const roiUnavailable = !summary.mixed_currency && summary.calculable_store_count ? '不可盈利' : unavailable;
+    return '<tr><td>' + productMedia(product) + '</td><td>' + metric(summary.sale_price, summary.currency || '', '') + '</td><td>' + metric(summary.gross_profit, summary.currency || '', '') + '</td><td>' + metric(summary.gross_margin, '', '%') + '</td><td>' + metric(summary.break_even_roi, '', '', roiUnavailable) + '</td>' +
+      '<td><span class="stock-number ' + (available < product.safetyStock ? 'low' : 'instock') + '">' + (product.sku ? available : '—') + '</span></td><td><div class="row-actions">' + actions + '</div></td></tr>' +
       (expandedProfitSkuIds.has(product.id) ? '<tr class="product-profit-detail"><td colspan="7"><div class="store-profit-grid">' + detail + '</div></td></tr>' : '');
   }).join('');
   toggleEmpty('#productEmpty', products.length === 0);
@@ -2447,7 +2468,7 @@ function renderInventory() {
       '</td><td><button class="stock-number transit transit-number-button" type="button" data-action="view-transit-sources" data-id="' + escapeHtml(product.id) + '" aria-label="查看在途库存来源">' + inbound + '</button></td><td>' + integer(product.safetyStock) + '</td>' +
       '<td>' + money(balance.onHand * nonNegative(product.standardCost), product.costCurrency) + '</td>' +
       '<td>' + label + (row?.status === 'difference' ? '<small class="wms-main-source">ERP 库存有差异</small>' : '') + '</td>' +
-      '<td><div class="row-actions">' + (teamCapabilityAllowed('inventory') && product.status === 'active' && !product.needsReview ? rowButton('adjust-stock', product.id, '库存调整', 'primary') : (teamCapabilityAllowed('catalog') && product.needsReview ? rowButton('edit-product', product.id, '完善商品', 'primary') : '')) + rowButton('view-movements', product.id, '看流水') + (canRemoveItem ? rowButton('remove-warehouse-item', product.id, '移出本仓', 'danger') : '') + '</div></td></tr>' + parcelView.details;
+      '<td><div class="row-actions">' + (teamCapabilityAllowed('inventory') && product.status === 'active' && product.skuActive && !product.needsReview ? rowButton('adjust-stock', product.id, '库存调整', 'primary') : (teamCapabilityAllowed('catalog') && product.needsReview ? rowButton('edit-product', product.id, '完善商品', 'primary') : '')) + rowButton('view-movements', product.id, '看流水') + (canRemoveItem ? rowButton('remove-warehouse-item', product.id, '移出本仓', 'danger') : '') + '</div></td></tr>' + parcelView.details;
   }).join('');
   table.innerHTML = rows;
   table.dataset.warehouse = warehouse;
@@ -2596,8 +2617,8 @@ function renderForwarderParcels(product, balance, draft) {
   if (!stock || (!stock.parcels.length && !pending.length && !blocked.length && Number(stock.unassigned) <= 0)) return { product: media, details: '' };
   const warehouse = selectedWarehouse();
   const canShip = warehouse?.canShip !== false && warehouse?.can_ship !== false;
-  const canAdjust = canShip && teamCapabilityAllowed('inventory') && product.status === 'active' && !product.needsReview;
-  const canTransfer = canShip && teamCapabilityAllowed('transfer') && product.status === 'active' && !product.needsReview;
+  const canAdjust = canShip && teamCapabilityAllowed('inventory') && product.status === 'active' && product.skuActive && !product.needsReview;
+  const canTransfer = canShip && teamCapabilityAllowed('transfer') && product.status === 'active' && product.skuActive && !product.needsReview;
   const canReceive = teamCapabilityAllowed('receipt') && warehouse?.canReceive !== false && warehouse?.can_receive !== false;
   const detailId = 'forwarder-detail-' + encodeURIComponent(product.id);
   const renderCard = function (parcel) {
@@ -4177,6 +4198,9 @@ function toggleProductFields() {
   const own = $('#productKind').value === 'own';
   $$('.own-field').forEach(function (field) { field.hidden = !own; });
   $$('.competitor-field').forEach(function (field) { field.hidden = own; });
+  const requiresLink = !own || $('#productCompare').checked;
+  $('#productUrlRequired').hidden = !requiresLink;
+  $('#productUrl').required = requiresLink;
 }
 function skuDraft(item) {
   return {
@@ -4222,7 +4246,7 @@ function renderProductSkuEditor() {
       '<label>默认达人佣金（%）<input data-sku-field="creatorCommission" type="number" min="0" max="100" step="0.01" value="' + escapeHtml(sku.creatorCommission === 0 ? '0' : (sku.creatorCommission || '')) + '" /></label>' +
       '<label>规格（可选）<input data-sku-field="attributes" value="' + escapeHtml(Object.entries(sku.attributes || {}).map(function (entry) { return entry[0] + ':' + entry[1]; }).join('，')) + '" placeholder="颜色:粉色，尺寸:M" /></label>' +
       '<button class="button tiny ghost sku-remove" type="button" data-remove-product-sku="' + index + '"' + (draftProductSkus.length === 1 ? ' disabled' : '') + '>移除</button></div>';
-  }).join('') : '<div class="sku-empty">请至少添加一条 SKU 明细。</div>';
+  }).join('') : '<div class="sku-empty">可在建档后补充 SKU 明细。</div>';
   renderProductStoreEditor();
 }
 function readProductSkuDrafts() {
@@ -4374,18 +4398,11 @@ function validUrl(value) {
     return false;
   }
 }
-function productMissingFields(product, rawCost) {
+function productMissingFields(product) {
   const missing = [];
   if (!product.name) missing.push('商品名称');
-  if (!validUrl(product.productUrl)) missing.push('商品链接');
-  if (!product.image) missing.push('商品图片');
-  if (product.kind === 'own') {
-    const skus = Array.isArray(product.skus) ? product.skus : [{ code: product.sku, cost: rawCost }];
-    if (!skus.length || skus.some(function (sku) { return !String(sku.code || '').trim(); })) missing.push('SKU 编码');
-    if (skus.some(function (sku) { return sku.cost === '' || !Number.isFinite(Number(sku.cost)) || Number(sku.cost) <= 0; })) missing.push('大于 0 的 SKU 成本');
-    const codes = skus.map(function (sku) { return normalizeSku(sku.code); }).filter(Boolean);
-    if (new Set(codes).size !== codes.length) missing.push('不重复的 SKU 编码');
-  }
+  if ((product.kind !== 'own' || product.monitoringEnabled || product.productUrl) && !validUrl(product.productUrl)) missing.push('有效商品链接');
+  if (product.kind !== 'own' && !product.image) missing.push('商品图片');
   return missing;
 }
 function snapshotFromForm(prefix, product, required) {
@@ -4447,10 +4464,67 @@ async function compressProductImage(file) {
   return compressed;
 }
 
+function purchaseLineTracking(line) {
+  const assigned = draftPurchaseShipments.filter(function (shipment) {
+    return shipment.lines.some(item => item.productId === line.productId && item.quantity > 0);
+  });
+  const existing = assigned[0];
+  if (!existing) return { value: '', editable: !line.receivedQty };
+  const allocation = existing.lines.find(item => item.productId === line.productId && item.quantity > 0);
+  const editable = assigned.length === 1 && !existing.confirmedAt && !existing.closedAt && !line.receivedQty &&
+    Boolean(existing.domesticTrackingNumber) && !existing.trackingNumber &&
+    Number(allocation.quantity) === Number(line.originalQuantity ?? line.quantity);
+  const value = assigned.map(item => item.domesticTrackingNumber || item.trackingNumber).filter(Boolean).join(' / ');
+  return { value, editable };
+}
+
+function purchaseShipmentsFromDraft() {
+  let shipments = clone(draftPurchaseShipments);
+  const internationalInput = $('#purchaseInternationalTrackingNumber');
+  const international = internationalInput.value.trim();
+  const internationalChanged = !internationalInput.disabled && international !== internationalInput.defaultValue;
+  const affected = new Set();
+  for (const line of draftPurchaseLines) {
+    const tracking = purchaseLineTracking(line);
+    if (!tracking.editable) continue;
+    const number = line.domesticTrackingEdit ?? tracking.value;
+    if (line.domesticTrackingEdit == null && (!number || line.quantity === line.originalQuantity)) continue;
+    for (const shipment of shipments) {
+      if (shipment.lines.some(item => item.productId === line.productId)) {
+        shipment.lines = shipment.lines.filter(item => item.productId !== line.productId);
+        affected.add(shipment);
+      }
+    }
+    if (!number) continue;
+    const matches = shipments.filter(item => String(item.domesticTrackingNumber || '').toUpperCase() === number.toUpperCase());
+    if (matches.length > 1 || (matches.length && (matches[0].confirmedAt || matches[0].closedAt))) {
+      throw new Error('物流单号「' + number + '」关联多个或已确认的包裹，请在物流包裹明细中核对。');
+    }
+    let shipment = matches[0];
+    if (!shipment) {
+      shipment = { id: '', trackingNumber: '', domesticTrackingNumber: number, internationalTrackingNumber: international, lines: [] };
+      shipments.push(shipment);
+    }
+    shipment.lines.push({ productId: line.productId, skuId: line.skuId, purchaseLineId: line.purchaseLineId, quantity: line.quantity });
+  }
+  shipments = shipments.filter(item => !affected.has(item) || item.lines.length);
+  if (internationalChanged) {
+    shipments.forEach(item => { item.internationalTrackingNumber = international; });
+  }
+  if (!shipments.length && international) {
+    shipments.push({ id: '', trackingNumber: '', domesticTrackingNumber: '', internationalTrackingNumber: international, lines: [] });
+  }
+  return shipments;
+}
+
 function renderPurchaseDraft() {
   $('#purchaseLineList').innerHTML = draftPurchaseLines.length ? draftPurchaseLines.map(function (line) {
     const product = productById(line.productId);
+    const tracking = purchaseLineTracking(line);
     return '<div class="line-list-item">' + (product ? productMedia(product) : '<strong>未知商品</strong>') +
+      '<label>国内物流单号<input data-purchase-line-tracking="' + escapeHtml(line.productId) + '" maxlength="120" value="' +
+      escapeHtml(line.domesticTrackingEdit ?? tracking.value) + '" placeholder="以后可补填"' +
+      (tracking.editable ? '' : ' readonly title="请在物流包裹明细中查看历史或分批包裹"') + '></label>' +
       '<label>数量<input data-purchase-line-quantity="' + escapeHtml(line.productId) + '" type="number" min="1" step="1" value="' + integer(line.quantity) + '"></label>' +
       '<label>单价<input data-purchase-line-cost="' + escapeHtml(line.productId) + '" type="number" min="0" step="0.01" value="' + escapeHtml(String(line.unitCost)) + '"></label>' +
       '<button class="line-remove" data-remove-purchase-line="' + escapeHtml(line.productId) + '" type="button">移除</button></div>';
@@ -4482,9 +4556,9 @@ function renderPurchaseShipments() {
       const product = productById(line.productId);
       const saved = (shipment.lines || []).find(function (item) { return item.productId === line.productId; }) || {};
       return '<label>' + escapeHtml(product ? (product.sku + ' · ' + product.name) : 'SKU') +
-        '<input data-shipment-quantity="' + shipmentIndex + ':' + escapeHtml(line.productId) + '" type="number" min="0" step="1" max="' + integer(line.quantity) + '" value="' + (saved.quantity == null ? '' : integer(saved.quantity)) + '" placeholder="本包裹数量"></label>';
+        '<input ' + (shipment.confirmedAt || shipment.closedAt ? 'readonly ' : '') + 'data-shipment-quantity="' + shipmentIndex + ':' + escapeHtml(line.productId) + '" type="number" min="0" step="1" max="' + integer(line.quantity) + '" value="' + (saved.quantity == null ? '' : integer(saved.quantity)) + '" placeholder="本包裹数量"></label>';
     }).join('');
-    return '<div class="shipment-editor">' + (shipment.trackingNumber ? '<small>历史单号（未分类）：' + escapeHtml(shipment.trackingNumber) + '</small>' : '') + '<div class="form-grid"><label>国内物流单号（可留空）<input maxlength="120" data-purchase-tracking-field="domesticTrackingNumber" data-package-index="' + shipmentIndex + '" value="' + escapeHtml(shipment.domesticTrackingNumber || '') + '"></label><label>国际物流单号（可留空）<input maxlength="120" data-purchase-tracking-field="internationalTrackingNumber" data-package-index="' + shipmentIndex + '" value="' + escapeHtml(shipment.internationalTrackingNumber || '') + '"></label></div><button class="line-remove" data-remove-purchase-shipment="' + shipmentIndex + '" type="button">移除</button><div class="shipment-line-grid">' + allocations + '</div></div>';
+    return '<div class="shipment-editor">' + (shipment.trackingNumber ? '<small>历史单号（未分类）：' + escapeHtml(shipment.trackingNumber) + '</small>' : '') + '<div class="form-grid"><label>国内物流单号（可留空）<input maxlength="120" data-purchase-tracking-field="domesticTrackingNumber" data-package-index="' + shipmentIndex + '" value="' + escapeHtml(shipment.domesticTrackingNumber || '') + '"></label><label>国际物流单号（可留空）<input maxlength="120" data-purchase-tracking-field="internationalTrackingNumber" data-package-index="' + shipmentIndex + '" value="' + escapeHtml(shipment.internationalTrackingNumber || '') + '"></label></div><button class="line-remove" data-remove-purchase-shipment="' + shipmentIndex + '" type="button"' + (shipment.confirmedAt || shipment.closedAt ? ' disabled' : '') + '>移除</button><div class="shipment-line-grid">' + allocations + '</div></div>';
   }).join('') : '<div class="last-value">尚未填写物流单号。可在创建后继续编辑补充，物流不调用付费接口。</div>';
 }
 function renderPurchaseSkuPicker() {
@@ -4538,7 +4612,7 @@ function renderOrderSkuPicker() {
 }
 
 async function openPurchaseEditor(existingOrder) {
-  if (!ownProducts(state).filter(function (item) { return !item.needsReview; }).length) {
+  if (!existingOrder && !ownProducts(state).some(function (item) { return !item.needsReview; })) {
     showToast('请先在商品中心新增并完善本店 SKU。');
     setRoute('products');
     return;
@@ -4556,14 +4630,21 @@ async function openPurchaseEditor(existingOrder) {
   $('#purchaseForm').reset();
   purchaseEditId = existingOrder ? existingOrder.id : '';
   draftPurchaseLines = existingOrder ? existingOrder.lines.map(function (line) {
-    return { productId: line.productId, skuId: line.skuId, purchaseLineId: line.id, quantity: line.orderedQty, unitCost: line.unitCost, receivedQty: line.receivedQty || 0 };
+    return { productId: line.productId, skuId: line.skuId, purchaseLineId: line.id, quantity: line.orderedQty, originalQuantity: line.orderedQty, unitCost: line.unitCost, receivedQty: line.receivedQty || 0 };
   }) : [];
   draftPurchaseShipments = existingOrder ? (existingOrder.shipments || []).map(function (shipment) {
-    return { id: shipment.id, trackingNumber: shipment.trackingNumber, domesticTrackingNumber: shipment.domesticTrackingNumber || '', internationalTrackingNumber: shipment.internationalTrackingNumber || '', lines: (shipment.lines || []).map(function (line) {
+    return { id: shipment.id, trackingNumber: shipment.trackingNumber, domesticTrackingNumber: shipment.domesticTrackingNumber || '', internationalTrackingNumber: shipment.internationalTrackingNumber || '', confirmedAt: shipment.confirmedAt, closedAt: shipment.closedAt, lines: (shipment.lines || []).map(function (line) {
       const linked = existingOrder.lines.find(function (item) { return item.id === line.purchaseLineId; }) || {};
       return { productId: linked.productId, skuId: line.skuId || linked.skuId, purchaseLineId: line.purchaseLineId, quantity: line.quantity };
     }) };
   }) : [];
+  const international = $('#purchaseInternationalTrackingNumber');
+  const internationalNumbers = new Set(draftPurchaseShipments.map(item => item.internationalTrackingNumber).filter(Boolean));
+  international.disabled = internationalNumbers.size > 1;
+  international.placeholder = international.disabled ? '多个历史单号，请在包裹明细中编辑' : '合并发货后填写';
+  international.defaultValue = internationalNumbers.size === 1 ? internationalNumbers.values().next().value : '';
+  international.value = international.defaultValue;
+  $('#purchaseShipmentDetails').open = international.disabled;
   $('#purchaseNumber').value = existingOrder ? existingOrder.number : ('PO-' + today().replace(/-/g, '') + '-' + String(Date.now()).slice(-4));
   $('#purchaseSupplier').value = existingOrder ? existingOrder.supplier : '';
   $('#purchaseStatus').value = existingOrder ? (existingOrder.status === 'draft' ? 'draft' : 'ordered') : 'ordered';
@@ -4600,7 +4681,7 @@ function renderOrderDraft() {
 function openOrderEditor() {
   const warehouse = selectedWarehouse();
   if (!warehouse || warehouse.canShip === false || warehouse.can_ship === false) return showToast('当前仓库未开放出库，不能创建出库订单。');
-  if (!ownProducts(state).filter(function (item) { return !item.needsReview; }).length) {
+  if (!existingOrder && !ownProducts(state).some(function (item) { return !item.needsReview; })) {
     showToast('请先在商品中心新增并完善本店 SKU。');
     setRoute('products');
     return;
@@ -5254,7 +5335,11 @@ async function saveProductFromForm(forceDraft) {
   const requestedStatus = $('#productStatus').value;
   const draft = Boolean(forceDraft || requestedStatus === 'draft');
   const image = safeImageUrl(pendingProductImage || $('#productImageUrl').value);
-  const skus = kind === 'own' ? readProductSkuDrafts() : [];
+  const skus = kind === 'own' ? readProductSkuDrafts().filter(function (sku) {
+    return sku.id || sku.code || sku.cost !== '' || Number(sku.safetyStock) > 0 ||
+      sku.categoryCode || sku.packedWeightG !== '' || sku.purchaseCostCny !== '' ||
+      sku.creatorCommission !== '' || Object.keys(sku.attributes).length;
+  }) : [];
   const storeListings = kind === 'own' ? readStoreListingDrafts() : [];
   const primarySku = skus[0] || skuDraft();
   const product = normalizeProduct({
@@ -5291,8 +5376,15 @@ async function saveProductFromForm(forceDraft) {
     createdAt: current ? current.createdAt : new Date().toISOString(),
     updatedAt: new Date().toISOString()
   });
-  const missing = productMissingFields(product, kind === 'own' ? primarySku.cost : 0);
-  product.needsReview = missing.length > 0;
+  const missing = productMissingFields(product);
+  if (kind === 'own' && missing.length) return showToast('请填写：' + missing.join('、') + '。');
+  if (kind === 'own' && skus.some(function (sku) { return !sku.code || sku.cost === '' || !Number.isFinite(Number(sku.cost)) || Number(sku.cost) < 0; })) {
+    return showToast('已填写的 SKU 明细必须有编码和有效采购成本。');
+  }
+  if (new Set(skus.map(function (sku) { return normalizeSku(sku.code); })).size !== skus.length) {
+    return showToast('同一商品的 SKU 编码不能重复。');
+  }
+  product.needsReview = kind === 'own' ? !primarySku.code || Number(primarySku.cost) <= 0 : missing.length > 0;
   if (missing.length) product.status = 'draft';
   if (kind === 'own') {
     const currentCatalogId = current && (current.catalogProductId || current.apiProductId || current.id);
@@ -5329,11 +5421,18 @@ async function saveProductFromForm(forceDraft) {
         return item.kind === 'own' && (item.catalogProductId || item.id) === catalogId;
       });
       const kept = new Set();
+      if (!skus.length) {
+        const item = normalizeProduct(Object.assign({}, product, { catalogProductId: catalogId, skuActive: false }));
+        const index = next.products.findIndex(function (entry) { return entry.id === item.id; });
+        if (index >= 0) next.products[index] = item; else next.products.push(item);
+        kept.add(item.id);
+      }
       skus.forEach(function (sku, index) {
         const match = existing.find(function (item) { return sku.id && String(item.id) === String(sku.id); }) || existing.find(function (item) { return normalizeSku(item.sku) === normalizeSku(sku.code); });
         const item = normalizeProduct(Object.assign({}, product, {
           id: match ? match.id : (index === 0 ? product.id : uid('product')), catalogProductId: catalogId, skuId: sku.id || (match ? match.skuId : ''),
           sku: sku.code, standardCost: sku.cost, safetyStock: sku.safetyStock, skuCount: skus.length,
+          skuActive: match ? match.skuActive : true, needsReview: Number(sku.cost) <= 0,
           createdAt: match ? match.createdAt : product.createdAt
         }));
         kept.add(item.id);
@@ -5363,36 +5462,30 @@ function handleProductSubmit(event) {
 
 async function handlePurchaseSubmit(event) {
   event.preventDefault();
-  // Treat the currently typed tracking number as a pending logistics record.
-  // Requiring a separate click on "add logistics" made the save button look
-  // broken: the operator could see the number in the field while the payload
-  // silently omitted it.  A shipment without per-SKU allocations is valid and
-  // can be allocated later before a partial receipt.
-  const pendingDomestic = $('#purchaseTrackingNumber').value.trim();
-  const pendingInternational = $('#purchaseInternationalTrackingNumber').value.trim();
-  if (pendingDomestic || pendingInternational) {
-    draftPurchaseShipments.push({ id: '', trackingNumber: '', domesticTrackingNumber: pendingDomestic, internationalTrackingNumber: pendingInternational, lines: [] });
-    $('#purchaseTrackingNumber').value = '';
-    $('#purchaseInternationalTrackingNumber').value = '';
-  }
+  let shipments;
+  try { shipments = purchaseShipmentsFromDraft(); }
+  catch (error) { return showToast(error.message); }
   const number = $('#purchaseNumber').value.trim();
   if (number && state.purchaseOrders.some(function (item) { return item.id !== purchaseEditId && item.number.toLowerCase() === number.toLowerCase(); })) return showToast('采购单号不能重复。');
   const status = draftPurchaseLines.length ? $('#purchaseStatus').value : 'draft';
+  const purchaseLines = draftPurchaseLines.map(function (line) {
+    const product = productById(line.productId);
+    const quantity = integer(line.quantity);
+    return { id: line.purchaseLineId || uid('pol'), productId: line.productId, skuId: line.skuId || (product ? product.skuId : ''),
+      currency: product ? product.costCurrency : 'CNY', orderedQty: quantity, quantity: quantity,
+      receivedQty: line.receivedQty || 0, cancelledQty: 0, unitCost: nonNegative(line.unitCost) };
+  });
   const order = {
     id: purchaseEditId || uid('po'), number: number, supplier: $('#purchaseSupplier').value.trim(),
     purchaserId: $('#purchasePurchaser').value || '',
     warehouseId: currentWarehouseId(), status: status,
     orderedAt: $('#purchaseOrderedAt').value, expectedAt: $('#purchaseEta').value,
     extraCost: nonNegative($('#purchaseExtraCost').value), note: $('#purchaseNote').value.trim(),
-    lines: draftPurchaseLines.map(function (line) {
-      const product = productById(line.productId);
-      return { id: line.purchaseLineId || uid('pol'), productId: line.productId, skuId: line.skuId || (product ? product.skuId : ''), currency: product ? product.costCurrency : 'CNY', orderedQty: integer(line.quantity), quantity: integer(line.quantity), receivedQty: line.receivedQty || 0, cancelledQty: 0, unitCost: nonNegative(line.unitCost) };
-    }),
-    shipments: draftPurchaseShipments.map(function (shipment) {
+    lines: purchaseLines,
+    shipments: shipments.map(function (shipment) {
       return { id: shipment.id || '', trackingNumber: shipment.trackingNumber, domesticTrackingNumber: shipment.domesticTrackingNumber || '', internationalTrackingNumber: shipment.internationalTrackingNumber || '', lines: (shipment.lines || []).map(function (line) {
-        const product = productById(line.productId);
-        const purchaseLine = draftPurchaseLines.find(function (item) { return item.productId === line.productId; }) || {};
-        return { purchaseLineId: line.purchaseLineId || purchaseLine.purchaseLineId || '', skuId: line.skuId || purchaseLine.skuId || (product && product.skuId), quantity: integer(line.quantity) };
+        const purchaseLine = purchaseLines.find(function (item) { return item.productId === line.productId; }) || {};
+        return { purchaseLineId: purchaseLine.id || line.purchaseLineId || '', skuId: line.skuId || purchaseLine.skuId, quantity: Number(line.quantity) };
       }).filter(function (line) { return line.quantity > 0; }) };
     }),
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
@@ -5562,8 +5655,49 @@ async function handleSnapshotSubmit(event) {
 
 async function handleAction(action, id, button) {
   if (action === 'toggle-profit-details') {
-    if (expandedProfitSkuIds.has(id)) expandedProfitSkuIds.delete(id); else expandedProfitSkuIds.add(id);
-    return renderProducts();
+    if (expandedProfitSkuIds.delete(id)) return renderProducts();
+    const product = productById(id);
+    if (!product || !product.sku) return;
+    expandedProfitSkuIds.add(id);
+    if (!TEAM_MODE || pendingSkuProfits.has(id)) return renderProducts();
+    pendingSkuProfits.add(id);
+    skuProfitErrors.delete(id);
+    renderProducts();
+    try {
+      const summary = await teamGateway.calculateSkuProfit(product);
+      const current = productById(id);
+      if (current && current.skuId === summary.sku) current.profitSummary = summary;
+    } catch (error) {
+      skuProfitErrors.set(id, '测算失败：' + (error.message || '请稍后重试'));
+    } finally {
+      pendingSkuProfits.delete(id);
+      renderProducts();
+    }
+    return;
+  }
+  if (action === 'activate-sku' || action === 'deactivate-sku' || action === 'delete-sku') {
+    const product = productById(id);
+    if (!product || !product.sku || (TEAM_MODE && !product.skuId)) return;
+    if (action === 'delete-sku') {
+      if (product.skuActive) return showToast('请先停用该 SKU。');
+      if (TEAM_MODE) return askConfirm('确认彻底删除 SKU「' + product.sku + '」？该操作不可撤销。', function () {
+        return executeTeamCommand(function () { return teamGateway.deleteSku(product); }, '选中的 SKU 已删除。', 'product_delete');
+      });
+      if (hasBusinessReferences(id) || availableFor(id)) return showToast('该 SKU 有库存或业务记录，只能停用。');
+      return askConfirm('确认彻底删除 SKU「' + product.sku + '」？该操作不可撤销。', function () {
+        return commit(function (next) {
+          const current = productById(id, next);
+          const siblings = next.products.some(item => item.id !== id && item.catalogProductId === current.catalogProductId);
+          if (siblings) next.products = next.products.filter(item => item.id !== id);
+          else Object.assign(current, { sku: '', skuId: '', skuCount: 0, needsReview: true });
+          next.inventoryBalances = next.inventoryBalances.filter(item => item.productId !== id);
+        }, '选中的 SKU 已删除。');
+      });
+    }
+    const active = action === 'activate-sku';
+    const message = active ? 'SKU 已启用。' : 'SKU 已停用，历史业务记录已保留。';
+    if (TEAM_MODE) return executeTeamCommand(function () { return teamGateway.setSkuActive(product, active); }, message, 'product_status');
+    return commit(function (next) { productById(id, next).skuActive = active; }, message);
   }
   if (action === 'edit-store') return openStoreEditor(id);
   if (action === 'toggle-store') {
@@ -5733,8 +5867,8 @@ async function handleAction(action, id, button) {
     const active = action === 'activate-product';
     const current = productById(id);
     if (active && current) {
-      const missing = productMissingFields(current, current.standardCost);
-      if (current.needsReview || missing.length) {
+      const missing = productMissingFields(current);
+      if (missing.length) {
         showToast('启用前请先完善：' + (missing.length ? missing.join('、') : '商品资料') + '。');
         openProductEditor(id);
         return;
@@ -6646,6 +6780,7 @@ function bindEvents() {
   });
   $('#confirmAddOwnMonitoring').addEventListener('click', submitOwnProductsToMonitoring);
   $('#productKind').addEventListener('change', toggleProductFields);
+  $('#productCompare').addEventListener('change', toggleProductFields);
   $('#productKind').addEventListener('change', renderProductSkuEditor);
   $('#addProductSku').addEventListener('click', function () {
     draftStoreListings = readStoreListingDrafts();
@@ -6709,16 +6844,17 @@ function bindEvents() {
   });
   $('#purchaseForm').addEventListener('submit', handlePurchaseSubmit);
   $('#addPurchaseShipment').addEventListener('click', function () {
-    draftPurchaseShipments.push({ id: '', trackingNumber: '', domesticTrackingNumber: $('#purchaseTrackingNumber').value.trim(), internationalTrackingNumber: $('#purchaseInternationalTrackingNumber').value.trim(), lines: [] });
-    $('#purchaseTrackingNumber').value = '';
-    $('#purchaseInternationalTrackingNumber').value = '';
-    renderPurchaseShipments();
+    draftPurchaseShipments.push({ id: '', trackingNumber: '', domesticTrackingNumber: '', internationalTrackingNumber: $('#purchaseInternationalTrackingNumber').value.trim(), lines: [] });
+    renderPurchaseDraft();
   });
   $('#purchaseShipmentList').addEventListener('click', function (event) {
     const remove = event.target.closest('[data-remove-purchase-shipment]');
     if (!remove) return;
-    draftPurchaseShipments.splice(Number(remove.dataset.removePurchaseShipment), 1);
-    renderPurchaseShipments();
+    const index = Number(remove.dataset.removePurchaseShipment);
+    const shipment = draftPurchaseShipments[index];
+    if (shipment.confirmedAt || shipment.closedAt) return showToast('已确认的物流包裹不能移除。');
+    draftPurchaseShipments.splice(index, 1);
+    renderPurchaseDraft();
   });
   $('#purchaseShipmentList').addEventListener('input', function (event) {
     const tracking = event.target.closest('[data-purchase-tracking-field]');
@@ -6747,11 +6883,13 @@ function bindEvents() {
   $('#purchaseLineList').addEventListener('input', function (event) {
     const quantityInput = event.target.closest('[data-purchase-line-quantity]');
     const costInput = event.target.closest('[data-purchase-line-cost]');
-    const productId = quantityInput ? quantityInput.dataset.purchaseLineQuantity : (costInput ? costInput.dataset.purchaseLineCost : '');
+    const trackingInput = event.target.closest('[data-purchase-line-tracking]');
+    const productId = quantityInput?.dataset.purchaseLineQuantity || costInput?.dataset.purchaseLineCost || trackingInput?.dataset.purchaseLineTracking;
     const line = draftPurchaseLines.find(function (item) { return item.productId === productId; });
     if (!line) return;
     if (quantityInput) line.quantity = Math.max(1, integer(quantityInput.value));
     if (costInput) line.unitCost = nonNegative(costInput.value);
+    if (trackingInput && !trackingInput.readOnly) line.domesticTrackingEdit = trackingInput.value.trim();
   });
   $('#receivePurchaseId').addEventListener('change', renderReceiveLines);
   $('#receiveShipmentId').addEventListener('change', renderReceiveLines);

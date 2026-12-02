@@ -4,7 +4,7 @@ set +x
 set -Eeuo pipefail
 umask 077
 
-branch=codex/release-erp-assistant-20261202
+branch=${DONGBO_RELEASE_BRANCH:-codex/release-erp-assistant-20261202}
 app=${DONGBO_APP_DIR:-/opt/dongbo/app}
 python=${DONGBO_PYTHON:-/opt/dongbo/venv/bin/python}
 service=${DONGBO_SERVICE:-dongbo-erp.service}
@@ -124,14 +124,19 @@ rollback() {
   [[ "$(git_app rev-parse HEAD)" == "$target" ]] || fail 'Current revision differs from the recorded deployment.'
   git_app merge-base --is-ancestor "$previous" "$target"
   nginx -t
+  old=$target
+  repair=1
+  trap recover ERR
   stop_sync
   systemctl stop "$service"
   if ((resume_timetable)); then systemctl stop "$timetable"; fi
+  changed=1
   git_app switch --detach "$previous"
   public_build
   start_web
   verify_assets "$previous"
   start_sync
+  trap - ERR
   printf 'Restored application %s and WMS timer. Database backup retained in %s.\n' "$previous" "$backup"
 }
 

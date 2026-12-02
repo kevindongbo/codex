@@ -20,7 +20,7 @@
   <meta name="twitter:description" content="商品、多仓库存、智能补货、订单履约与数据分析一体化运营工作台。" />
   <meta name="twitter:image" content="https://dongbokeji.com/assets/dongbo-erp-mark.png" />
   <title>东铂跨境 · 跨境电商运营管理系统</title>
-  <link rel="stylesheet" href="styles.css?v=20261202-erp-assistant-1" />
+  <link rel="stylesheet" href="styles.css?v=20261203-erp-catalog-1" />
   <link rel="stylesheet" href="scheduling.css?v=20261028-data-display-1" />
 </head>
 <body>
@@ -900,7 +900,7 @@
       <form id="productForm">
         <input type="hidden" id="editProductId" />
         <div class="form-grid two">
-          <label>商品名称 <span>可稍后完善</span><input id="productName" placeholder="例如：蝴蝶图案帆布托特包" /></label>
+          <label>商品名称 <span>*</span><input id="productName" maxlength="200" placeholder="例如：蝴蝶图案帆布托特包" /></label>
           <label>商品类型 <span>*</span><select id="productKind" required><option value="own">本店商品</option><option value="direct">直接竞品</option><option value="indirect">间接竞品</option></select></label>
           <label class="competitor-field">店铺名称<input id="sellerName" placeholder="例如：Dongbo MY" /></label>
           <label class="competitor-field">店铺评分<input id="sellerRating" type="number" min="0" max="5" step="0.01" /></label>
@@ -912,11 +912,11 @@
           <label>币种<select id="productCurrency"><option value="CNY">CNY · ¥</option><option value="MYR">MYR · RM</option><option value="USD">USD · $</option><option value="GBP">GBP · £</option><option value="SGD">SGD · S$</option><option value="THB">THB · ฿</option><option value="VND">VND · ₫</option><option value="PHP">PHP · ₱</option><option value="IDR">IDR · Rp</option></select></label>
           <label class="own-field">供应商<input id="productSupplier" placeholder="例如：义乌供应商 A" /></label>
           <label>商品状态<select id="productStatus"><option value="active">启用</option><option value="draft">草稿</option><option value="inactive">停用</option></select></label>
-          <label class="full">商品链接 <span>*</span><input id="productUrl" type="url" required placeholder="https://www.tiktok.com/view/product/..." /></label>
+          <label class="full">商品链接 <span id="productUrlRequired" hidden>*</span><input id="productUrl" type="url" placeholder="https://www.tiktok.com/view/product/..." /></label>
           <label class="full own-field">采购链接<input id="productPurchaseUrl" type="url" placeholder="https://detail.1688.com/..." /></label>
           <label class="checkbox-field full own-field"><input id="productCompare" type="checkbox" /><span><strong>同时参与竞品对比</strong><small>开启后，本店商品也会出现在竞品监控中。</small></span></label>
           <section class="sku-editor own-field full" id="productSkuEditor" aria-label="商品 SKU 明细">
-            <div class="sku-editor-heading"><div><strong>SKU 规格明细 <em>*</em></strong><span>同一个商品可维护多个颜色、尺寸或套装 SKU；库存与采购会分别按 SKU 计算。</span></div><button class="button tiny secondary" id="addProductSku" type="button">＋ 添加 SKU</button></div>
+            <div class="sku-editor-heading"><div><strong>SKU 规格明细</strong><span>同一个商品可维护多个颜色、尺寸或套装 SKU；库存与采购会分别按 SKU 计算。</span></div><button class="button tiny secondary" id="addProductSku" type="button">＋ 添加 SKU</button></div>
             <div class="sku-editor-list" id="productSkuList"></div>
           </section>
           <section class="sku-editor own-field full" id="productStoreEditor" aria-label="店铺售价明细">
@@ -1156,8 +1156,8 @@
         </div>
         <div class="line-builder">
           <div class="form-section-title"><strong>物流单号（可多条）</strong><span>只记录运单号；每条可填写本包裹中各 SKU 的数量，用于分批收货核对。</span></div>
-          <div class="form-grid"><label>国内物流单号（可留空）<input id="purchaseTrackingNumber" maxlength="120" placeholder="以后可补填" /></label><label>国际物流单号（可留空）<input id="purchaseInternationalTrackingNumber" maxlength="120" placeholder="相同国际单号的采购单集中显示" /></label></div><button class="button secondary" id="addPurchaseShipment" type="button">+ 添加物流包裹</button>
-          <div class="line-list" id="purchaseShipmentList"></div>
+          <div class="form-grid"><label>本采购单国际物流单号（可留空）<input id="purchaseInternationalTrackingNumber" maxlength="120" placeholder="合并发货后填写" /></label></div><details id="purchaseShipmentDetails"><summary>物流包裹明细</summary><button class="button secondary" id="addPurchaseShipment" type="button">+ 添加物流包裹</button>
+          <div class="line-list" id="purchaseShipmentList"></div></details>
         </div>
         <div class="modal-actions"><button class="button secondary" type="button" data-close="purchaseModal">取消</button><button class="button primary" type="submit">保存采购单</button></div>
       </form>
@@ -1512,11 +1512,11 @@
   <div class="toast" id="toast" role="status"></div>
 
   <script src="runtime-config.js?v=20260728-profit-calculator-server-1"></script>
-  <script src="team.js?v=20261202-received-time-1"></script>
+  <script src="team.js?v=20261203-erp-catalog-1"></script>
   <script src="profit-calculator.js?v=20261028-data-display-1"></script>
   <script src="scheduling.js?v=20261028-data-display-1"></script>
   <script src="market-profit.js?v=20261028-data-display-1"></script>
-  <script src="app.js?v=20261202-erp-assistant-1"></script>
+  <script src="app.js?v=20261203-erp-catalog-1"></script>
 </body>
 </html>
 

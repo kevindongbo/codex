@@ -541,7 +541,7 @@
             purchaseCostCny: sku ? sku.purchase_cost_cny : null,
             defaultCreatorCommissionPercent: sku ? sku.default_creator_commission_percent : null,
             storeProducts: sku ? (sku.store_products || []) : [], profitSummary: sku ? profitBySku.get(String(sku.id)) || null : null,
-            needsReview: !item.source_url || !image || !sku || number(sku.cost) <= 0,
+            needsReview: !sku || number(sku.cost) <= 0,
             createdAt: item.created_at, updatedAt: item.updated_at
           };
           own.push(view);
@@ -618,7 +618,7 @@
           }),
           shipments: (item.shipments || []).map(function (shipment) {
             return {
-              id: String(shipment.id), trackingNumber: shipment.tracking_number || '', confirmedAt: shipment.confirmed_at || '',
+              id: String(shipment.id), trackingNumber: shipment.tracking_number || '', confirmedAt: shipment.confirmed_at || '', closedAt: shipment.closed_at || '',
               domesticTrackingNumber: shipment.domestic_tracking_number || '', internationalTrackingNumber: shipment.international_tracking_number || '',
               lines: (shipment.lines || []).map(function (line) {
                 const purchaseLine = (item.lines || []).find(function (orderLine) { return String(orderLine.id) === String(line.purchase_line); }) || {};
@@ -857,7 +857,7 @@
             (!sku.safetyStock || Number(sku.safetyStock) === 0) &&
             !Object.keys(sku.attributes || {}).length &&
             ['categoryCode', 'packedWeightG', 'purchaseCostCny', 'creatorCommission'].every(function (field) { return empty(sku[field]); });
-          if (blankNewRow && product.status === 'draft') continue;
+          if (blankNewRow) continue;
           if (!code) throw new ApiError('请补齐每条 SKU 编码，或移除未填写的 SKU 行后保存。', 400, null);
           if (codes.has(code.toUpperCase())) throw new ApiError('同一商品内的 SKU 编码不能重复。', 400, null);
           if (sku.id && ids.has(String(sku.id))) throw new ApiError('同一 SKU 不能重复提交。', 400, null);
@@ -868,7 +868,6 @@
           if (sku.id) ids.add(String(sku.id));
           requestedSkus.push(Object.assign({}, sku, { code: code }));
         }
-        if (!requestedSkus.length && product.status !== 'draft') throw new ApiError('请至少填写一条 SKU。', 400, null);
       }
       const listingKeys = new Set();
       for (const listing of product.storeListings || []) {
@@ -905,6 +904,7 @@
         name: product.name, description: '', seller: product.seller || '', market: product.market || '',
         sales_currency: product.salesCurrency || 'CNY', monitoring_enabled: Boolean(product.monitoringEnabled),
         source_url: product.productUrl, purchase_url: product.purchaseUrl || '',
+        ...(raw || product.status !== 'active' ? {} : { activate_on_create: true }),
         default_supplier: supplier ? supplier.id : null
       };
       if (raw) {
@@ -995,6 +995,18 @@
       return this.request('/competitors/' + (product.apiCompetitorId || product.id) + '/', { method: 'PATCH', body: { active: active } });
     }
 
+    async setSkuActive(product, active) {
+      return this.request('/skus/' + encodeURIComponent(product.skuId) + '/', { method: 'PATCH', body: { active: active } });
+    }
+
+    async deleteSku(product) {
+      return this.request('/skus/' + encodeURIComponent(product.skuId) + '/', { method: 'DELETE' });
+    }
+
+    async calculateSkuProfit(product) {
+      return this.request('/skus/' + encodeURIComponent(product.skuId) + '/profit-comparison/');
+    }
+
     async deleteProduct(product, force) {
       const path = product.kind === 'own'
         ? '/products/' + (product.apiProductId || product.id) + (force ? '/force-delete/' : '/')
@@ -1013,27 +1025,7 @@
       return this.request('/competitors/' + profileId + '/', { method: 'DELETE' });
     }
 
-    async createPurchase(order) {
-      const supplier = await this.ensureSupplier(order.supplier);
-      const payload = {
-        number: order.number, supplier: supplier ? supplier.id : null, warehouse: this.warehouseId || null,
-        purchaser: order.purchaserId || (this.user && this.user.id) || null,
-        currency: (order.lines[0] && order.lines[0].currency) || 'CNY', extra_cost: order.extraCost || 0,
-        ordered_at: iso(order.orderedAt), expected_at: iso(order.expectedAt), notes: order.note || '',
-        lines: order.lines.map(function (line) {
-          return { sku: line.skuId, quantity_ordered: line.quantity, unit_cost: line.unitCost };
-        })
-      };
-      let saved = await this.request('/purchase-orders/', { method: 'POST', body: payload });
-      if ((order.shipments || []).length) {
-        saved = await this.editPurchase(Object.assign({}, order, { id: saved.id, supplierId: supplier ? supplier.id : null }));
-      }
-      if (order.status !== 'draft' && order.lines.length) return this.request('/purchase-orders/' + saved.id + '/submit/', { method: 'POST', body: {} });
-      return saved;
-    }
-
-    async editPurchase(order) {
-      const supplier = order.supplierId ? { id: order.supplierId } : await this.ensureSupplier(order.supplier);
+    purchaseShipmentPayload(order) {
       const lineById = new Map((order.lines || []).map(function (line) { return [String(line.id), line]; }));
       const isUuid = function (value) {
         return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
@@ -1055,6 +1047,28 @@
         if (isUuid(shipment.id)) normalizedShipment.id = shipment.id;
         return normalizedShipment;
       });
+      return shipments;
+    }
+
+    async createPurchase(order) {
+      const supplier = await this.ensureSupplier(order.supplier);
+      const payload = {
+        number: order.number, supplier: supplier ? supplier.id : null, warehouse: this.warehouseId || null,
+        purchaser: order.purchaserId || (this.user && this.user.id) || null,
+        currency: (order.lines[0] && order.lines[0].currency) || 'CNY', extra_cost: order.extraCost || 0,
+        ordered_at: iso(order.orderedAt), expected_at: iso(order.expectedAt), notes: order.note || '',
+        lines: order.lines.map(function (line) {
+          return { sku: line.skuId, quantity_ordered: line.quantity, unit_cost: line.unitCost };
+        }),
+        shipments: this.purchaseShipmentPayload(order)
+      };
+      const saved = await this.request('/purchase-orders/', { method: 'POST', body: payload });
+      if (order.status !== 'draft' && order.lines.length) return this.request('/purchase-orders/' + saved.id + '/submit/', { method: 'POST', body: {} });
+      return saved;
+    }
+
+    async editPurchase(order) {
+      const supplier = order.supplierId ? { id: order.supplierId } : await this.ensureSupplier(order.supplier);
       const payload = {
         number: order.number, supplier: supplier ? supplier.id : null, warehouse: this.warehouseId || null,
         currency: (order.lines[0] && order.lines[0].currency) || 'CNY', extra_cost: order.extraCost || 0,
@@ -1062,7 +1076,7 @@
         lines: (order.lines || []).map(function (line) {
           return { sku: line.skuId, quantity_ordered: line.orderedQty || line.quantity, unit_cost: line.unitCost };
         }),
-        shipments: shipments
+        shipments: this.purchaseShipmentPayload(order)
       };
       // Omitting an unset purchaser preserves the current purchaser.  Sending
       // null used to clear it during every second edit of legacy purchase data.

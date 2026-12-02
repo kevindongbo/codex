@@ -1314,6 +1314,11 @@ def edit_purchase(*, purchase_order, data, actor=None):
         else:
             shipment.tracking_number = shipment_data["tracking_number"].strip()
             shipment.save(update_fields=["tracking_number", "updated_at"])
+        if shipment.confirmed_at or shipment.closed_at:
+            saved_allocations = dict(shipment.lines.values_list("purchase_line__sku_id", "quantity_shipped"))
+            requested_allocations = {item["sku"].pk: item["quantity_shipped"] for item in shipment_data.get("lines", [])}
+            if saved_allocations != requested_allocations:
+                raise ValidationError("已确认或关闭的物流包裹不能修改 SKU 分配数量。")
         tracking_fields = [key for key in ("domestic_tracking_number", "international_tracking_number") if key in shipment_data]
         for key in tracking_fields:
             setattr(shipment, key, shipment_data[key].strip())
@@ -1353,10 +1358,10 @@ def edit_purchase(*, purchase_order, data, actor=None):
                 if shipment.receipts.filter(lines__purchase_line=ship_line.purchase_line).exists():
                     raise ValidationError("已收货的物流包裹明细不能删除。")
                 ship_line.delete()
-    for shipment_id, shipment in existing_shipments.items():
+    for shipment_id, shipment in (existing_shipments.items() if "shipments" in data else ()):
         if shipment_id not in desired_shipment_ids:
-            if shipment.receipts.exists():
-                continue  # preserve received package history even if it is omitted from an edit form
+            if shipment.confirmed_at or shipment.closed_at or shipment.receipts.exists():
+                continue  # preserve confirmed and received package history
             shipment.delete()
 
     for line in PurchaseOrderLine.objects.select_for_update().filter(purchase_order=purchase_order):

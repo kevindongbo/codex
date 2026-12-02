@@ -35,6 +35,14 @@ try {
   const requests = [];
   await page.route('**/api/**', route => {
     const path = new URL(route.request().url()).pathname;
+    if (path === '/api/skus/33333333-3333-4333-8333-333333333333/profit-comparison/') {
+      return route.fulfill({ json: {
+        sku: '33333333-3333-4333-8333-333333333333', currency: 'MYR', calculable_store_count: 1,
+        sale_price: { min: '20.00', max: '20.00' }, gross_profit: { min: '5.00', max: '5.00' },
+        stores: [{ store_name: '测试店铺', currency: 'MYR', sale_price: '20.00', gross_profit: '5.00',
+          gross_margin: '25.00', break_even_roi: '4.00', calculable: true }]
+      } });
+    }
     if (path === '/api/replenishment/batch-policy/') {
       requests.push(route.request().postDataJSON());
       return route.fulfill({ json: { updated: 1 } });
@@ -58,6 +66,7 @@ try {
       replenishmentRecommendations: [{ product_id: 'p1', sku: product.skuId, weighted_daily_velocity: '2', suggested_order_quantity: '0', primary_warehouse: '11111111-1111-4111-8111-111111111111', profile_config: {}, demand: { breakdown: { '30': { true_outbound: 60 } } } }] });
     teamGateway.user = { is_owner: true };
     teamGateway.organizationId = 'qa';
+    teamGateway.stateLoaded = true;
     teamGateway.warehouses = [{ id: '11111111-1111-4111-8111-111111111111', code: 'SOURCE', name: '原仓', active: true }, { id: '22222222-2222-4222-8222-222222222222', code: 'TARGET', name: '目标仓', active: true }];
     teamGateway.warehouseId = teamGateway.warehouses[0].id;
     // Refresh fixture only; the actual save uses TeamGateway -> intercepted HTTP.
@@ -72,6 +81,14 @@ try {
   assert.equal(requests.length, 1);
   assert.equal(requests[0].fields.primary_warehouse, '22222222-2222-4222-8222-222222222222');
   assert.equal(Object.hasOwn(requests[0].fields, 'safety_stock'), false);
+  await page.evaluate(() => {
+    teamGateway.user = { is_owner: false };
+    teamGateway.permissions = ['view'];
+    setRoute('products');
+  });
+  await page.locator('#productRows').getByRole('button', { name: '测算', exact: true }).click();
+  await page.locator('#productRows').getByText('测试店铺', { exact: true }).waitFor();
+  assert.match(await page.locator('#productRows').innerText(), /MYR5\.00/);
   assert.deepEqual(errors, []);
 
   const local = await browser.newPage({ viewport: { width: 1440, height: 900 } });
@@ -136,17 +153,37 @@ try {
   await local.locator('#purchaseModal').getByRole('button', { name: /保存/, exact: false }).last().click();
   await local.locator('#purchaseModal').waitFor({ state: 'hidden' });
   await local.locator('[data-action="edit-purchase"][data-id="B"]').click();
-  await local.locator('#purchaseTrackingNumber').fill('CN-LATER');
+  await local.locator('[data-purchase-line-tracking="p1"]').fill('CN-LATER');
+  await local.locator('[data-purchase-sku-quantity="p2"]').fill('7');
+  await local.locator('[data-add-purchase-sku="p2"]').click();
+  await local.locator('[data-purchase-line-tracking="p2"]').fill('cn-later');
   await local.locator('#purchaseInternationalTrackingNumber').fill('INT-SHARED');
   await local.locator('#purchaseModal').getByRole('button', { name: /保存/, exact: false }).last().click();
   await local.locator('#purchaseModal').waitFor({ state: 'hidden' });
   assert.ok((await local.locator('#purchaseRows').innerText()).includes('CN-LATER'));
   await local.locator('[data-action="edit-purchase"][data-id="B"]').click();
-  assert.equal(await local.locator('[data-purchase-tracking-field="domesticTrackingNumber"]').inputValue(), 'CN-LATER');
-  assert.equal(await local.locator('[data-purchase-tracking-field="internationalTrackingNumber"]').inputValue(), 'INT-SHARED');
+  assert.equal(await local.locator('[data-purchase-line-tracking="p1"]').inputValue(), 'CN-LATER');
+  assert.equal(await local.locator('[data-purchase-line-tracking="p2"]').inputValue(), 'CN-LATER');
+  assert.equal(await local.locator('#purchaseInternationalTrackingNumber').inputValue(), 'INT-SHARED');
+  assert.deepEqual(await local.evaluate(() => draftPurchaseShipments.map(item => [item.domesticTrackingNumber, item.lines.map(line => line.quantity)])), [['CN-LATER', [10, 7]]]);
   await local.screenshot({ path: join(root, '.tmp/purchase-tracking-editor.png') });
+  await local.evaluate(() => { closeModal('purchaseModal'); setRoute('products'); });
+  await local.locator('#tableAddProduct').click();
+  await local.locator('#productName').fill('仅名称建档测试');
+  await local.locator('#saveProductButton').click();
+  await local.locator('#productModal').waitFor({ state: 'hidden' });
+  await local.locator('#productRows').getByText('仅名称建档测试', { exact: true }).waitFor();
+  assert.deepEqual(await local.evaluate(() => {
+    const record = state.products.find(item => item.name === '仅名称建档测试');
+    return [record.status, record.sku, state.inventoryBalances.some(item => item.productId === record.id)];
+  }), ['active', '', false]);
+  await local.locator('[data-action="deactivate-sku"][data-id="p2"]').click();
+  await local.evaluate(() => { productFilter = 'inactive'; renderProducts(); });
+  assert.equal(await local.locator('#productRows').getByRole('button', { name: '彻底删除', exact: true }).count(), 1);
+  await local.locator('[data-action="activate-sku"][data-id="p2"]').click();
+  assert.deepEqual(await local.evaluate(() => [productById('p1').skuActive, productById('p2').skuActive]), [true, true]);
   assert.deepEqual(errors, []);
-  console.log('PASS: purchase no horizontal overflow at 1280/1440/1920, aligned product starts, no arrow, tracking font >=13px; expand/collapse and purchase/primary warehouse regression; pageerror=0 console.error=0');
+  console.log('PASS: purchase no horizontal overflow at 1280/1440/1920, aligned product starts, no arrow, tracking font >=13px; shipment readback, name-only catalog, SKU status and read-only profit; pageerror=0 console.error=0');
 } finally {
   await browser.close();
   await new Promise(resolve => server.close(resolve));

@@ -1344,9 +1344,17 @@ class ProductViewSet(OrganizationScopedViewSet):
     serializer_class = ProductSerializer
     capability = "catalog"
 
+    @transaction.atomic
     def perform_create(self, serializer):
         _require_capability(self.request, "product_edit", "当前账号没有新增商品权限")
-        return super().perform_create(serializer)
+        if not serializer.validated_data.pop("activate_on_create", False):
+            return super().perform_create(serializer)
+        _require_capability(self.request, "product_status", "当前账号没有启用商品权限")
+        product = _save_serializer(serializer, organization=self.get_organization(), status=Product.Status.ACTIVE)
+        write_audit(
+            organization=product.organization, actor=self.request.user, action="product.activate", instance=product,
+            after={"status": product.status},
+        )
 
     def perform_update(self, serializer):
         _require_capability(self.request, "product_edit", "当前账号没有编辑商品权限")
@@ -1402,18 +1410,12 @@ class ProductViewSet(OrganizationScopedViewSet):
     def activate(self, request, pk=None):
         _require_capability(request, "product_status", "当前账号没有启用或停用商品权限")
         product = self.get_object()
-        missing = []
-        if not product.source_url:
-            missing.append("商品链接")
-        if not product.images.exists():
-            missing.append("商品图片")
-        valid_sku = product.skus.filter(
-            organization=product.organization, active=True, cost__gt=0
-        ).exists()
-        if not valid_sku:
-            missing.append("有效 SKU 和商品成本")
-        if missing:
-            raise ValidationError({"missing": missing, "detail": "商品资料未完善，不能启用"})
+        if not product.name.strip():
+            raise ValidationError({"name": "请填写商品名称"})
+        if product.monitoring_enabled and not product.source_url:
+            raise ValidationError({"source_url": "开启商品监控需要填写商品链接"})
+        if product.status == Product.Status.DRAFT and product.skus.exists() and not product.skus.filter(active=True, cost__gt=0).exists():
+            raise ValidationError({"missing": ["有效 SKU 和商品成本"], "detail": "请先完善已填写的 SKU 明细"})
         if product.status != Product.Status.ACTIVE:
             before = product.status
             product.status = Product.Status.ACTIVE
@@ -1545,6 +1547,14 @@ class SKUViewSet(OrganizationScopedViewSet):
     @transaction.atomic
     def perform_destroy(self, instance):
         _require_capability(self.request, "product_delete", "当前账号没有删除 SKU 权限")
+        instance = get_object_or_404(self.get_queryset().select_for_update(of=("self",)), pk=instance.pk)
+        if instance.active:
+            raise ValidationError("请先停用该 SKU，再彻底删除")
+        balances = StockBalance.objects.select_for_update().filter(sku=instance)
+        if balances.exclude(on_hand=0, reserved=0, purchased_pending_shipment=0, in_transit=0).exists():
+            raise ValidationError("SKU 在至少一个仓库仍有在库、锁定、待发货或在途库存，只能停用")
+        if balances.filter(Q(forwarder_parcels__isnull=False) | Q(manual_forwarder_parcels__isnull=False)).exists():
+            raise ValidationError("SKU 已关联货代包裹，只能停用")
         if instance.store_products.exists():
             raise ValidationError("SKU 已关联店铺商品，只能停用，不能删除")
         write_audit(
@@ -1552,6 +1562,8 @@ class SKUViewSet(OrganizationScopedViewSet):
             before={"code": instance.code, "active": instance.active},
         )
         try:
+            ReplenishmentPolicy.objects.filter(sku=instance).delete()
+            balances.delete()
             instance.delete()
         except ProtectedError as exc:
             raise ValidationError("SKU 已有库存、出入库或业务记录，只能停用，不能删除") from exc
@@ -1663,8 +1675,11 @@ class SKUViewSet(OrganizationScopedViewSet):
             }})
         try:
             result = calculate_profit(payload)
-        except (KeyError, ValueError):
-            return {**metadata, "missing": ["有效类目规则"], "calculable": False}
+        except ValueError as exc:
+            return {**metadata, "missing": [str(exc) or "试算参数无效"], "calculable": False}
+        except KeyError:
+            logger.exception("SKU profit calculation configuration incomplete", extra={"sku_id": str(sku.pk)})
+            return {**metadata, "missing": ["试算规则配置不完整，请联系管理员"], "calculable": False}
         return {
             "store": str(item.store_id), "store_name": item.store.name, "sale_price": str(item.sale_price_myr),
             "currency": "MYR", "country": "MY", "commission_percent": str(commission), "gross_profit": result["gross_profit"],
@@ -1672,39 +1687,52 @@ class SKUViewSet(OrganizationScopedViewSet):
             "missing": [], "calculable": True, "breakdown": result["breakdown"], "rule_version": result["rule_version"],
         }
 
+    def _sku_profit_summary(self, sku, snapshot, working):
+        stores = []
+        excluded = []
+        for item in sku.store_products.all():
+            if item.store.is_active and item.include_in_list_calculation:
+                stores.append(self._profit_detail(sku, item, snapshot, working))
+            else:
+                excluded.append({
+                    "store_name": item.store.name,
+                    "reason": "店铺已停用" if not item.store.is_active else "未勾选参与列表测算",
+                })
+        calculated = [item for item in stores if item["calculable"]]
+        currencies = {item["currency"] for item in stores}
+        mixed = len(currencies) > 1
+
+        def bounds(field):
+            if mixed:
+                return None
+            source = stores if field == "sale_price" else calculated
+            values = [Decimal(item[field]) for item in source if item.get(field) is not None]
+            return {"min": str(min(values)), "max": str(max(values))} if values else None
+
+        return {
+            "sku": str(sku.pk), "code": sku.code, "stores": stores, "excluded_stores": excluded,
+            "calculable_store_count": len(calculated), "incomplete_store_count": len(stores) - len(calculated),
+            "currency": next(iter(currencies)) if len(currencies) == 1 else None, "mixed_currency": mixed,
+            "sale_price": bounds("sale_price"), "gross_profit": bounds("gross_profit"),
+            "gross_margin": bounds("gross_margin"), "break_even_roi": bounds("break_even_roi"),
+            "exchange_snapshot": str(snapshot.pk) if snapshot else None,
+            "rule_version": calculated[0]["rule_version"] if calculated else None,
+            "missing_fields": sorted({field for item in stores for field in item["missing"]}),
+        }
+
     @action(detail=False, methods=["get"], url_path="profit-summary")
     def profit_summary(self, request):
         organization = self.get_organization()
         snapshot = ExchangeRateSnapshot.objects.filter(organization=organization, is_current=True).first()
-        response = []
         working = ProfitCalculationWorkingConfig.objects.filter(organization=organization).first()
-        for sku in self.get_queryset():
-            items = [item for item in sku.store_products.all() if item.store.is_active and item.include_in_list_calculation]
-            details = [self._profit_detail(sku, item, snapshot, working) for item in items]
-            calculated = [item for item in details if item["calculable"]]
-            def bounds(field):
-                source = details if field == 'sale_price' else calculated
-                if len({item.get("currency", "MYR") for item in source}) > 1:
-                    return None
-                values = [Decimal(item[field]) for item in source if item.get(field) is not None]
-                return {"min": str(min(values)), "max": str(max(values))} if values else None
-            response.append({"sku": str(sku.pk), "code": sku.code, "stores": details, "calculable_store_count": len(calculated),
-                             "incomplete_store_count": len(details) - len(calculated), "currency": details[0].get("currency", "MYR") if details and len({i.get("currency", "MYR") for i in details}) == 1 else None, "sale_price": bounds("sale_price"),
-                             "gross_profit": bounds("gross_profit"), "gross_margin": bounds("gross_margin"),
-                             "break_even_roi": bounds("break_even_roi"), "exchange_snapshot": str(snapshot.pk) if snapshot else None,
-                             "rule_version": calculated[0]["rule_version"] if calculated else None,
-                             "missing_fields": sorted({field for item in details for field in item.get("missing", [])})})
-        return Response(response)
+        return Response([self._sku_profit_summary(sku, snapshot, working) for sku in self.get_queryset()])
 
     @action(detail=True, methods=["get"], url_path="profit-comparison")
     def profit_comparison(self, request, pk=None):
         sku = self.get_object()
         snapshot = ExchangeRateSnapshot.objects.filter(organization=sku.organization, is_current=True).first()
-        items = sku.store_products.select_related("store").filter(store__is_active=True, include_in_list_calculation=True)
         working = ProfitCalculationWorkingConfig.objects.filter(organization=sku.organization).first()
-        stores = [self._profit_detail(sku, item, snapshot, working) for item in items]
-        return Response({"sku": str(sku.pk), "exchange_snapshot": str(snapshot.pk) if snapshot else None,
-                         "rule_version": next((item["rule_version"] for item in stores if item["calculable"]), None), "stores": stores})
+        return Response(self._sku_profit_summary(sku, snapshot, working), headers={"Cache-Control": "no-store"})
 
 
 class ProductImageViewSet(viewsets.ModelViewSet):
@@ -1805,6 +1833,24 @@ class PurchaseOrderViewSet(OrganizationScopedViewSet):
             organization=organization,
             purchaser=purchaser,
         )
+        shipments = self.request.data.get("shipments")
+        if shipments not in (None, []):
+            data = {
+                "lines": [
+                    {"sku": line.sku_id, "quantity_ordered": line.quantity_ordered, "unit_cost": line.unit_cost}
+                    for line in purchase_order.lines.all()
+                ],
+                "shipments": shipments,
+            }
+            shipment_input = PurchaseOrderEditInputSerializer(
+                data=data, context={**self.get_serializer_context(), "purchase_order": purchase_order},
+            )
+            shipment_input.is_valid(raise_exception=True)
+            if shipment_input.validated_data["shipments"]:
+                serializer.instance = purchase_order = _service_call(
+                    edit_purchase, purchase_order=purchase_order,
+                    data=shipment_input.validated_data, actor=self.request.user,
+                )
         write_audit(
             organization=purchase_order.organization,
             actor=self.request.user,
