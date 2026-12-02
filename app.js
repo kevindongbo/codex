@@ -2403,6 +2403,15 @@ function renderInventory() {
       return product.status === 'active' && available != null && available < integer(product.safetyStock);
     });
   }
+  const table = $('#warehouseRows');
+  const warehouse = warehouseCode();
+  const sameWarehouse = table.dataset.warehouse === warehouse;
+  const existingDetails = sameWarehouse ? Array.from(table.querySelectorAll('[data-forwarder-sku]')) : [];
+  const drafts = new Map(existingDetails.map(node => [node.dataset.forwarderSku, {
+    open: !node.hidden,
+    quantities: Object.fromEntries(Array.from(node.querySelectorAll('[data-parcel-source]'), input => [input.dataset.parcelSource, input.value]))
+  }]));
+  const focusedId = sameWarehouse && table.contains(document.activeElement) ? document.activeElement.id : '';
   const rows = products.map(function (product) {
     const balance = balanceFor(product.id);
     const localAvailable = Math.max(0, balance.onHand - balance.reserved);
@@ -2418,23 +2427,20 @@ function renderInventory() {
       product.needsReview ? statusPill('待完善', 'shortage') :
       available == null ? statusPill('极风待核对', 'shortage') :
       low ? statusPill('需补货', 'shortage') : statusPill('正常', 'active');
-    return '<tr><td>' + renderForwarderParcels(product, balance) + '</td><td>' + escapeHtml(product.sku || '待完善') + '</td>' +
+    const parcelView = renderForwarderParcels(product, balance, drafts.get(product.id));
+    return '<tr><td>' + parcelView.product + '</td><td>' + escapeHtml(product.sku || '待完善') + '</td>' +
       '<td>' + wmsStockCell(onHand, balance.onHand, 'instock', overview) + '</td>' +
       '<td>' + wmsStockCell(reserved, balance.reserved, '', overview) + '</td>' +
       '<td>' + wmsStockCell(available, localAvailable, low ? 'low' : 'instock', overview) +
       '</td><td><button class="stock-number transit transit-number-button" type="button" data-action="view-transit-sources" data-id="' + escapeHtml(product.id) + '" aria-label="查看在途库存来源">' + inbound + '</button></td><td>' + integer(product.safetyStock) + '</td>' +
       '<td>' + money(balance.onHand * nonNegative(product.standardCost), product.costCurrency) + '</td>' +
       '<td>' + label + (row?.status === 'difference' ? '<small class="wms-main-source">ERP 库存有差异</small>' : '') + '</td>' +
-      '<td><div class="row-actions">' + (teamCapabilityAllowed('inventory') && product.status === 'active' && !product.needsReview ? rowButton('adjust-stock', product.id, '库存调整', 'primary') : (teamCapabilityAllowed('catalog') && product.needsReview ? rowButton('edit-product', product.id, '完善商品', 'primary') : '')) + rowButton('view-movements', product.id, '看流水') + (canRemoveItem ? rowButton('remove-warehouse-item', product.id, '移出本仓', 'danger') : '') + '</div></td></tr>';
+      '<td><div class="row-actions">' + (teamCapabilityAllowed('inventory') && product.status === 'active' && !product.needsReview ? rowButton('adjust-stock', product.id, '库存调整', 'primary') : (teamCapabilityAllowed('catalog') && product.needsReview ? rowButton('edit-product', product.id, '完善商品', 'primary') : '')) + rowButton('view-movements', product.id, '看流水') + (canRemoveItem ? rowButton('remove-warehouse-item', product.id, '移出本仓', 'danger') : '') + '</div></td></tr>' + parcelView.details;
   }).join('');
-  const table = $('#warehouseRows');
-  const warehouse = warehouseCode();
-  const expanded = table.dataset.warehouse === warehouse
-    ? new Set(Array.from(table.querySelectorAll('details[open][data-forwarder-sku]'), node => node.dataset.forwarderSku))
-    : new Set();
   table.innerHTML = rows;
   table.dataset.warehouse = warehouse;
-  table.querySelectorAll('details[data-forwarder-sku]').forEach(node => { node.open = expanded.has(node.dataset.forwarderSku); });
+  table.querySelectorAll('[data-forwarder-sku]:not([hidden])').forEach(updateParcelSelection);
+  if (focusedId) document.getElementById(focusedId)?.focus({ preventScroll: true });
   toggleEmpty('#warehouseEmpty', !rows);
   requestAnimationFrame(updateInventoryStickyHeader);
 }
@@ -2519,6 +2525,37 @@ function confirmWarehouseItemRemoval(product, warehouseId) {
 function bindWarehouseInventoryActions() {
   $('#refreshWarehouseInventory').addEventListener('click', refreshWarehouseInventory);
   $('#manageWarehouseItems').addEventListener('click', openWarehouseItems);
+  $('#warehouseRows').addEventListener('click', function (event) {
+    const toggle = event.target.closest('[data-toggle-parcel-detail]');
+    if (toggle) {
+      const detail = document.getElementById(toggle.getAttribute('aria-controls'));
+      detail.hidden = !detail.hidden;
+      toggle.setAttribute('aria-expanded', String(!detail.hidden));
+      if (!detail.hidden) updateParcelSelection(detail);
+      requestAnimationFrame(updateInventoryStickyHeader);
+      return;
+    }
+    const handoff = event.target.closest('[data-use-parcels]');
+    if (!handoff) return;
+    const detail = handoff.closest('[data-forwarder-sku]');
+    const transfer = handoff.dataset.useParcels === 'transfer';
+    if (!teamCapabilityWritable(transfer ? 'transfer' : 'inventory')) return;
+    const inputs = Array.from(detail.querySelectorAll('[data-parcel-source]'));
+    const invalid = inputs.find(input => !input.validity.valid);
+    if (invalid) return invalid.reportValidity();
+    const product = productById(detail.dataset.forwarderSku);
+    const quantities = parcelInputs(detail)[product.skuId] || {};
+    const total = parcelSelectionTotal(quantities);
+    if (!total) return;
+    if (!Number.isInteger(total)) return showToast('出库和调拨总数须为整件，请调整选用数量。');
+    if (total > availableFor(product.id)) return showToast('选用数量超过本仓可用库存，请减少数量。');
+    const selection = { productId: product.id, quantities, total };
+    if (transfer) return openTransferEditor(selection);
+    return openStockEditor(product.id, selection);
+  });
+  $('#warehouseRows').addEventListener('input', function (event) {
+    if (event.target.matches('[data-parcel-source]')) updateParcelSelection(event.target.closest('[data-forwarder-sku]'));
+  });
   $('#warehouseItemsAction').addEventListener('change', warehouseItemChoices);
   $('#warehouseItemsForm').addEventListener('submit', function (event) {
     event.preventDefault();
@@ -2534,33 +2571,73 @@ function warehouseCode() {
   return String(selectedWarehouse()?.code || '').toUpperCase();
 }
 
-function renderForwarderParcels(product, balance) {
+function renderForwarderParcels(product, balance, draft) {
+  const media = productMedia(product);
   const stock = balance.forwarderStock;
   const pending = forwarderInbound(balance);
-  if (!stock || (!stock.parcels.length && !pending.length && Number(stock.unassigned) <= 0)) return productMedia(product);
-  const rows = stock.parcels.map(function (parcel) {
-    return '<li><strong>' + escapeHtml(parcel.tracking || '单号待核对') + '</strong> · ' + escapeHtml(parcel.purchase) +
-      '<br>实收已登记 ' + Number(parcel.received) + ' · 已发 ' + (Number(parcel.received) - Number(parcel.remaining)) +
-      ' · ' + (Number(parcel.remaining) ? '剩余 ' + Number(parcel.remaining) : '本 SKU 已发完') + '</li>';
-  }).join('');
+  if (!stock || (!stock.parcels.length && !pending.length && Number(stock.unassigned) <= 0)) return { product: media, details: '' };
   const warehouse = selectedWarehouse();
+  const canShip = warehouse?.canShip !== false && warehouse?.can_ship !== false;
+  const canAdjust = canShip && teamCapabilityAllowed('inventory') && product.status === 'active' && !product.needsReview;
+  const canTransfer = canShip && teamCapabilityAllowed('transfer') && product.status === 'active' && !product.needsReview;
   const canReceive = teamCapabilityAllowed('receipt') && warehouse?.canReceive !== false && warehouse?.can_receive !== false;
-  const incoming = pending.map(item => '<li><div><strong>' + escapeHtml(item.tracking_number) + '</strong> · ' +
-    escapeHtml(item.source_number) + '<br>待收 ' + Number(item.remaining_quantity) + ' 件</div>' +
+  const detailId = 'forwarder-detail-' + encodeURIComponent(product.id);
+  const cards = stock.parcels.map(function (parcel) {
+    const remaining = Number(parcel.remaining);
+    const received = Number(parcel.received);
+    const hasQuantity = (canAdjust || canTransfer) && remaining > 0 && parcel.tracking;
+    return '<li class="parcel-card"><div class="parcel-card-heading"><strong>' + escapeHtml(parcel.tracking || '单号待核对') +
+      '</strong><span>' + escapeHtml(parcel.purchase) + '</span></div><div class="parcel-counts">' +
+      '<span>实收 <b>' + received + '</b></span><span>已发 <b>' + Number((received - remaining).toFixed(3)) + '</b></span>' +
+      '<span class="parcel-remaining">剩余 <b>' + remaining + '</b></span></div>' +
+      (hasQuantity ? '<label class="parcel-quantity">本次取用' +
+        renderParcelQuantity(product, parcel, draft?.quantities?.[parcel.shipment], detailId + '-qty-' + encodeURIComponent(parcel.shipment)) + '<span>件</span></label>' : '') + '</li>';
+  }).join('');
+  const incoming = pending.map(item => '<li class="parcel-card"><div class="parcel-card-heading"><strong>' + escapeHtml(item.tracking_number) +
+    '</strong><span>' + escapeHtml(item.source_number) + '</span></div><div class="parcel-incoming"><span>待收 <b>' + Number(item.remaining_quantity) + '</b> 件</span>' +
     (canReceive ? '<button class="row-action" type="button" data-action="receive-forwarder-parcel" data-id="' +
-      escapeHtml(product.id) + '" data-shipment="' + escapeHtml(item.shipment_id) + '">确认收货</button>' : '') + '</li>').join('');
-  return '<details class="forwarder-parcels" data-forwarder-sku="' + escapeHtml(product.id) +
-    '"><summary aria-label="展开或收起 ' + escapeHtml(product.sku) + ' 包裹明细">' + productMedia(product) +
-    '<span class="forwarder-chevron" aria-hidden="true"></span></summary><div class="forwarder-panel">' +
-    (incoming ? '<strong>采购在途</strong><ul>' + incoming + '</ul>' : '') +
-    (rows ? '<strong>在仓采购包裹</strong><ul>' + rows + '</ul>' : '') +
-    (Number(stock.unassigned) > 0 ? '<div class="forwarder-unassigned">未归属在库 ' + Number(stock.unassigned) + ' 件 ' +
-      (teamCapabilityAllowed('inventory') ? rowButton('assign-forwarder-parcel', product.id, '创建或补登归属') : '') + '</div>' : '') + '</div></details>';
+      escapeHtml(product.id) + '" data-shipment="' + escapeHtml(item.shipment_id) + '">确认收货</button>' : '') + '</div></li>').join('');
+  const actions = stock.parcels.some(parcel => parcel.tracking && Number(parcel.remaining) > 0) && (canAdjust || canTransfer);
+  const expanded = Boolean(draft?.open);
+  return {
+    product: '<div class="inventory-product">' + media + '<button type="button" class="parcel-toggle" id="' + detailId + '-toggle' +
+      '" data-toggle-parcel-detail aria-label="' + escapeHtml(product.sku + ' 包裹明细') + '" aria-controls="' + detailId +
+      '" aria-expanded="' + expanded + '"><span aria-hidden="true"></span></button></div>',
+    details: '<tr class="inventory-parcel-detail" id="' + detailId + '" data-forwarder-sku="' + escapeHtml(product.id) +
+      '"' + (expanded ? '' : ' hidden') + '><td colspan="10"><div class="forwarder-panel">' +
+      (cards ? '<section><h3>在仓采购包裹</h3><ul class="parcel-grid">' + cards + '</ul></section>' : '') +
+      (actions ? '<div class="parcel-footer"><span>本次取用合计 <strong data-parcel-total>0</strong> 件</span><div class="row-actions">' +
+        (canTransfer ? '<button type="button" class="row-action" data-use-parcels="transfer" disabled>仓间调拨</button>' : '') +
+        (canAdjust ? '<button type="button" class="row-action primary" data-use-parcels="outbound" disabled>手动出库</button>' : '') + '</div></div>' : '') +
+      (incoming ? '<section><h3>采购在途</h3><ul class="parcel-grid">' + incoming + '</ul></section>' : '') +
+      (Number(stock.unassigned) > 0 ? '<div class="parcel-footer"><span>未归属在库 <strong>' + Number(stock.unassigned) + '</strong> 件</span>' +
+        (teamCapabilityAllowed('inventory') ? rowButton('assign-forwarder-parcel', product.id, '创建或补登归属') : '') + '</div>' : '') + '</div></td></tr>'
+  };
+}
+
+function parcelSelectionTotal(quantities) {
+  return Object.values(quantities).reduce((sum, quantity) => sum + Math.round(Number(quantity) * 1000), 0) / 1000;
+}
+
+function updateParcelSelection(detail) {
+  const output = detail.querySelector('[data-parcel-total]');
+  if (!output) return;
+  const product = productById(detail.dataset.forwarderSku);
+  const total = parcelSelectionTotal(parcelInputs(detail)[product.skuId] || {});
+  output.textContent = total;
+  detail.querySelectorAll('[data-use-parcels]').forEach(button => { button.disabled = !total; });
 }
 
 function forwarderInbound(balance) {
   return (balance.inTransitSources || []).filter(item => item.source_type === 'purchase' &&
     item.shipment_id && item.tracking_number && Number(item.remaining_quantity) > 0);
+}
+
+function renderParcelQuantity(product, parcel, value, id) {
+  return '<input type="number" step="0.001" min="0" max="' + Number(parcel.remaining) + '"' +
+    (id ? ' id="' + id + '"' : '') + ' aria-label="' + escapeHtml(parcel.tracking + ' 取用数量') +
+    '" data-parcel-sku="' + escapeHtml(product.skuId) + '" data-parcel-source="' + escapeHtml(String(parcel.shipment)) +
+    '" value="' + escapeHtml(value || '') + '" placeholder="0">';
 }
 
 function renderParcelInputs(lines, selector) {
@@ -2576,21 +2653,37 @@ function renderParcelInputs(lines, selector) {
     if (!parcels.length) return '<p>未归属在库 ' + Number(stock.unassigned) + ' 件</p>';
     return '<fieldset><legend>' + escapeHtml(product.sku) + ' · 来源采购快递单' +
       (line.quantity ? '（本次 ' + Number(line.quantity) + ' 件）' : '') + '</legend>' +
-      parcels.map(function (parcel) {
+      '<div class="parcel-grid">' + parcels.map(function (parcel) {
         const key = product.skuId + ':' + parcel.shipment;
-        return '<label>' + escapeHtml(parcel.tracking) + ' · ' + escapeHtml(parcel.purchase) + ' · 剩 ' + Number(parcel.remaining) +
-          '<input type="number" step="0.001" min="0" max="' + Number(parcel.remaining) + '" data-parcel-sku="' + escapeHtml(product.skuId) +
-          '" data-parcel-source="' + escapeHtml(String(parcel.shipment)) + '" value="' + escapeHtml(previous[key] || '') + '"></label>';
-      }).join('') + (Number(stock.unassigned) ? '<p>另外有未归属在库 ' + Number(stock.unassigned) + ' 件。</p>' : '') + '</fieldset>';
+        return '<div class="parcel-card"><div class="parcel-card-heading"><strong>' + escapeHtml(parcel.tracking) +
+          '</strong><span>剩余 ' + Number(parcel.remaining) + ' 件</span></div><label class="parcel-quantity">本次取用' +
+          renderParcelQuantity(product, parcel, previous[key]) + '<span>件</span></label></div>';
+      }).join('') + '</div>' + (Number(stock.unassigned) ? '<p>另外有未归属在库 ' + Number(stock.unassigned) + ' 件。</p>' : '') + '</fieldset>';
   }).join('');
 }
 
-function parcelInputs(selector) {
+function parcelInputs(container) {
   const result = {};
-  $(selector).querySelectorAll('[data-parcel-source]').forEach(function (input) {
+  const node = typeof container === 'string' ? $(container) : container;
+  node.querySelectorAll('[data-parcel-source]').forEach(function (input) {
     if (Number(input.value) > 0) (result[input.dataset.parcelSku] ||= {})[input.dataset.parcelSource] = input.value;
   });
   return result;
+}
+
+function fillParcelInputs(selector, selection) {
+  if (!selection) return;
+  $(selector).querySelectorAll('[data-parcel-source]').forEach(input => {
+    input.value = selection.quantities[input.dataset.parcelSource] || '';
+  });
+}
+
+function clearInventoryParcelSelection(productId, warehouse) {
+  if (!productId || warehouse !== warehouseCode()) return;
+  const detail = document.getElementById('forwarder-detail-' + encodeURIComponent(productId));
+  if (!detail) return;
+  detail.querySelectorAll('[data-parcel-source]').forEach(input => { input.value = ''; });
+  updateParcelSelection(detail);
 }
 
 function productQuantityMedia(product, quantity, options) {
@@ -4476,7 +4569,7 @@ function openOrderEditor() {
   renderOrderDraft();
   openModal('orderModal');
 }
-function openStockEditor(productId) {
+function openStockEditor(productId, selection) {
   const readyProducts = ownProducts(state).filter(function (item) { return !item.needsReview && isWarehouseListed(item.id); });
   if (TEAM_MODE && !productId && !readyProducts.length) {
     showToast('请先在「管理仓库商品」加入可调整库存的 SKU。');
@@ -4495,10 +4588,19 @@ function openStockEditor(productId) {
     openProductEditor(productId);
     return;
   }
-  $('#stockForm').reset();
+  const form = $('#stockForm');
+  form.reset();
+  form.dataset.parcelDraftProduct = selection?.productId || '';
+  form.dataset.parcelDraftWarehouse = warehouseCode();
+  $('#stockOutboundParcels').replaceChildren();
   $('#stockAt').value = localDateTime(new Date());
   if (productId && productById(productId)) $('#stockProduct').value = productId;
+  if (selection) {
+    $('#stockOperation').value = 'manual_outbound';
+    $('#stockQuantity').value = selection.total;
+  }
   updateStockHint();
+  fillParcelInputs('#stockOutboundParcels', selection);
   openModal('stockModal');
 }
 function resetWarehouseEditor() {
@@ -4641,7 +4743,7 @@ function collectTransferPackages() {
   if (invalid) throw new Error('每个 SKU 在所有包裹中的数量总和必须与调拨计划完全一致。');
   return packages;
 }
-function openTransferEditor() {
+function openTransferEditor(selection) {
   const source = selectedWarehouse();
   const destinations = activeWarehouses().filter(function (item) { return String(item.id) !== String(source && source.id) && item.canReceive !== false && item.can_receive !== false; });
   if (!source) return openWarehouseManager();
@@ -4651,13 +4753,22 @@ function openTransferEditor() {
     return openWarehouseManager();
   }
   if (!ownProducts(state).some(function (item) { return !item.needsReview; })) return showToast('请先建立本店 SKU。');
-  $('#transferForm').reset();
+  const form = $('#transferForm');
+  form.reset();
+  form.dataset.parcelDraftProduct = selection?.productId || '';
+  form.dataset.parcelDraftWarehouse = warehouseCode();
+  $('#newTransferParcels').replaceChildren();
   draftTransferLines = [];
   draftTransferPackages = [];
+  if (selection) {
+    draftTransferLines.push({ productId: selection.productId, quantity: selection.total });
+    ensureDraftTransferPackage().quantities[selection.productId] = selection.total;
+  }
   renderSelects();
   $('#transferNumber').value = 'TR-' + today().replace(/-/g, '') + '-' + String(Date.now()).slice(-4);
   $('#transferSourceName').value = (source.code || '') + ' · ' + source.name;
   renderTransferDraft();
+  fillParcelInputs('#newTransferParcels', selection);
   openModal('transferModal');
 }
 async function handleTransferSubmit(event) {
@@ -4674,8 +4785,12 @@ async function handleTransferSubmit(event) {
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
   };
   if (TEAM_MODE) {
+    const { parcelDraftProduct, parcelDraftWarehouse } = event.currentTarget.dataset;
     const saved = await executeTeamCommand(function () { return teamGateway.createAndShipTransfer(transfer); }, '调拨已发出，目标仓确认后转入库存。', 'transfer');
-    if (saved) closeModal('transferModal');
+    if (saved) {
+      if (transfer.lines.some(line => line.productId === parcelDraftProduct)) clearInventoryParcelSelection(parcelDraftProduct, parcelDraftWarehouse);
+      closeModal('transferModal');
+    }
     return;
   }
   const saved = commit(function (next) { next.stockTransfers.push(transfer); dispatchTransfer(next, transfer); }, '调拨已发出，目标仓确认后转入库存。');
@@ -5279,11 +5394,15 @@ async function handleStockSubmit(event) {
   if (TEAM_MODE) {
     const product = productById($('#stockProduct').value);
     if (!product || !product.skuId) return showToast('请选择有效 SKU。');
+    const { parcelDraftProduct, parcelDraftWarehouse } = event.currentTarget.dataset;
     const savedTeam = await executeTeamCommand(function () {
       return teamGateway.adjustInventory(product, $('#stockOperation').value, $('#stockQuantity').value, $('#stockNote').value.trim(),
         parcelInputs('#stockOutboundParcels')[product.skuId]);
     }, '库存调整已由服务器过账并记录流水。', 'inventory');
-    if (savedTeam) closeModal('stockModal');
+    if (savedTeam) {
+      if (product.id === parcelDraftProduct) clearInventoryParcelSelection(parcelDraftProduct, parcelDraftWarehouse);
+      closeModal('stockModal');
+    }
     return;
   }
   const saved = commit(function (next) {
@@ -6437,7 +6556,7 @@ function bindEvents() {
   $('#manageWarehouses').addEventListener('click', openWarehouseManager);
   $('#warehouseForm').addEventListener('submit', handleWarehouseSubmit);
   $('#resetWarehouseForm').addEventListener('click', resetWarehouseEditor);
-  $('#openTransferModal').addEventListener('click', openTransferEditor);
+  $('#openTransferModal').addEventListener('click', function () { openTransferEditor(); });
   $('#addTransferLine').addEventListener('click', function () {
     const productId = $('#transferLineProduct').value;
     const product = productById(productId);

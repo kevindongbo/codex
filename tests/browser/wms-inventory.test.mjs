@@ -20,14 +20,19 @@ try {
   const panelEnd = html.indexOf('<section class="panel movement-panel"', panelStart);
   const modalStart = html.indexOf('<div class="modal-backdrop" id="warehouseItemsModal"');
   const modalEnd = html.indexOf('<div class="modal-backdrop" id="stockModal"', modalStart);
+  const stockEnd = html.indexOf('<div class="modal-backdrop" id="forwarderDispatchModal"', modalEnd);
+  const transferStart = html.indexOf('<div class="modal-backdrop" id="transferModal"');
+  const transferEnd = html.indexOf('<div class="modal-backdrop" id="orderWarehouseModal"', transferStart);
   await page.setContent('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">' +
-    html.slice(panelStart, panelEnd) + html.slice(modalStart, modalEnd));
+    '<main id="module-warehouse">' + html.slice(panelStart, panelEnd) + '</main>' +
+    html.slice(modalStart, stockEnd) + html.slice(transferStart, transferEnd));
   await page.addStyleTag({ content: css });
   await page.addScriptTag({ content: `
     const $ = selector => document.querySelector(selector);
+    const $$ = selector => document.querySelectorAll(selector);
     const teamAuthenticated = () => true;
     const formatDate = value => value;
-    const escapeHtml = value => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
+    const escapeHtml = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;');
     const state = { ui: { module: 'warehouse', warehouseTab: 'inventory' } };
     const inventoryFilter = 'all';
     const searchTerm = '';
@@ -42,11 +47,22 @@ try {
       inTransitSources: [{ source_type: 'purchase', shipment_id: 'arrival', source_number: 'PO-IN',
         tracking_number: 'CN-IN', remaining_quantity: '4' }],
       forwarderStock: teamGateway.warehouseId === 'domestic' ? { unassigned: '0', candidates: [], parcels: [
-        { shipment: 'lot-a', tracking: 'CN-A', purchase: 'PO-A', received: '10', remaining: '5' }
+        { shipment: 'lot-a', tracking: 'CN-A', purchase: 'PO-A', received: '10', remaining: '5' },
+        { shipment: 'lot-b', tracking: 'CN-B', purchase: '手工归属', received: '8', remaining: '6' }
       ] } : null } :
       { apiBalanceId: catalogListed ? 'catalog-stock' : '', onHand: 0, reserved: 0 };
     const productById = id => ownProducts().find(product => product.id === id);
     const selectedWarehouse = () => ({ id: teamGateway.warehouseId, name: '马来仓库', code: teamGateway.warehouseId === 'malaysia' ? 'MY-JLP' : 'ZG-YW' });
+    const activeWarehouses = () => [selectedWarehouse(), { id: 'destination', name: '目标仓' }];
+    const setText = (selector, text) => { $(selector).textContent = text; };
+    const showToast = () => {};
+    const localDateTime = () => '2026-12-02T12:00';
+    const today = () => '2026-12-02';
+    let id = 0;
+    const uid = prefix => prefix + '-' + ++id;
+    const availableFor = product => balanceFor(product).onHand - balanceFor(product).reserved;
+    const renderSelects = () => { $('#transferDestination').replaceChildren(new Option('目标仓', 'destination')); };
+    let draftTransferLines = [], draftTransferPackages = [];
     const openModal = id => { $('#' + id).classList.add('open'); $('#' + id).setAttribute('aria-hidden', 'false'); };
     const closeModal = id => { $('#' + id).classList.remove('open'); $('#' + id).setAttribute('aria-hidden', 'true'); };
     const askConfirm = (_message, confirm) => confirm();
@@ -57,7 +73,7 @@ try {
     const integer = value => Number(value);
     const inboundFor = () => 150;
     const statusPill = value => value;
-    const productMedia = () => '帆布包';
+    const productMedia = () => '<div class="product-cell"><div class="product-media"></div><div class="product-copy"><strong>帆布包</strong></div></div>';
     const money = value => String(value);
     const nonNegative = value => value || 0;
     const rowButton = () => '';
@@ -72,7 +88,12 @@ try {
       warehouseId: 'malaysia',
       organizationId: 'erp',
       calls: [],
+      posted: [],
       state: 'complete',
+      async adjustInventory(product, operation, quantity, _note, parcels) {
+        this.posted.push([product.skuId, operation, quantity, parcels]);
+      },
+      async createAndShipTransfer(transfer) { this.posted.push(transfer); },
       async setWarehouseItem(warehouse, sku, listed) {
         if (warehouse !== 'malaysia' || sku !== 'catalog-sku') throw Error('Unexpected warehouse item');
         catalogListed = listed;
@@ -106,7 +127,14 @@ try {
       }
     };
     ` + app.slice(app.indexOf('function isWarehouseListed('), app.indexOf('function inboundFor(')) +
-       app.slice(app.indexOf('const wmsPanelState'), app.indexOf('function productQuantityMedia(')) + `
+       app.slice(app.indexOf('const wmsPanelState'), app.indexOf('function setControlValue(')) +
+       app.slice(app.indexOf('function openStockEditor('), app.indexOf('function resetWarehouseEditor(')) +
+       app.slice(app.indexOf('function updateStockHint('), app.indexOf('function openReceiveEditor(')) +
+       app.slice(app.indexOf('async function handleStockSubmit('), app.indexOf('async function handleOrderSubmit(')) +
+       app.slice(app.indexOf('function renderTransferDraft('), app.indexOf('function openReplenishmentPolicy(')) + `
+    $('#stockProduct').replaceChildren(new Option('帆布包', 'bag'));
+    $('#stockForm').addEventListener('submit', handleStockSubmit);
+    $('#transferForm').addEventListener('submit', handleTransferSubmit);
     bindWmsEvents();
     bindWarehouseInventoryActions();
     renderInventory();
@@ -154,13 +182,65 @@ try {
   await page.evaluate(() => { teamGateway.warehouseId = 'domestic'; renderInventory(); });
   await page.locator('#wmsInventoryPanel').waitFor({ state: 'hidden' });
   await page.locator('#wmsOrdersPanel').waitFor({ state: 'hidden' });
-  const parcel = mainRows.locator('details[data-forwarder-sku="bag"]');
-  assert.equal(await parcel.getAttribute('open'), null);
-  await parcel.locator('summary').click();
+  const parcel = mainRows.locator('[data-forwarder-sku="bag"]');
+  const toggle = mainRows.getByRole('button', { name: 'AI-BAG-JALUR-08 包裹明细' });
+  const mobWidth = await page.evaluate(() => document.documentElement.scrollWidth);
+  assert.ok(mobWidth <= 390);
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(await parcel.isVisible(), false);
+  await toggle.press('Enter');
   await parcel.getByText('CN-A', { exact: true }).waitFor();
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
   assert.match(await parcel.innerText(), /剩余 5/);
   await parcel.getByText('CN-IN', { exact: true }).waitFor();
   assert.equal(await parcel.getByRole('button', { name: '确认收货' }).getAttribute('data-shipment'), 'arrival');
+  await page.setViewportSize({ width: 1280, height: 850 });
+  const first = parcel.locator('.parcel-card').filter({ hasText: 'CN-A' });
+  const second = parcel.locator('.parcel-card').filter({ hasText: 'CN-B' });
+  const [firstBox, secondBox] = await Promise.all([first.boundingBox(), second.boundingBox()]);
+  assert.equal(firstBox.y, secondBox.y);
+  assert.ok(secondBox.x >= firstBox.x + firstBox.width);
+  assert.equal(await parcel.locator('td').getAttribute('colspan'), '10');
+  assert.equal(await mainRows.locator('summary').count(), 0);
+  const expandedRow = await sku.boundingBox();
+  await toggle.click();
+  const collapsedRow = await sku.boundingBox();
+  assert.equal(expandedRow.height, collapsedRow.height);
+  assert.equal(expandedRow.width, collapsedRow.width);
+  await toggle.click();
+  await first.getByLabel('CN-A 取用数量').fill('2');
+  await second.getByLabel('CN-B 取用数量').fill('3');
+  await toggle.click();
+  await page.evaluate(() => renderInventory());
+  await toggle.click();
+  assert.equal(await parcel.locator('[data-parcel-total]').textContent(), '5');
+  assert.equal(await first.getByLabel('CN-A 取用数量').inputValue(), '2');
+  assert.equal(await second.getByLabel('CN-B 取用数量').inputValue(), '3');
+  await first.getByLabel('CN-A 取用数量').fill('7');
+  await parcel.getByRole('button', { name: '手动出库' }).click();
+  assert.equal(await page.locator('#stockModal').isVisible(), false);
+  await first.getByLabel('CN-A 取用数量').fill('2');
+  await parcel.getByRole('button', { name: '手动出库' }).click();
+  const stockModal = page.locator('#stockModal');
+  assert.equal(await stockModal.locator('#stockOperation').inputValue(), 'manual_outbound');
+  assert.equal(await stockModal.locator('#stockQuantity').inputValue(), '5');
+  assert.equal(await stockModal.getByLabel('CN-A 取用数量').inputValue(), '2');
+  assert.equal(await stockModal.getByLabel('CN-B 取用数量').inputValue(), '3');
+  await stockModal.getByRole('button', { name: '保存库存调整' }).click();
+  assert.deepEqual(await page.evaluate(() => teamGateway.posted[0]), ['bag-sku', 'manual_outbound', '5', { 'lot-a': '2', 'lot-b': '3' }]);
+  assert.equal(await parcel.locator('[data-parcel-total]').textContent(), '0');
+
+  await first.getByLabel('CN-A 取用数量').fill('1');
+  await second.getByLabel('CN-B 取用数量').fill('4');
+  await parcel.getByRole('button', { name: '仓间调拨' }).click();
+  const transferModal = page.locator('#transferModal');
+  assert.equal(await transferModal.getByLabel('CN-A 取用数量').inputValue(), '1');
+  assert.equal(await transferModal.getByLabel('CN-B 取用数量').inputValue(), '4');
+  await transferModal.getByRole('button', { name: '创建并发出' }).click();
+  const transfer = await page.evaluate(() => teamGateway.posted[1]);
+  assert.equal(transfer.lines[0].quantity, 5);
+  assert.deepEqual(transfer.parcelAllocations, { 'bag-sku': { 'lot-a': '1', 'lot-b': '4' } });
+  assert.equal(await parcel.locator('[data-parcel-total]').textContent(), '0');
   assert.equal(await row.count(), 0);
   assert.equal(await mainRows.getByText('WMS-ONLY', { exact: true }).count(), 0);
   await page.evaluate(() => { bagListed = false; renderInventory(); });
