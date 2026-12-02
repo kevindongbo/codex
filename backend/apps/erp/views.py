@@ -13,7 +13,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404
 from django.db import IntegrityError, connection, transaction
-from django.db.models import Q
+from django.db.models import OuterRef, Q, Subquery
 from django.db.models.deletion import ProtectedError
 from django.utils import timezone
 from rest_framework import mixins, status, viewsets
@@ -34,7 +34,7 @@ from .models import (
     CreatorAttribution, CreatorCollaboration, CreatorContent, CreatorFollowUp, CreatorProfile, CreatorSample,
 )
 from .owner_security import consume_challenge, create_challenge, email_verification_enabled
-from .forwarder import assign_manual_stock, assign_receipt_stock
+from .forwarder import assign_manual_stock, assign_receipt_stock, review_manual_stock
 from .permissions import (
     PERMISSION_CATALOG,
     OrganizationRolePermission,
@@ -57,7 +57,7 @@ from .serializers import (
     ManualStockMovementInputSerializer, TikTokAuthorizationStartSerializer, TikTokShopConnectionSerializer, TikTokShopSyncRunSerializer, TikTokSyncStartSerializer,
     TransferCompleteWithExceptionInputSerializer, TransferExceptionCloseInputSerializer, TransferPostInputSerializer, TransferReceiveInputSerializer, WarehouseSerializer,
     ProductSelectionKeywordInputSerializer, ProductSelectionReportInputSerializer, ProfitCalculationStrategySerializer, ProfitCalculationWorkingConfigSerializer,
-    StockTransferPackageSerializer, TransferPackagesInputSerializer, TransferDispatchInputSerializer, ForwarderAssignmentSerializer,
+    StockTransferPackageSerializer, TransferPackagesInputSerializer, TransferDispatchInputSerializer, ForwarderAssignmentSerializer, ForwarderReviewSerializer,
     CreatorAttributionSerializer, CreatorCollaborationSerializer, CreatorContentSerializer, CreatorFollowUpSerializer, CreatorProfileSerializer, CreatorSampleSerializer,
     ProfitBatchSaveInputSerializer, ProfitPlanSerializer, ProfitPlanVersionSerializer, ProfitRecalculateInputSerializer, WarehouseItemInputSerializer,
 )
@@ -1784,7 +1784,12 @@ class SupplierViewSet(OrganizationScopedViewSet):
 
 
 class PurchaseOrderViewSet(OrganizationScopedViewSet):
-    queryset = PurchaseOrder.objects.select_related("supplier", "warehouse", "purchaser").prefetch_related(
+    queryset = PurchaseOrder.objects.annotate(
+        last_received_at=Subquery(Receipt.objects.filter(
+            purchase_order_id=OuterRef("pk"), organization_id=OuterRef("organization_id"),
+            status=Receipt.Status.COMPLETED, received_at__isnull=False,
+        ).order_by("-received_at").values("received_at")[:1]),
+    ).select_related("supplier", "warehouse", "purchaser").prefetch_related(
         "lines__sku", "shipments__lines__purchase_line__sku", "shipments__receipts__lines"
     ).order_by("-created_at", "id")
     serializer_class = PurchaseOrderSerializer
@@ -2068,6 +2073,21 @@ class StockBalanceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixi
         if added:
             write_audit(organization=balance.organization, actor=request.user, action="inventory.forwarder.assign", instance=balance,
                         after={**source, "quantity": str(added)})
+        return Response(self.get_serializer(balance).data)
+
+    @action(detail=True, methods=["post"], url_path="review-forwarder-parcel")
+    @transaction.atomic
+    def review_forwarder_parcel(self, request, pk=None):
+        data = ForwarderReviewSerializer(data=request.data)
+        data.is_valid(raise_exception=True)
+        balance = StockBalance.objects.select_for_update().get(pk=self.get_object().pk)
+        _require_warehouse_access(request, balance.organization, balance.warehouse)
+        values = dict(data.validated_data)
+        row = get_object_or_404(balance.manual_forwarder_parcels, pk=values.pop("parcel"))
+        before = {"tracking": row.tracking, "remaining": str(row.remaining)}
+        _service_call(review_manual_stock, balance=balance, row=row, **values)
+        write_audit(organization=balance.organization, actor=request.user, action="inventory.forwarder.review", instance=row,
+                    before=before, after={"tracking": row.tracking, "remaining": str(row.remaining)})
         return Response(self.get_serializer(balance).data)
 
     def _manual_move(self, request, direction):

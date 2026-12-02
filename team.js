@@ -604,7 +604,7 @@
           supplierId: item.supplier ? String(item.supplier) : '', warehouseId: LOCAL_WAREHOUSE_ID,
           purchaserId: item.purchaser ? String(item.purchaser) : '',
           purchaserName: item.purchaser_display_name || '',
-          status: poStatus[item.status] || item.status, orderedAt: item.ordered_at,
+          status: poStatus[item.status] || item.status, orderedAt: item.ordered_at, lastReceivedAt: item.last_received_at || '',
           expectedAt: item.expected_at ? String(item.expected_at).slice(0, 10) : '',
           extraCost: number(item.extra_cost), note: item.notes || '', createdAt: item.created_at, updatedAt: item.updated_at,
           lines: (item.lines || []).map(function (line) {

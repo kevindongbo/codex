@@ -421,6 +421,7 @@ class PurchaseOrderSerializer(OrganizationValidationMixin, ScopedSerializer):
     in_transit_quantity = serializers.SerializerMethodField()
     pending_shipment_quantity = serializers.SerializerMethodField()
     purchaser_display_name = serializers.SerializerMethodField()
+    last_received_at = serializers.SerializerMethodField()
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -446,6 +447,15 @@ class PurchaseOrderSerializer(OrganizationValidationMixin, ScopedSerializer):
                 self.fields["purchaser"].queryset = get_user_model().objects.filter(
                     Q(pk__in=self.fields["purchaser"].queryset.values("pk")) | Q(pk=self.instance.purchaser_id))
 
+
+    def get_last_received_at(self, order):
+        if hasattr(order, "last_received_at"):
+            received_at = order.last_received_at
+        else:
+            received_at = order.receipts.filter(
+                organization_id=order.organization_id, status=Receipt.Status.COMPLETED,
+            ).aggregate(latest=models.Max("received_at"))["latest"]
+        return serializers.DateTimeField().to_representation(received_at)
 
     def get_purchaser_display_name(self, order):
         if not order.purchaser_id:
@@ -693,6 +703,13 @@ class ForwarderAssignmentSerializer(serializers.Serializer):
         return attrs
 
 
+class ForwarderReviewSerializer(serializers.Serializer):
+    parcel = serializers.UUIDField()
+    expected_tracking = serializers.CharField(max_length=120)
+    expected_remaining = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0.001"))
+    tracking = serializers.CharField(max_length=120, allow_blank=True)
+
+
 class ParcelAllocationsField(serializers.DictField):
     def __init__(self, **kwargs):
         super().__init__(child=serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0.001")), **kwargs)
@@ -744,7 +761,7 @@ class StockBalanceSerializer(ScopedSerializer):
         return {
             "unassigned": str(unassigned),
             "blocked_manual_parcels": [
-                {"tracking": row.tracking, "remaining": str(row.remaining)}
+                {"id": str(row.pk), "tracking": row.tracking, "remaining": str(row.remaining)}
                 for row in manual_rows if row.tracking in conflicting_numbers and row.remaining > 0
             ],
             "parcels": [{

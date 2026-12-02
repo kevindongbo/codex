@@ -3,7 +3,7 @@ from decimal import Decimal
 from django.core.exceptions import ValidationError
 from django.test import TestCase
 
-from apps.erp.forwarder import assign_manual_stock, assign_receipt_stock
+from apps.erp.forwarder import assign_manual_stock, assign_receipt_stock, review_manual_stock
 from apps.erp.models import Organization, Product, PurchaseOrder, PurchaseOrderLine, PurchaseShipment, PurchaseShipmentLine, SKU, StockBalance, StockTransfer, StockTransferLine, Supplier, Warehouse
 from apps.erp.serializers import StockBalanceSerializer
 from apps.erp.services import confirm_purchase_shipment, dispatch_stock_transfer, manual_stock_movement, receive_purchase, reserve_stock_transfer_draft, reverse_stock_ledger, submit_purchase
@@ -121,7 +121,7 @@ class ForwarderTests(TestCase):
         self.assertEqual((source["tracking_number"], source["shipment_id"]), ("CN-IN", str(shipment.pk)))
         before = StockBalanceSerializer(self.stock(self.a)).data
         self.assertEqual(before["forwarder_stock"]["parcels"], [])
-        self.assertEqual(before["forwarder_stock"]["blocked_manual_parcels"], [{"tracking": "CN-IN", "remaining": "1.000"}])
+        self.assertEqual(before["forwarder_stock"]["blocked_manual_parcels"], [{"id": str(old_source.pk), "tracking": "CN-IN", "remaining": "1.000"}])
         self.assertEqual(Decimal(before["available"]), 6)
         with self.assertRaisesMessage(ValidationError, "请先办理采购收货"):
             assign_manual_stock(balance, " int-in ", Decimal("1"))
@@ -150,6 +150,7 @@ class ForwarderTests(TestCase):
         self.assertEqual(line.quantity_received, 5)
         self.assertEqual(Decimal(updated["on_hand"]), 12)
         self.assertEqual(Decimal(updated["in_transit_sources"][0]["remaining_quantity"]), 5)
+
         self.assertEqual(Decimal(updated["forwarder_stock"]["parcels"][0]["remaining"]), 5)
         with self.assertRaisesMessage(ValidationError, "包裹剩余数量不足"):
             self.outbound(self.a, 6, "try-use-in-transit", {str(shipment.pk): Decimal("6")})
@@ -157,3 +158,17 @@ class ForwarderTests(TestCase):
         updated = StockBalanceSerializer(self.stock(self.a)).data
         self.assertEqual(updated["forwarder_stock"]["parcels"], [])
         self.assertEqual(Decimal(updated["in_transit_sources"][0]["remaining_quantity"]), 5)
+
+        balance.refresh_from_db()
+        with self.assertRaisesMessage(ValidationError, "属于采购包裹"):
+            review_manual_stock(balance, old_source, "CN-IN", Decimal("1"), "INT-IN")
+        review_manual_stock(balance, old_source, "CN-IN", Decimal("1"), "CN-CORRECTED")
+        self.assertEqual(balance.on_hand, 7)
+        self.assertEqual(balance.manual_forwarder_parcels.get().tracking, "CN-CORRECTED")
+        with self.assertRaisesMessage(ValidationError, "已变更"):
+            review_manual_stock(balance, old_source, "CN-IN", Decimal("1"), "")
+        shipment.domestic_tracking_number = "CN-CORRECTED"
+        shipment.save(update_fields=["domestic_tracking_number"])
+        review_manual_stock(balance, old_source, "CN-CORRECTED", Decimal("1"), "")
+        self.assertEqual(balance.manual_forwarder_parcels.get().remaining, 0)
+        self.assertEqual(balance.on_hand, 7)

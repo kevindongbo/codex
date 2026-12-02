@@ -1227,6 +1227,7 @@ class ApiTests(TestCase):
         )
         self.assertEqual(created.status_code, 201, created.data)
         self.assertEqual(created.data["purchaser_display_name"], "采购小王")
+        self.assertIsNone(created.data["last_received_at"])
         edited = self.client.post(
             f"/api/purchase-orders/{created.data['id']}/edit/",
             {
@@ -1270,6 +1271,21 @@ class ApiTests(TestCase):
         )
         self.assertEqual(received.status_code, 201, received.data)
         self.assertEqual(PurchaseOrder.objects.get(pk=created.data["id"]).status, PurchaseOrder.Status.PARTIAL)
+        detail_path = f"/api/purchase-orders/{created.data['id']}/"
+        self.assertEqual(self.client.get(detail_path, **headers).data["last_received_at"], received.data["received_at"])
+        final_receipt = self.client.post(
+            "/api/receipts/",
+            {
+                "purchase_order": created.data["id"],
+                "number": "GRN-TRACK-TWO", "idempotency_key": "track-two",
+                "lines": [{"purchase_line": line_ids[str(second_sku.pk)], "quantity": "5"}],
+            },
+            format="json", **headers,
+        )
+        self.assertEqual(final_receipt.status_code, 201, final_receipt.data)
+        page = self.client.get("/api/purchase-orders/", **headers)
+        order = next(row for row in page.data["results"] if row["id"] == created.data["id"])
+        self.assertEqual(order["last_received_at"], final_receipt.data["received_at"])
 
     def test_submitted_purchase_can_be_edited_with_tracking_number_only_and_saved_again(self):
         """Tracking numbers are optional package metadata, not a prerequisite for receipt allocation."""

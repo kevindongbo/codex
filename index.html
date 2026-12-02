@@ -295,7 +295,7 @@
           <div class="table-wrap">
             <table class="purchase-orders-table">
               <colgroup><col style="width:12%"><col style="width:6%"><col style="width:11%"><col style="width:11%"><col style="width:22%"><col style="width:6%"><col style="width:9%"><col style="width:9%"><col style="width:6%"><col style="width:8%"></colgroup>
-              <thead><tr><th>采购单</th><th>采购人</th><th>国内物流单号</th><th>国际物流单号</th><th class="purchase-products-column">商品明细</th><th>到货进度</th><th>预计到货</th><th>采购金额</th><th>状态</th><th>操作</th></tr></thead>
+              <thead><tr><th>采购单</th><th>采购人</th><th>国内物流单号</th><th>国际物流单号</th><th class="purchase-products-column">商品明细</th><th>到货进度</th><th>收货时间</th><th>采购金额</th><th>状态</th><th>操作</th></tr></thead>
               <tbody id="purchaseRows"></tbody>
             </table>
             <div class="empty-state compact" id="purchaseEmpty"><p>还没有采购单。创建采购单后，在途数量会自动计算。</p></div>
@@ -1213,6 +1213,20 @@
       </form>
     </section>
   </div>
+  <div class="modal-backdrop" id="forwarderReviewModal" aria-hidden="true">
+    <section class="modal" role="dialog" aria-modal="true" aria-labelledby="forwarderReviewTitle">
+      <button class="modal-close" data-close="forwarderReviewModal" aria-label="关闭">×</button>
+      <h2 id="forwarderReviewTitle">核对手工归属</h2>
+      <p id="forwarderReviewInfo" class="modal-intro"></p>
+      <form id="forwarderReviewForm">
+        <label>核对结果<select id="forwarderReviewMode"><option value="rename">更正快递单号</option><option value="release">解除旧归属，退回未归属在库</option></select></label>
+        <label>核对后的快递单号<input id="forwarderReviewTracking" maxlength="120" autocomplete="off" required /></label>
+        <p class="last-value">两种操作都只更正来源，库存总数保持原值。要关联采购单，请先解除旧归属，再按实际收货记录补登。</p>
+        <div class="modal-actions"><button class="button secondary" type="button" data-close="forwarderReviewModal">取消</button><button class="button primary" type="submit">确认核对</button></div>
+      </form>
+    </section>
+  </div>
+
   <div class="modal-backdrop" id="forwarderAssignmentModal" aria-hidden="true">
     <section class="modal" role="dialog" aria-modal="true" aria-labelledby="forwarderAssignmentTitle">
       <button class="modal-close" data-close="forwarderAssignmentModal" aria-label="关闭">×</button>
@@ -1485,11 +1499,11 @@
   <div class="toast" id="toast" role="status"></div>
 
   <script src="runtime-config.js?v=20260728-profit-calculator-server-1"></script>
-  <script src="team.js?v=20261202-forwarder-4"></script>
+  <script src="team.js?v=20261202-received-time-1"></script>
   <script src="profit-calculator.js?v=20261028-data-display-1"></script>
   <script src="scheduling.js?v=20261028-data-display-1"></script>
   <script src="market-profit.js?v=20261028-data-display-1"></script>
-  <script src="app.js?v=20261202-forwarder-4"></script>
+  <script src="app.js?v=20261202-received-time-1"></script>
 </body>
 </html>
 

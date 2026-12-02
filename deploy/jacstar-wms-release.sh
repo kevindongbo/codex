@@ -4,7 +4,7 @@ set +x
 set -Eeuo pipefail
 umask 077
 
-branch=codex/release-forwarder-receipt-guard-20261202
+branch=codex/release-purchase-received-time-20261202
 app=${DONGBO_APP_DIR:-/opt/dongbo/app}
 python=${DONGBO_PYTHON:-/opt/dongbo/venv/bin/python}
 service=${DONGBO_SERVICE:-dongbo-erp.service}
@@ -146,7 +146,7 @@ git_app fetch origin "$branch"
 [[ "$(git_app rev-parse FETCH_HEAD)" == "$target" ]] || fail 'Remote SHA differs from the specified SHA.'
 old=$(git_app rev-parse HEAD)
 git_app merge-base --is-ancestor "$old" "$target" || fail 'Server checkout has diverged. Reconcile branches before deploying.'
-git_app merge-base --is-ancestor 2a9e13e32da7948249d3765b583d0bf297b98c1a "$old" || fail 'Install the forwarder layout release before this release.'
+git_app merge-base --is-ancestor e1b3f24314328eef091871ab65b7563d3ca303ed "$old" || fail 'Install the forwarder receipt release before this release.'
 [[ -z "$(git_app diff --name-only "$old" "$target" -- backend/requirements.txt)" ]] || fail 'Dependencies changed. Prepare the virtualenv separately.'
 nginx -t
 health

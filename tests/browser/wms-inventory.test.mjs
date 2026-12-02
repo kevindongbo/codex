@@ -22,11 +22,14 @@ try {
   const modalEnd = html.indexOf('<div class="modal-backdrop" id="stockModal"', modalStart);
   const stockEnd = html.indexOf('<div class="modal-backdrop" id="forwarderDispatchModal"', modalEnd);
   const receiveStart = html.indexOf('<div class="modal-backdrop" id="receiveModal"');
+  const reviewStart = html.indexOf('<div class="modal-backdrop" id="forwarderReviewModal"');
+  const reviewEnd = html.indexOf('<div class="modal-backdrop" id="forwarderAssignmentModal"');
   const transferStart = html.indexOf('<div class="modal-backdrop" id="transferModal"');
   const transferEnd = html.indexOf('<div class="modal-backdrop" id="orderWarehouseModal"', transferStart);
   await page.setContent('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">' +
     '<main id="module-warehouse">' + html.slice(panelStart, panelEnd) + '</main>' +
-    html.slice(modalStart, stockEnd) + html.slice(transferStart, transferEnd) + html.slice(receiveStart, modalStart));
+    html.slice(modalStart, stockEnd) + html.slice(transferStart, transferEnd) + html.slice(receiveStart, modalStart) +
+    html.slice(reviewStart, reviewEnd));
   await page.addStyleTag({ content: css });
   await page.addScriptTag({ content: `
     const $ = selector => document.querySelector(selector);
@@ -59,7 +62,7 @@ try {
       purchasedPendingSources: [{ source_type: 'purchase', source_stage: 'pending_shipment', source_number: 'PO-PENDING',
         purchase_id: 'po-pending', purchase_line_id: 'line-pending', remaining_quantity: 3 }],
       forwarderStock: teamGateway.warehouseId === 'domestic' ? {
-        unassigned: '0', candidates: [], blocked_manual_parcels: [{ tracking: 'CN-BLOCKED', remaining: '1' }], parcels: [
+        unassigned: '0', candidates: [], blocked_manual_parcels: [{ id: 'blocked', tracking: 'CN-BLOCKED', remaining: '1' }], parcels: [
           { shipment: 'lot-a', source: 'receipt', tracking: 'CN-A', purchase: 'PO-A', received: '10', remaining: '5' },
           { shipment: 'lot-b', source: 'receipt', tracking: 'CN-B', purchase: 'PO-B', received: '8', remaining: '6' },
           { shipment: 'lot-history', source: 'manual', tracking: 'CN-OLD', purchase: '手工归属', received: '2', remaining: '2' },
@@ -165,7 +168,7 @@ try {
     $('#transferForm').addEventListener('submit', handleTransferSubmit);
     $('#receiveForm').addEventListener('submit', handleReceiveSubmit);
     $('#warehouseRows').addEventListener('click', event => {
-      const button = event.target.closest('[data-action="receive-forwarder-parcel"]');
+      const button = event.target.closest('[data-action="receive-forwarder-parcel"], [data-action="review-forwarder-parcel"]');
       if (button) handleAction(button.dataset.action, button.dataset.id, button);
     });
     bindWmsEvents();
@@ -301,6 +304,9 @@ try {
   assert.equal(await parcel.getByLabel('CN-IN 取用数量').getAttribute('max'), '2');
   assert.match(await arrival.innerText(), /待收 2/);
   assert.equal(await sku.locator('.product-media').evaluate(node => node.getBoundingClientRect().width), 52);
+  await parcel.getByRole('button', { name: '核对归属' }).click();
+  assert.match(await page.locator('#forwarderReviewInfo').innerText(), /CN-BLOCKED.*1 件/);
+  await page.evaluate(() => closeModal('forwarderReviewModal'));
   assert.equal(await row.count(), 0);
   assert.equal(await mainRows.getByText('WMS-ONLY', { exact: true }).count(), 0);
   await page.evaluate(() => { bagListed = false; renderInventory(); });

@@ -94,6 +94,25 @@ def assign_manual_stock(balance, tracking, quantity):
     return additional
 
 
+def review_manual_stock(balance, row, expected_tracking, expected_remaining, tracking):
+    if (balance.warehouse.warehouse_type != Warehouse.Type.FORWARDER or
+            row.tracking != expected_tracking or row.remaining != expected_remaining or row.remaining <= ZERO or
+            not purchase_tracking_matches(balance, [row.tracking])):
+        raise ValidationError("这笔待核对归属已变更，请刷新库存后重试")
+    tracking = tracking.strip().upper()
+    if tracking:
+        if purchase_tracking_matches(balance, [tracking]):
+            raise ValidationError("更正后的单号属于采购包裹，请解除旧归属后根据实际收货记录补登")
+        if balance.manual_forwarder_parcels.exclude(pk=row.pk).filter(tracking__iexact=tracking).exists():
+            raise ValidationError("此快递单号已有手工归属，请解除旧归属后补登到该单号")
+        row.tracking = tracking
+    else:
+        # Preserve the shipped quantity and keep the row for ledger reversals.
+        row.received -= row.remaining
+        row.remaining = ZERO
+    row.save(update_fields=["tracking", "received", "remaining", "updated_at"])
+
+
 def change_parcels(balance, delta, allocations, *, restoring=False):
     if not allocations and delta >= 0:
         return
