@@ -467,6 +467,19 @@ class StockBalance(OrganizationScopedModel):
         return self.on_hand - self.reserved
 
 
+class ForwarderParcelStock(TimeStampedModel):
+    balance = models.ForeignKey(StockBalance, on_delete=models.CASCADE, related_name="forwarder_parcels")
+    shipment = models.ForeignKey(PurchaseShipment, on_delete=models.PROTECT, related_name="forwarder_stock")
+    received = models.DecimalField(max_digits=14, decimal_places=3)
+    remaining = models.DecimalField(max_digits=14, decimal_places=3)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["balance", "shipment"], name="uniq_forwarder_parcel_balance"),
+            models.CheckConstraint(condition=Q(remaining__gte=0, received__gte=F("remaining")), name="forwarder_parcel_stock_valid"),
+        ]
+
+
 class ReplenishmentPolicy(OrganizationScopedModel):
     warehouse = models.ForeignKey(
         Warehouse, on_delete=models.PROTECT, related_name="replenishment_policies", verbose_name="仓库"
@@ -655,6 +668,7 @@ class ReplenishmentConversionEvent(OrganizationScopedModel):
 
 
 class StockLedger(OrganizationScopedModel):
+    parcel_allocations = models.JSONField(default=dict, db_default={})
     class Type(models.TextChoices):
         RECEIPT = "receipt", "采购收货"
         ADJUSTMENT = "adjustment", "库存调整"

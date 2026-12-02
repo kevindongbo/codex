@@ -632,6 +632,7 @@
         return {
           apiBalanceId: String(item.id), warehouseId: LOCAL_WAREHOUSE_ID, productId: productBySku.get(String(item.sku)) || '',
           listed: item.listed !== false,
+          forwarderStock: item.forwarder_stock || null,
           onHand: number(item.on_hand), reserved: number(item.reserved),
           purchasedPendingShipment: number(item.purchased_pending_shipment), inTransit: number(item.in_transit),
           inboundTotal: number(item.inbound_total),
@@ -1086,7 +1087,7 @@
         return { purchase_line: line.id, quantity: number(line.quantity), unit_cost: line.unitCost };
       }).filter(function (line) { return line.quantity > 0; });
       if (!normalizedLines.length) throw new ApiError('请至少填写一个商品的本次收货数量。', 400, null);
-      const key = this.idempotencyKey('receipt', [order.id].concat(normalizedLines.map(function (line) { return line.purchase_line + ':' + line.quantity; }).sort()).join(':'));
+      const key = this.idempotencyKey('receipt', [order.id, shipmentId || ''].concat(normalizedLines.map(function (line) { return line.purchase_line + ':' + line.quantity; }).sort()).join(':'));
       try {
         const result = await this.request('/receipts/', {
           method: 'POST',
@@ -1106,20 +1107,22 @@
       }
     }
 
-    async adjustInventory(product, operation, quantity, note) {
+    async adjustInventory(product, operation, quantity, note, parcels) {
       const movementPath = operation === 'manual_inbound' ? '/stock-balances/manual-inbound/' : (operation === 'manual_outbound' ? '/stock-balances/manual-outbound/' : '');
       const subtract = operation === 'adjust_sub' || operation === 'damage';
-      const key = this.idempotencyKey('adjustment', [this.warehouseId, product.skuId, operation, quantity, note].join(':'));
+      const key = this.idempotencyKey('adjustment', [this.warehouseId, product.skuId, operation, quantity, note, JSON.stringify(parcels || {})].join(':'));
       try {
         const result = await this.request(movementPath || '/stock-balances/adjust/', {
           method: 'POST',
           body: movementPath ? {
-            warehouse: this.warehouseId, sku: product.skuId, quantity: number(quantity), reason: note || '', idempotency_key: key.value
+            warehouse: this.warehouseId, sku: product.skuId, quantity: number(quantity), reason: note || '', idempotency_key: key.value,
+            ...(parcels && Object.keys(parcels).length ? { parcel_allocations: parcels } : {})
           } : {
             warehouse: this.warehouseId, sku: product.skuId,
             delta: (subtract ? -1 : 1) * number(quantity),
             reason: (operation + ' · ' + (note || '')).trim(),
-            idempotency_key: key.value
+            idempotency_key: key.value,
+            ...(parcels && Object.keys(parcels).length ? { parcel_allocations: parcels } : {})
           }
         });
         this.completeIdempotency(key);
@@ -1156,7 +1159,10 @@
       if (transfer.packages && transfer.packages.length) await this.saveTransferPackages(saved, transfer.packages);
       const key = this.idempotencyKey('transfer-dispatch', saved.id);
       try {
-        const result = await this.request('/stock-transfers/' + saved.id + '/dispatch/', { method: 'POST', body: { idempotency_key: key.value } });
+        const result = await this.request('/stock-transfers/' + saved.id + '/dispatch/', { method: 'POST', body: {
+          idempotency_key: key.value,
+          ...(transfer.parcelAllocations ? { parcel_allocations: transfer.parcelAllocations } : {}),
+        } });
         this.completeIdempotency(key);
         return result;
       } catch (error) {
@@ -1176,10 +1182,12 @@
       });
     }
 
-    async dispatchTransfer(transfer) {
+    async dispatchTransfer(transfer, parcels) {
       const key = this.idempotencyKey('transfer-dispatch', transfer.id);
       try {
-        const result = await this.request('/stock-transfers/' + transfer.id + '/dispatch/', { method: 'POST', body: { idempotency_key: key.value } });
+        const result = await this.request('/stock-transfers/' + transfer.id + '/dispatch/', { method: 'POST', body: {
+          idempotency_key: key.value, ...(parcels ? { parcel_allocations: parcels } : {}),
+        } });
         this.completeIdempotency(key);
         return result;
       } catch (error) { this.completeIdempotency(key, error); throw error; }

@@ -4,7 +4,7 @@ set +x
 set -Eeuo pipefail
 umask 077
 
-branch=codex/jacstar-main-inventory-reconciliation-20261201
+branch=codex/release-forwarder-parcel-inventory-20261202
 app=${DONGBO_APP_DIR:-/opt/dongbo/app}
 python=${DONGBO_PYTHON:-/opt/dongbo/venv/bin/python}
 service=${DONGBO_SERVICE:-dongbo-erp.service}
@@ -146,7 +146,7 @@ git_app fetch origin "$branch"
 [[ "$(git_app rev-parse FETCH_HEAD)" == "$target" ]] || fail 'Remote SHA differs from the specified SHA.'
 old=$(git_app rev-parse HEAD)
 git_app merge-base --is-ancestor "$old" "$target" || fail 'Server checkout has diverged. Reconcile branches before deploying.'
-git_app merge-base --is-ancestor df83e654d04620eab1f440b381e35c84b19590a7 "$old" || fail 'Install the verified WMS baseline before this release.'
+git_app merge-base --is-ancestor 0bbf8a87dd2217b23ad452749fff033312c8f842 "$old" || fail 'Install the warehouse listing release before this release.'
 [[ -z "$(git_app diff --name-only "$old" "$target" -- backend/requirements.txt)" ]] || fail 'Dependencies changed. Prepare the virtualenv separately.'
 nginx -t
 health
@@ -178,8 +178,11 @@ public_build
 manage_as "$service_user" "$python" manage.py check
 manage_as "$service_user" "$python" manage.py makemigrations --check --dry-run
 # Validate the upgrade plan before using the elevated local migration role.
-manage_as "$service_user" "$python" manage.py shell -c 'from django.db import connection; from django.db.migrations.executor import MigrationExecutor; e=MigrationExecutor(connection); p=e.migration_plan(e.loader.graph.leaf_nodes()); assert all(m.app_label=="erp" and m.name=="0043_stockbalance_listed" and not backwards for m, backwards in p), "Unexpected pending migration"'
+manage_as "$service_user" "$python" manage.py shell -c 'from django.db import connection; from django.db.migrations.executor import MigrationExecutor; e=MigrationExecutor(connection); p=e.migration_plan(e.loader.graph.leaf_nodes()); assert all(m.app_label=="erp" and m.name=="0044_forwarder_parcel_stock" and not backwards for m, backwards in p), "Unexpected pending migration"'
 manage_as postgres env "DATABASE_URL=postgresql:///$db?host=/var/run/postgresql" "$python" manage.py migrate --noinput
+runuser -u postgres -- psql --dbname="$db" --set=ON_ERROR_STOP=1 --set="app_role=$db_role" <<'SQL'
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE erp_forwarderparcelstock TO :"app_role";
+SQL
 manage_as "$service_user" "$python" manage.py migrate --check
 start_web
 verify_assets "$target"

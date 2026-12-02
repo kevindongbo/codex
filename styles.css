@@ -1111,3 +1111,8 @@ body.team-readonly [data-team-write] { opacity: .5; pointer-events: none; }
 .wms-main-source { display: block; margin-top: 3px; font-size: .75rem; color: var(--muted, #64748b); white-space: nowrap; }
 .inventory-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
 .inventory-toolbar [role="status"] { color: var(--muted); font-size: 12px; }
+.forwarder-parcels { margin-top: 6px; font-size: .8rem; }
+.forwarder-parcels summary { cursor: pointer; color: var(--navy); }
+.forwarder-parcels li { margin-bottom: 5px; overflow-wrap: anywhere; }
+.forwarder-inputs fieldset { margin: 8px 0; border: 1px solid var(--line, #d4deea); border-radius: 8px; }
+.forwarder-inputs label { margin: 4px 0; }

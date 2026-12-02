@@ -20,7 +20,7 @@
   <meta name="twitter:description" content="商品、多仓库存、智能补货、订单履约与数据分析一体化运营工作台。" />
   <meta name="twitter:image" content="https://dongbokeji.com/assets/dongbo-erp-mark.png" />
   <title>东铂跨境 · 跨境电商运营管理系统</title>
-  <link rel="stylesheet" href="styles.css?v=20261201-wms-3" />
+  <link rel="stylesheet" href="styles.css?v=20261202-forwarder-1" />
   <link rel="stylesheet" href="scheduling.css?v=20261028-data-display-1" />
 </head>
 <body>
@@ -979,6 +979,7 @@
           <div class="form-section-title"><strong>调拨商品明细</strong><span>一张调拨单可包含多个 SKU</span></div>
           <div class="line-entry three"><label>本店 SKU<select id="transferLineProduct"></select></label><label>调拨数量<input id="transferLineQty" type="number" min="1" step="1" /></label><button class="button secondary" id="addTransferLine" type="button">＋ 加入明细</button></div>
           <div class="line-list" id="transferLineList"></div>
+          <div class="forwarder-inputs" id="newTransferParcels"></div>
         </div>
         <div class="line-builder">
           <div class="form-section-title"><strong>物流包裹</strong><span>可拆分多个包裹；物流单号可留空后续补录，所有包裹 SKU 数量总和必须等于调拨数量。</span><button class="button secondary" id="addTransferPackage" type="button">＋ 添加包裹</button></div>
@@ -1195,11 +1196,34 @@
           <label>原因/备注（可选）<input id="stockNote" maxlength="100" placeholder="例如：月末盘点差异" /></label>
         </div>
         <div class="last-value" id="stockHint"></div>
+        <div class="forwarder-inputs" id="stockOutboundParcels"></div>
         <div class="modal-actions"><button class="button secondary" type="button" data-close="stockModal">取消</button><button class="button primary" type="submit">保存库存调整</button></div>
       </form>
     </section>
   </div>
 
+  <div class="modal-backdrop" id="forwarderDispatchModal" aria-hidden="true">
+    <section class="modal" role="dialog" aria-modal="true" aria-labelledby="forwarderDispatchTitle">
+      <button class="modal-close" data-close="forwarderDispatchModal" aria-label="关闭">×</button>
+      <h2 id="forwarderDispatchTitle">确认货代发货来源</h2>
+      <form id="forwarderDispatchForm">
+        <div class="forwarder-inputs" id="existingTransferParcels"></div>
+        <div class="modal-actions"><button class="button secondary" type="button" data-close="forwarderDispatchModal">取消</button><button class="button primary" type="submit">确认发出</button></div>
+      </form>
+    </section>
+  </div>
+  <div class="modal-backdrop" id="forwarderAssignmentModal" aria-hidden="true">
+    <section class="modal" role="dialog" aria-modal="true" aria-labelledby="forwarderAssignmentTitle">
+      <button class="modal-close" data-close="forwarderAssignmentModal" aria-label="关闭">×</button>
+      <h2 id="forwarderAssignmentTitle">补登包裹来源</h2>
+      <p class="modal-intro">按货代实盘填写当前还留在这个快递单里的件数。</p>
+      <form id="forwarderAssignmentForm">
+        <label>采购快递单<select id="forwarderAssignmentShipment" required></select></label>
+        <label>本次补登数量<input id="forwarderAssignmentQty" type="number" min="0.001" step="0.001" required></label>
+        <div class="modal-actions"><button class="button secondary" type="button" data-close="forwarderAssignmentModal">取消</button><button class="button primary" type="submit">保存归属</button></div>
+      </form>
+    </section>
+  </div>
   <div class="modal-backdrop" id="orderModal" aria-hidden="true">
     <section class="modal wide" role="dialog" aria-modal="true" aria-labelledby="orderModalTitle">
       <button class="modal-close" data-close="orderModal" aria-label="关闭">×</button>
@@ -1459,11 +1483,11 @@
   <div class="toast" id="toast" role="status"></div>
 
   <script src="runtime-config.js?v=20260728-profit-calculator-server-1"></script>
-  <script src="team.js?v=20261201-wms-3"></script>
+  <script src="team.js?v=20261202-forwarder-1"></script>
   <script src="profit-calculator.js?v=20261028-data-display-1"></script>
   <script src="scheduling.js?v=20261028-data-display-1"></script>
   <script src="market-profit.js?v=20261028-data-display-1"></script>
-  <script src="app.js?v=20261201-wms-3"></script>
+  <script src="app.js?v=20261202-forwarder-1"></script>
 </body>
 </html>
 

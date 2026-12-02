@@ -9,6 +9,7 @@ from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.utils import timezone
 
+from .forwarder import change_parcels, credit_parcel, tracking_number
 from .models import (
     AuditLog,
     CompetitorProduct,
@@ -203,13 +204,18 @@ def write_audit(*, organization, actor, action, instance, before=None, after=Non
 def post_stock(
     *, organization, warehouse, sku, event_type, on_hand_delta=0, reserved_delta=0,
     pending_delta=0, in_transit_delta=0, reference_type, reference_id, idempotency_key, actor=None, reason="",
+    parcel_allocations=None, restore_parcels=False, received_parcel=None,
 ):
     """Atomically update the balance and append one immutable ledger row."""
     _validate_warehouse_and_sku(organization, warehouse, sku)
+    allocations = {str(key): _decimal(value) for key, value in (parcel_allocations or {}).items()}
+    stored_allocations = {key: format(value.normalize(), "f") for key, value in allocations.items()}
     existing = StockLedger.objects.filter(
         organization=organization, idempotency_key=idempotency_key
     ).first()
     if existing:
+        if existing.parcel_allocations != stored_allocations:
+            raise ValidationError("同一请求的采购包裹来源不一致")
         return _assert_ledger_replay(
             existing, warehouse=warehouse, sku=sku, event_type=event_type,
             on_hand_delta=on_hand_delta, reserved_delta=reserved_delta,
@@ -228,6 +234,8 @@ def post_stock(
         organization=organization, idempotency_key=idempotency_key
     ).first()
     if existing:
+        if existing.parcel_allocations != stored_allocations:
+            raise ValidationError("同一请求的采购包裹来源不一致")
         return _assert_ledger_replay(
             existing, warehouse=warehouse, sku=sku, event_type=event_type,
             on_hand_delta=on_hand_delta, reserved_delta=reserved_delta,
@@ -246,6 +254,9 @@ def post_stock(
     transit = balance.in_transit + _decimal(in_transit_delta)
     if pending < 0 or transit < 0:
         raise ValidationError("在途或待发货数量不足")
+    change_parcels(balance, _decimal(on_hand_delta), allocations, restoring=restore_parcels)
+    if received_parcel is not None:
+        credit_parcel(balance, received_parcel, _decimal(on_hand_delta))
     balance.on_hand = new_on_hand
     balance.reserved = new_reserved
     balance.purchased_pending_shipment = pending
@@ -265,6 +276,7 @@ def post_stock(
         idempotency_key=idempotency_key,
         actor=actor if getattr(actor, "is_authenticated", False) else None,
         reason=reason,
+        parcel_allocations=stored_allocations,
     )
 
 
@@ -367,7 +379,7 @@ def _assert_transfer_package_allocation(transfer, lines):
 
 
 @transaction.atomic
-def dispatch_stock_transfer(*, transfer, idempotency_key, actor=None):
+def dispatch_stock_transfer(*, transfer, idempotency_key, actor=None, parcel_allocations=None):
     """Post a draft transfer out of its source warehouse exactly once."""
     if not idempotency_key:
         raise ValidationError("幂等键不能为空")
@@ -380,8 +392,18 @@ def dispatch_stock_transfer(*, transfer, idempotency_key, actor=None):
         source_warehouse=transfer.source_warehouse,
         destination_warehouse=transfer.destination_warehouse,
     )
-    if transfer.status in {StockTransfer.Status.IN_TRANSIT, StockTransfer.Status.RECEIVED}:
+    parcel_allocations = parcel_allocations or {}
+    if transfer.dispatch_idempotency_key:
         if transfer.dispatch_idempotency_key == idempotency_key:
+            recorded = {}
+            for line in transfer.lines.all():
+                allocated = StockLedger.objects.filter(
+                    organization=transfer.organization, idempotency_key=f"transfer-out:{transfer.pk}:{line.pk}",
+                ).values_list("parcel_allocations", flat=True).first()
+                if allocated:
+                    recorded[str(line.sku_id)] = {key: _decimal(value) for key, value in allocated.items()}
+            if recorded != {key: values for key, values in parcel_allocations.items() if values}:
+                raise ValidationError("同一调拨请求的采购包裹来源不一致")
             return transfer
         raise ValidationError("调拨单已经使用其他幂等键发出")
     if transfer.status != StockTransfer.Status.DRAFT:
@@ -406,6 +428,8 @@ def dispatch_stock_transfer(*, transfer, idempotency_key, actor=None):
     )
     if not lines:
         raise ValidationError("调拨单没有明细")
+    if set(parcel_allocations) - {str(line.sku_id) for line in lines}:
+        raise ValidationError("采购包裹来源包含未调拨的 SKU")
     # Service callers from earlier releases may create a draft directly instead
     # of via the viewset pre-reservation hook.  Give those legacy drafts one
     # explicit blank-tracking package so dispatch still validates an exact
@@ -443,6 +467,7 @@ def dispatch_stock_transfer(*, transfer, idempotency_key, actor=None):
             idempotency_key=f"transfer-out:{transfer.pk}:{line.pk}",
             actor=actor,
             reason=f"调拨至 {transfer.destination_warehouse.name}",
+            parcel_allocations=parcel_allocations.get(str(line.sku_id)),
         )
     for line in lines:
         post_stock(
@@ -848,7 +873,7 @@ def cancel_stock_transfer(*, transfer, actor=None):
 
 
 @transaction.atomic
-def adjust_inventory(*, organization, warehouse, sku, delta, reason, idempotency_key, actor=None):
+def adjust_inventory(*, organization, warehouse, sku, delta, reason, idempotency_key, actor=None, parcel_allocations=None):
     if not idempotency_key:
         raise ValidationError("幂等键不能为空")
     existing = StockLedger.objects.filter(
@@ -856,6 +881,8 @@ def adjust_inventory(*, organization, warehouse, sku, delta, reason, idempotency
     ).first()
     if existing:
         _validate_warehouse_and_sku(organization, warehouse, sku)
+        if {key: _decimal(value) for key, value in existing.parcel_allocations.items()} != (parcel_allocations or {}):
+            raise ValidationError("同一请求的采购包裹来源不一致")
         return _assert_ledger_replay(
             existing,
             warehouse=warehouse,
@@ -877,6 +904,7 @@ def adjust_inventory(*, organization, warehouse, sku, delta, reason, idempotency
         idempotency_key=f"adjust:{idempotency_key}",
         actor=actor,
         reason=reason,
+        parcel_allocations=parcel_allocations,
     )
     if not AuditLog.objects.filter(
         organization=organization,
@@ -904,7 +932,7 @@ def adjust_inventory(*, organization, warehouse, sku, delta, reason, idempotency
 
 
 @transaction.atomic
-def manual_stock_movement(*, organization, warehouse, sku, quantity, direction, reason="", idempotency_key, actor=None):
+def manual_stock_movement(*, organization, warehouse, sku, quantity, direction, reason="", idempotency_key, actor=None, parcel_allocations=None):
     """Post an auditable manual inbound/outbound movement without allowing negative stock."""
     if direction not in {"inbound", "outbound"}:
         raise ValidationError("手动库存操作方向无效")
@@ -921,6 +949,8 @@ def manual_stock_movement(*, organization, warehouse, sku, quantity, direction, 
     key = f"manual-{direction}:{idempotency_key}"
     existing = StockLedger.objects.filter(organization=organization, idempotency_key=key).first()
     if existing:
+        if {key: _decimal(value) for key, value in existing.parcel_allocations.items()} != (parcel_allocations or {}):
+            raise ValidationError("同一请求的采购包裹来源不一致")
         return _assert_ledger_replay(
             existing, warehouse=warehouse, sku=sku, event_type=event_type, on_hand_delta=delta,
             reserved_delta=0, reference_type="manual_stock_movement", reference_id=idempotency_key,
@@ -928,7 +958,7 @@ def manual_stock_movement(*, organization, warehouse, sku, quantity, direction, 
     ledger = post_stock(
         organization=organization, warehouse=warehouse, sku=sku, event_type=event_type,
         on_hand_delta=delta, reference_type="manual_stock_movement", reference_id=idempotency_key,
-        idempotency_key=key, actor=actor, reason=reason or "",
+        idempotency_key=key, actor=actor, reason=reason or "", parcel_allocations=parcel_allocations,
     )
     write_audit(
         organization=organization, actor=actor, action=f"inventory.manual_{direction}", instance=ledger,
@@ -957,6 +987,7 @@ def reverse_stock_ledger(*, organization, ledger, reason="", actor=None):
         event_type=StockLedger.Type.REVERSAL, on_hand_delta=-ledger.on_hand_delta,
         reserved_delta=-ledger.reserved_delta, reference_type="stock_ledger_reversal", reference_id=ledger.pk,
         idempotency_key=reverse_key, actor=actor, reason=reason or f"撤回流水 {ledger.pk}",
+        parcel_allocations=ledger.parcel_allocations, restore_parcels=True,
     )
     reversal = StockLedgerReversal.objects.create(
         original_ledger=ledger, reversal_ledger=reversal_ledger, reason=reason or "",
@@ -1284,6 +1315,8 @@ def edit_purchase(*, purchase_order, data, actor=None):
             setattr(shipment, key, shipment_data[key].strip())
         if tracking_fields:
             shipment.save(update_fields=tracking_fields + ["updated_at"])
+        if not tracking_number(shipment) and shipment.forwarder_stock.filter(remaining__gt=0).exists():
+            raise ValidationError("该采购包裹仍有在仓货物，请保留可识别的快递单号")
         desired_shipment_ids.add(str(shipment.pk))
         shipment_lines = {
             str(item.purchase_line.sku_id): item
@@ -1555,6 +1588,10 @@ def receive_purchase(*, organization, purchase_order, number, lines, idempotency
             reference_id=receipt_line.pk,
             idempotency_key=f"receipt:{idempotency_key}:{index}",
             actor=actor,
+            received_parcel=(
+                purchase_shipment if purchase_shipment and purchase_order.warehouse.warehouse_type == Warehouse.Type.FORWARDER
+                and tracking_number(purchase_shipment) else None
+            ),
         )
         purchase_line.quantity_received += quantity
         purchase_line.save(update_fields=["quantity_received", "updated_at"])

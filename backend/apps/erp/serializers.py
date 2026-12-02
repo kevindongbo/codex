@@ -11,7 +11,7 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from .models import (
-    AIInvocationLog, AIProviderConfig, AIRecommendation, AlphaShopConfig, AuditLog, CompetitorProduct, CompetitorSnapshot, CompetitorSellerGroup, CompetitorSellerSnapshot, LocalImport, Membership, Organization, OwnStore,
+    AIInvocationLog, AIProviderConfig, AIRecommendation, AlphaShopConfig, AuditLog, CompetitorProduct, CompetitorSnapshot, CompetitorSellerGroup, CompetitorSellerSnapshot, ForwarderParcelStock, LocalImport, Membership, Organization, OwnStore,
     Product, ProductImage, ProfitCalculationBatch, ProfitCalculationStrategy, ProfitCalculationWorkingConfig, ProfitPlan, ProfitPlanVersion, PurchaseOrder, PurchaseOrderLine, PurchaseShipment, PurchaseShipmentLine, Receipt, ReceiptLine,
     ReplenishmentPolicy, ReplenishmentSettings, ReplenishmentRecommendation,
     ReturnLine, ReturnOrder, ReturnReceipt, ReturnReceiptLine, SalesOrder, SalesOrderLine, Shipment, ShipmentLine,
@@ -22,6 +22,7 @@ from .profit_serializers import ProfitCalculationSerializer, ProfitItemSerialize
 from .permissions import PERMISSION_CATALOG, request_organization
 from .secure_config import encrypt_secret
 from .inbound import calculate_inbound_snapshot
+from .forwarder import tracking_number
 
 
 SELECTION_PLATFORMS = ("tiktok", "amazon")
@@ -208,6 +209,10 @@ class ProfitCalculationWorkingConfigSerializer(ScopedSerializer):
 
 class WarehouseSerializer(ScopedSerializer):
     def validate(self, attrs):
+        if self.instance and self.instance.warehouse_type == Warehouse.Type.FORWARDER and (
+            attrs.get("warehouse_type", Warehouse.Type.FORWARDER) != Warehouse.Type.FORWARDER
+        ) and ForwarderParcelStock.objects.filter(balance__warehouse=self.instance, remaining__gt=0).exists():
+            raise serializers.ValidationError({"warehouse_type": "有未发完的采购包裹，暂不能改为其他仓库类型"})
         if self.instance is None:
             if not str(attrs.get("code", "")).strip():
                 attrs["code"] = f"WH-{uuid.uuid4().hex[:8].upper()}"
@@ -675,7 +680,52 @@ class WarehouseItemInputSerializer(serializers.Serializer):
     listed = serializers.BooleanField()
 
 
+class ForwarderAssignmentSerializer(serializers.Serializer):
+    shipment = serializers.UUIDField()
+    quantity = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0.001"))
+
+
+class ParcelAllocationsField(serializers.DictField):
+    def __init__(self, **kwargs):
+        super().__init__(child=serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0.001")), **kwargs)
+
+
 class StockBalanceSerializer(ScopedSerializer):
+    forwarder_stock = serializers.SerializerMethodField()
+
+    def get_forwarder_stock(self, balance):
+        if balance.warehouse.warehouse_type != Warehouse.Type.FORWARDER:
+            return None
+        rows = list(balance.forwarder_parcels.select_related("shipment__purchase_order").order_by("shipment__created_at", "shipment_id"))
+        active = set(ForwarderParcelStock.objects.filter(
+            shipment_id__in=[row.shipment_id for row in rows], remaining__gt=0,
+        ).values_list("shipment_id", flat=True)) if rows else set()
+        unassigned = balance.on_hand - sum(row.remaining for row in rows)
+        candidates = []
+        if unassigned > 0:
+            totals = dict(ReceiptLine.objects.filter(
+                sku_id=balance.sku_id, receipt__status=Receipt.Status.COMPLETED,
+                receipt__warehouse_id=balance.warehouse_id, receipt__organization_id=balance.organization_id,
+                receipt__purchase_shipment__isnull=False,
+            ).values("receipt__purchase_shipment_id").annotate(total=models.Sum("quantity")).values_list("receipt__purchase_shipment_id", "total"))
+            registered = {row.shipment_id: row.received for row in rows}
+            for shipment in PurchaseShipment.objects.filter(pk__in=totals).select_related("purchase_order"):
+                number = tracking_number(shipment)
+                available = min(unassigned, totals[shipment.pk] - registered.get(shipment.pk, 0))
+                if number and available > 0:
+                    candidates.append({
+                        "shipment": shipment.pk, "tracking": number, "purchase": shipment.purchase_order.number,
+                        "available": str(available), "registered": str(registered.get(shipment.pk, 0)),
+                    })
+        return {
+            "unassigned": str(unassigned),
+            "parcels": [{
+                "shipment": row.shipment_id, "tracking": tracking_number(row.shipment),
+                "purchase": row.shipment.purchase_order.number, "received": str(row.received),
+                "remaining": str(row.remaining),
+            } for row in rows if row.shipment_id in active],
+            "candidates": candidates,
+        }
     available = serializers.DecimalField(max_digits=14, decimal_places=3, read_only=True)
     purchased_pending_shipment = serializers.SerializerMethodField()
     in_transit = serializers.SerializerMethodField()
@@ -901,6 +951,10 @@ class StockTransferSerializer(OrganizationValidationMixin, ScopedSerializer):
 
 class TransferPostInputSerializer(serializers.Serializer):
     idempotency_key = serializers.CharField(max_length=120)
+
+
+class TransferDispatchInputSerializer(TransferPostInputSerializer):
+    parcel_allocations = serializers.DictField(child=ParcelAllocationsField(), required=False)
 
 
 class TransferReceiveInputSerializer(TransferPostInputSerializer):
@@ -1145,6 +1199,7 @@ class StockTransferPackageSerializer(ScopedSerializer):
 
 
 class AdjustmentInputSerializer(OrganizationValidationMixin, serializers.Serializer):
+    parcel_allocations = ParcelAllocationsField(required=False)
     warehouse = serializers.PrimaryKeyRelatedField(queryset=Warehouse.objects.all())
     sku = serializers.PrimaryKeyRelatedField(queryset=SKU.objects.all())
     delta = serializers.DecimalField(max_digits=14, decimal_places=3)
@@ -1165,6 +1220,7 @@ class AdjustmentInputSerializer(OrganizationValidationMixin, serializers.Seriali
 
 
 class ManualStockMovementInputSerializer(OrganizationValidationMixin, serializers.Serializer):
+    parcel_allocations = ParcelAllocationsField(required=False)
     warehouse = serializers.PrimaryKeyRelatedField(queryset=Warehouse.objects.all())
     sku = serializers.PrimaryKeyRelatedField(queryset=SKU.objects.all())
     quantity = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0.001"))

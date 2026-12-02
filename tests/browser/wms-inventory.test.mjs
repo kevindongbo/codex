@@ -38,10 +38,13 @@ try {
     ];
     let bagListed = true;
     let catalogListed = false;
-    const balanceFor = id => id === 'bag' ? { apiBalanceId: 'stock-id', listed: bagListed, onHand: 37, reserved: 0 } :
+    const balanceFor = id => id === 'bag' ? { apiBalanceId: 'stock-id', listed: bagListed, onHand: 37, reserved: 0,
+      forwarderStock: teamGateway.warehouseId === 'domestic' ? { unassigned: '0', candidates: [], parcels: [
+        { shipment: 'lot-a', tracking: 'CN-A', purchase: 'PO-A', received: '10', remaining: '5' }
+      ] } : null } :
       { apiBalanceId: catalogListed ? 'catalog-stock' : '', onHand: 0, reserved: 0 };
     const productById = id => ownProducts().find(product => product.id === id);
-    const selectedWarehouse = () => ({ id: teamGateway.warehouseId, name: '马来仓库' });
+    const selectedWarehouse = () => ({ id: teamGateway.warehouseId, name: '马来仓库', code: teamGateway.warehouseId === 'malaysia' ? 'MY-JLP' : 'ZG-YW' });
     const openModal = id => { $('#' + id).classList.add('open'); $('#' + id).setAttribute('aria-hidden', 'false'); };
     const closeModal = id => { $('#' + id).classList.remove('open'); $('#' + id).setAttribute('aria-hidden', 'true'); };
     const askConfirm = (_message, confirm) => confirm();
@@ -147,7 +150,13 @@ try {
   await page.setViewportSize({ width: 390, height: 850 });
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await page.evaluate(() => { teamGateway.warehouseId = 'domestic'; renderInventory(); });
-  await page.getByText('当前 ERP 仓库尚未绑定极风仓库。', { exact: true }).waitFor();
+  await page.locator('#wmsInventoryPanel').waitFor({ state: 'hidden' });
+  await page.locator('#wmsOrdersPanel').waitFor({ state: 'hidden' });
+  const parcel = mainRows.locator('details[data-forwarder-sku="bag"]');
+  assert.equal(await parcel.getAttribute('open'), null);
+  await parcel.locator('summary').click();
+  await parcel.getByText('CN-A', { exact: true }).waitFor();
+  assert.match(await parcel.innerText(), /剩余 5/);
   assert.equal(await row.count(), 0);
   assert.equal(await mainRows.getByText('WMS-ONLY', { exact: true }).count(), 0);
   await page.evaluate(() => { bagListed = false; renderInventory(); });
