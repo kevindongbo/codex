@@ -9,7 +9,8 @@ from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.utils import timezone
 
-from .forwarder import change_parcels, credit_parcel, tracking_number
+from .forwarder import blocked_manual_quantity, change_parcels, credit_parcel, tracking_number
+from .inbound import pending_purchase_quantity
 from .models import (
     AuditLog,
     CompetitorProduct,
@@ -249,6 +250,9 @@ def post_stock(
         raise ValidationError(f"SKU {sku.code} 锁定库存不足")
     if new_reserved > new_on_hand:
         raise ValidationError(f"SKU {sku.code} 可用库存不足")
+    if new_reserved > balance.reserved and warehouse.warehouse_type == Warehouse.Type.FORWARDER:
+        if new_reserved > new_on_hand - blocked_manual_quantity(balance):
+            raise ValidationError(f"SKU {sku.code} 可用库存不足，手工归属待核对的数量不能锁定")
 
     pending = balance.purchased_pending_shipment + _decimal(pending_delta)
     transit = balance.in_transit + _decimal(in_transit_delta)
@@ -1514,6 +1518,8 @@ def receive_purchase(*, organization, purchase_order, number, lines, idempotency
         raise ValidationError("只有已提交或部分收货的采购单可以收货")
     if not lines:
         raise ValidationError("至少需要一条收货明细")
+    if len({item["purchase_line"].pk for item in lines}) != len(lines):
+        raise ValidationError("同一采购明细请合并为一行收货")
     if purchase_shipment is not None:
         if purchase_shipment.purchase_order_id != purchase_order.pk:
             raise ValidationError("物流单号不属于当前采购单。")
@@ -1529,6 +1535,7 @@ def receive_purchase(*, organization, purchase_order, number, lines, idempotency
         status=Receipt.Status.DRAFT,
     )
     cost_changes = []
+    forwarder = purchase_order.warehouse.warehouse_type == Warehouse.Type.FORWARDER
     for index, item in enumerate(lines):
         purchase_line = PurchaseOrderLine.objects.select_for_update().get(
             pk=item["purchase_line"].pk, purchase_order=purchase_order
@@ -1541,6 +1548,9 @@ def receive_purchase(*, organization, purchase_order, number, lines, idempotency
         remaining = purchase_line.quantity_ordered - purchase_line.quantity_received
         if quantity <= 0 or quantity > remaining:
             raise ValidationError(f"SKU {purchase_line.sku.code} 收货数量超出未收数量")
+        if forwarder and not (purchase_shipment and purchase_shipment.confirmed_at):
+            if quantity > pending_purchase_quantity(purchase_line):
+                raise ValidationError(f"SKU {purchase_line.sku.code} 有已发运的数量，请选择对应采购包裹收货")
         if purchase_shipment is not None:
             shipment_allocations = PurchaseShipmentLine.objects.filter(
                 purchase_shipment=purchase_shipment,
@@ -1548,13 +1558,14 @@ def receive_purchase(*, organization, purchase_order, number, lines, idempotency
             allocation = shipment_allocations.filter(
                 purchase_line=purchase_line,
             ).first()
-            if shipment_allocations.exists() and allocation is None:
+            if allocation is None and (purchase_shipment.confirmed_at or shipment_allocations.exists()):
                 raise ValidationError(f"SKU {purchase_line.sku.code} 未分配到该物流单号，不能在此包裹收货")
             if allocation is not None:
-                received_in_package = sum(
-                    (line.quantity for receipt in purchase_shipment.receipts.exclude(pk=receipt.pk) for line in receipt.lines.filter(purchase_line=purchase_line)),
-                    Decimal("0"),
-                )
+                received_in_package = ReceiptLine.objects.filter(
+                    receipt__purchase_shipment=purchase_shipment,
+                    receipt__status=Receipt.Status.COMPLETED,
+                    purchase_line=purchase_line,
+                ).aggregate(total=models.Sum("quantity"))["total"] or Decimal("0")
                 if quantity > allocation.quantity_shipped - received_in_package - allocation.quantity_exception_closed:
                     raise ValidationError(f"SKU {purchase_line.sku.code} 的本次收货超过该物流单的已分配数量。")
         receipt_line = ReceiptLine.objects.create(
@@ -1589,7 +1600,7 @@ def receive_purchase(*, organization, purchase_order, number, lines, idempotency
             idempotency_key=f"receipt:{idempotency_key}:{index}",
             actor=actor,
             received_parcel=(
-                purchase_shipment if purchase_shipment and purchase_order.warehouse.warehouse_type == Warehouse.Type.FORWARDER
+                purchase_shipment if purchase_shipment and forwarder
                 and tracking_number(purchase_shipment) else None
             ),
         )

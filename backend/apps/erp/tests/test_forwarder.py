@@ -103,20 +103,57 @@ class ForwarderTests(TestCase):
         self.assertEqual(self.stock(self.a).manual_forwarder_parcels.get().remaining, 2)
 
     def test_domestic_tracking_source_advances_both_inventory_and_purchase_receipts(self):
+        self.receive("OLD", [(self.a, 7)], track=False)
+        balance = self.stock(self.a)
+        assign_manual_stock(balance, "CN-IN", Decimal("1"))
+        old_source = balance.manual_forwarder_parcels.get()
         order = PurchaseOrder.objects.create(
             organization=self.org, number="INCOMING", warehouse=self.source, supplier=self.supplier,
         )
         line = PurchaseOrderLine.objects.create(purchase_order=order, sku=self.a, quantity_ordered=10, unit_cost=2)
-        shipment = PurchaseShipment.objects.create(purchase_order=order, domestic_tracking_number="CN-IN")
+        shipment = PurchaseShipment.objects.create(
+            purchase_order=order, domestic_tracking_number="CN-IN", international_tracking_number="INT-IN",
+        )
         PurchaseShipmentLine.objects.create(purchase_shipment=shipment, purchase_line=line, quantity_shipped=10)
         submit_purchase(purchase_order=order)
         confirm_purchase_shipment(purchase_shipment=shipment)
         source = StockBalanceSerializer(self.stock(self.a)).data["in_transit_sources"][0]
         self.assertEqual((source["tracking_number"], source["shipment_id"]), ("CN-IN", str(shipment.pk)))
+        before = StockBalanceSerializer(self.stock(self.a)).data
+        self.assertEqual(before["forwarder_stock"]["parcels"], [])
+        self.assertEqual(before["forwarder_stock"]["blocked_manual_parcels"], [{"tracking": "CN-IN", "remaining": "1.000"}])
+        self.assertEqual(Decimal(before["available"]), 6)
+        with self.assertRaisesMessage(ValidationError, "请先办理采购收货"):
+            assign_manual_stock(balance, " int-in ", Decimal("1"))
+        with self.assertRaisesMessage(ValidationError, "可补登的收货数量"):
+            assign_receipt_stock(balance, shipment, Decimal("1"))
+        with self.assertRaisesMessage(ValidationError, "待核对"):
+            self.outbound(self.a, 1, "old-source", {str(old_source.pk): Decimal("1")})
+        with self.assertRaisesMessage(ValidationError, "不属于该仓库及 SKU"):
+            self.outbound(self.a, 1, "no-receipt", {str(shipment.pk): Decimal("1")})
+        with self.assertRaisesMessage(ValidationError, "请选择实际发出"):
+            self.outbound(self.a, 7, "try-use-blocked")
+        transfer = StockTransfer.objects.create(
+            organization=self.org, number="T-BLOCKED", source_warehouse=self.source, destination_warehouse=self.destination,
+        )
+        StockTransferLine.objects.create(transfer=transfer, sku=self.a, quantity=7)
+        with self.assertRaisesMessage(ValidationError, "待核对"):
+            reserve_stock_transfer_draft(transfer=transfer)
+        with self.assertRaisesMessage(ValidationError, "请选择对应采购包裹收货"):
+            receive_purchase(organization=self.org, purchase_order=order, number="GRN-UNLINKED",
+                             lines=[{"purchase_line": line, "quantity": 1}], idempotency_key="unlinked")
+        self.assertEqual(self.stock(self.a).on_hand, 7)
         receive_purchase(organization=self.org, purchase_order=order, purchase_shipment=shipment,
                          number="GRN-IN", lines=[{"purchase_line": line, "quantity": 5}], idempotency_key="incoming")
         updated = StockBalanceSerializer(self.stock(self.a)).data
         line.refresh_from_db()
         self.assertEqual(line.quantity_received, 5)
+        self.assertEqual(Decimal(updated["on_hand"]), 12)
         self.assertEqual(Decimal(updated["in_transit_sources"][0]["remaining_quantity"]), 5)
         self.assertEqual(Decimal(updated["forwarder_stock"]["parcels"][0]["remaining"]), 5)
+        with self.assertRaisesMessage(ValidationError, "包裹剩余数量不足"):
+            self.outbound(self.a, 6, "try-use-in-transit", {str(shipment.pk): Decimal("6")})
+        self.outbound(self.a, 5, "ship-received", {str(shipment.pk): Decimal("5")})
+        updated = StockBalanceSerializer(self.stock(self.a)).data
+        self.assertEqual(updated["forwarder_stock"]["parcels"], [])
+        self.assertEqual(Decimal(updated["in_transit_sources"][0]["remaining_quantity"]), 5)

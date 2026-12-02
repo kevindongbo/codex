@@ -1,15 +1,33 @@
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError
-from django.db.models import Sum
+from django.db.models import Q, Sum
+from django.db.models.functions import Trim, Upper
 
-from .models import ForwarderManualStock, ForwarderParcelStock, Receipt, ReceiptLine, Warehouse
+from .models import ForwarderManualStock, ForwarderParcelStock, PurchaseShipment, Receipt, ReceiptLine, Warehouse
 
 ZERO = Decimal("0")
 
 
 def tracking_number(shipment):
     return next((value.strip() for value in (shipment.domestic_tracking_number, shipment.tracking_number, shipment.international_tracking_number) if value.strip()), "")
+
+
+def purchase_tracking_matches(balance, numbers):
+    numbers = {number.strip().upper() for number in numbers if number.strip()}
+    if not numbers:
+        return set()
+    shipments = PurchaseShipment.objects.filter(
+        purchase_order__warehouse_id=balance.warehouse_id,
+        purchase_order__organization_id=balance.organization_id,
+    ).annotate(
+        domestic=Upper(Trim("domestic_tracking_number")),
+        legacy=Upper(Trim("tracking_number")),
+        international=Upper(Trim("international_tracking_number")),
+    ).filter(Q(domestic__in=numbers) | Q(legacy__in=numbers) | Q(international__in=numbers))
+    return numbers.intersection(
+        number for shipment in shipments.values_list("domestic", "legacy", "international") for number in shipment
+    )
 
 
 def credit_parcel(balance, shipment, quantity):
@@ -48,20 +66,22 @@ def tracked_quantity(balance):
     )
 
 
+def blocked_manual_quantity(balance):
+    rows = list(balance.manual_forwarder_parcels.filter(remaining__gt=0).values_list("tracking", "remaining"))
+    blocked = purchase_tracking_matches(balance, [tracking for tracking, _ in rows])
+    return sum((quantity for tracking, quantity in rows if tracking in blocked), ZERO)
+
+
 def assign_manual_stock(balance, tracking, quantity):
     if balance.warehouse.warehouse_type != Warehouse.Type.FORWARDER:
         raise ValidationError("仅货代仓可创建历史包裹归属")
     tracking = tracking.strip().upper()
+    if purchase_tracking_matches(balance, [tracking]):
+        raise ValidationError("该单号属于采购包裹，请先办理采购收货，已收货的数量可选择原包裹补登")
     row = balance.manual_forwarder_parcels.filter(tracking=tracking).first()
     previous = row.received if row else ZERO
     if quantity == previous:
         return ZERO
-    existing_tracking = any(
-        tracking_number(item.shipment).upper() == tracking
-        for item in balance.forwarder_parcels.select_related("shipment")
-    )
-    if existing_tracking:
-        raise ValidationError("该快递单号已关联采购包裹，请选择原采购包裹补登")
     additional = quantity - previous
     if additional <= ZERO or additional > balance.on_hand - tracked_quantity(balance):
         raise ValidationError("补登增量必须大于 0，且不能超过未归属在库数量")
@@ -78,7 +98,8 @@ def change_parcels(balance, delta, allocations, *, restoring=False):
     if not allocations and delta >= 0:
         return
     rows = {str(row.shipment_id): row for row in ForwarderParcelStock.objects.filter(balance=balance)}
-    rows.update({str(row.pk): row for row in balance.manual_forwarder_parcels.all()})
+    manual_rows = {str(row.pk): row for row in balance.manual_forwarder_parcels.all()}
+    rows.update(manual_rows)
     if allocations and not restoring and balance.warehouse.warehouse_type != Warehouse.Type.FORWARDER:
         raise ValidationError("仅货代仓可按采购快递单发货")
     if delta >= 0 and not restoring:
@@ -88,6 +109,10 @@ def change_parcels(balance, delta, allocations, *, restoring=False):
     totals = sum(Decimal(str(qty)) for qty in allocations.values())
     if totals > abs(delta) or any(qty <= 0 for qty in allocations.values()):
         raise ValidationError("采购包裹分配数量无效")
+    if not restoring and purchase_tracking_matches(
+        balance, [manual_rows[key].tracking for key in allocations.keys() & manual_rows.keys()],
+    ):
+        raise ValidationError("该单号的手工归属待核对，请使用采购收货后生成的包裹库存")
     tracked = sum(row.remaining for row in rows.values())
     if delta < 0 and -delta - totals > balance.on_hand - tracked:
         raise ValidationError("请选择实际发出的采购快递单号并填写数量")

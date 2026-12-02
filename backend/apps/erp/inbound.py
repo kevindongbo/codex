@@ -49,6 +49,47 @@ class InboundSnapshot:
         )
 
 
+def pending_purchase_quantity(line):
+    confirmed = (
+        PurchaseShipmentLine.objects.filter(
+            purchase_line=line,
+            purchase_shipment__confirmed_at__isnull=False,
+        ).aggregate(total=Sum("quantity_shipped"))["total"]
+        or ZERO
+    )
+    direct_received = (
+        ReceiptLine.objects.filter(
+            purchase_line=line,
+            receipt__status=Receipt.Status.COMPLETED,
+        ).filter(
+            Q(receipt__purchase_shipment__isnull=True)
+            | Q(receipt__purchase_shipment__confirmed_at__isnull=True)
+        ).aggregate(total=Sum("quantity"))["total"]
+        or ZERO
+    )
+    confirmed_received = (
+        ReceiptLine.objects.filter(
+            purchase_line=line,
+            receipt__status=Receipt.Status.COMPLETED,
+            receipt__purchase_shipment__confirmed_at__isnull=False,
+        ).aggregate(total=Sum("quantity"))["total"]
+        or ZERO
+    )
+    # Old imports may carry only the cumulative line field without receipt
+    # events. Infer only the portion not already tied to confirmed shipments.
+    inferred_direct_received = max(
+        ZERO, _decimal(line.quantity_received) - _decimal(confirmed_received)
+    )
+    direct_received = max(_decimal(direct_received), inferred_direct_received)
+    return max(
+        ZERO,
+        _decimal(line.quantity_ordered)
+        - _decimal(confirmed)
+        - _decimal(line.quantity_unshipped_closed)
+        - _decimal(direct_received),
+    )
+
+
 def calculate_inbound_snapshot(*, organization, warehouse, sku, balance=None):
     """Return source rows and totals using one shared business definition."""
 
@@ -67,50 +108,15 @@ def calculate_inbound_snapshot(*, organization, warehouse, sku, balance=None):
         sku=sku,
     ).select_related("purchase_order")
     for line in purchase_lines:
-        confirmed = (
-            PurchaseShipmentLine.objects.filter(
-                purchase_line=line,
-                purchase_shipment__confirmed_at__isnull=False,
-            ).aggregate(total=Sum("quantity_shipped"))["total"]
-            or ZERO
-        )
-        direct_received = (
-            ReceiptLine.objects.filter(
-                purchase_line=line,
-                receipt__status=Receipt.Status.COMPLETED,
-            ).filter(
-                Q(receipt__purchase_shipment__isnull=True)
-                | Q(receipt__purchase_shipment__confirmed_at__isnull=True)
-            ).aggregate(total=Sum("quantity"))["total"]
-            or ZERO
-        )
-        confirmed_received = (
-            ReceiptLine.objects.filter(
-                purchase_line=line,
-                receipt__status=Receipt.Status.COMPLETED,
-                receipt__purchase_shipment__confirmed_at__isnull=False,
-            ).aggregate(total=Sum("quantity"))["total"]
-            or ZERO
-        )
-        # Old imports may carry only the cumulative line field without receipt
-        # events. Infer only the portion not already tied to confirmed shipments.
-        inferred_direct_received = max(
-            ZERO, _decimal(line.quantity_received) - _decimal(confirmed_received)
-        )
-        direct_received = max(_decimal(direct_received), inferred_direct_received)
-        remaining = max(
-            ZERO,
-            _decimal(line.quantity_ordered)
-            - _decimal(confirmed)
-            - _decimal(line.quantity_unshipped_closed)
-            - _decimal(direct_received),
-        )
+        remaining = pending_purchase_quantity(line)
         if remaining:
             pending_sources.append({
                 "source_type": "purchase",
                 "source_stage": "pending_shipment",
                 "source_number": line.purchase_order.number,
                 "tracking_number": "",
+                "purchase_id": str(line.purchase_order_id),
+                "purchase_line_id": str(line.pk),
                 "planned_quantity": line.quantity_ordered,
                 "received_quantity": line.quantity_received,
                 "exception_closed_quantity": line.quantity_unshipped_closed,

@@ -22,7 +22,7 @@ from .profit_serializers import ProfitCalculationSerializer, ProfitItemSerialize
 from .permissions import PERMISSION_CATALOG, request_organization
 from .secure_config import encrypt_secret
 from .inbound import calculate_inbound_snapshot
-from .forwarder import tracking_number
+from .forwarder import purchase_tracking_matches, tracking_number
 
 
 SELECTION_PLATFORMS = ("tiktok", "amazon")
@@ -701,11 +701,20 @@ class ParcelAllocationsField(serializers.DictField):
 class StockBalanceSerializer(ScopedSerializer):
     forwarder_stock = serializers.SerializerMethodField()
 
+    def to_representation(self, balance):
+        data = super().to_representation(balance)
+        blocked = (data["forwarder_stock"] or {}).get("blocked_manual_parcels", [])
+        if blocked:
+            available = balance.available - sum(Decimal(item["remaining"]) for item in blocked)
+            data["available"] = self._quantity_text(max(Decimal("0"), available))
+        return data
+
     def get_forwarder_stock(self, balance):
         if balance.warehouse.warehouse_type != Warehouse.Type.FORWARDER:
             return None
         rows = list(balance.forwarder_parcels.select_related("shipment__purchase_order").order_by("shipment__created_at", "shipment_id"))
         manual_rows = list(balance.manual_forwarder_parcels.order_by("created_at", "pk"))
+        conflicting_numbers = purchase_tracking_matches(balance, [row.tracking for row in manual_rows])
         active_manual = set(StockBalance.objects.filter(
             warehouse_id=balance.warehouse_id, organization_id=balance.organization_id,
         ).filter(
@@ -734,16 +743,20 @@ class StockBalanceSerializer(ScopedSerializer):
                     })
         return {
             "unassigned": str(unassigned),
+            "blocked_manual_parcels": [
+                {"tracking": row.tracking, "remaining": str(row.remaining)}
+                for row in manual_rows if row.tracking in conflicting_numbers and row.remaining > 0
+            ],
             "parcels": [{
                 "shipment": row.shipment_id, "tracking": tracking_number(row.shipment),
                 "purchase": row.shipment.purchase_order.number, "received": str(row.received),
-                "remaining": str(row.remaining),
+                "remaining": str(row.remaining), "source": "receipt",
             } for row in rows if row.shipment_id in active] + [{
                 "shipment": row.pk, "tracking": row.tracking, "purchase": "手工归属",
-                "received": str(row.received), "remaining": str(row.remaining),
-            } for row in manual_rows if row.tracking in active_manual],
+                "received": str(row.received), "remaining": str(row.remaining), "source": "manual",
+            } for row in manual_rows if row.tracking in active_manual and row.tracking not in conflicting_numbers],
             "candidates": candidates,
-            "manual_registered": {row.tracking: str(row.received) for row in manual_rows},
+            "manual_registered": {row.tracking: str(row.received) for row in manual_rows if row.tracking not in conflicting_numbers},
         }
     available = serializers.DecimalField(max_digits=14, decimal_places=3, read_only=True)
     purchased_pending_shipment = serializers.SerializerMethodField()

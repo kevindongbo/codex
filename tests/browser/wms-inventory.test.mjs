@@ -21,19 +21,28 @@ try {
   const modalStart = html.indexOf('<div class="modal-backdrop" id="warehouseItemsModal"');
   const modalEnd = html.indexOf('<div class="modal-backdrop" id="stockModal"', modalStart);
   const stockEnd = html.indexOf('<div class="modal-backdrop" id="forwarderDispatchModal"', modalEnd);
+  const receiveStart = html.indexOf('<div class="modal-backdrop" id="receiveModal"');
   const transferStart = html.indexOf('<div class="modal-backdrop" id="transferModal"');
   const transferEnd = html.indexOf('<div class="modal-backdrop" id="orderWarehouseModal"', transferStart);
   await page.setContent('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">' +
     '<main id="module-warehouse">' + html.slice(panelStart, panelEnd) + '</main>' +
-    html.slice(modalStart, stockEnd) + html.slice(transferStart, transferEnd));
+    html.slice(modalStart, stockEnd) + html.slice(transferStart, transferEnd) + html.slice(receiveStart, modalStart));
   await page.addStyleTag({ content: css });
   await page.addScriptTag({ content: `
     const $ = selector => document.querySelector(selector);
-    const $$ = selector => document.querySelectorAll(selector);
+    const $$ = selector => Array.from(document.querySelectorAll(selector));
     const teamAuthenticated = () => true;
     const formatDate = value => value;
     const escapeHtml = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;');
-    const state = { ui: { module: 'warehouse', warehouseTab: 'inventory' } };
+    const state = { ui: { module: 'warehouse', warehouseTab: 'inventory' }, purchaseOrders: [{
+      id: 'po-in', number: 'PO-IN', supplier: '供应商', status: 'transit',
+      lines: [{ id: 'line-in', productId: 'bag', orderedQty: 4, receivedQty: 0 }],
+      shipments: [{ id: 'arrival', domesticTrackingNumber: 'CN-IN', confirmedAt: '2026-12-02T00:00:00Z' }]
+    }, {
+      id: 'po-pending', number: 'PO-PENDING', supplier: '供应商', status: 'ordered',
+      lines: [{ id: 'line-pending', productId: 'bag', orderedQty: 3, receivedQty: 0 }],
+      shipments: [{ id: 'pending-parcel', domesticTrackingNumber: 'CN-PENDING' }]
+    }] };
     const inventoryFilter = 'all';
     const searchTerm = '';
     const TEAM_MODE = true;
@@ -43,13 +52,20 @@ try {
     ];
     let bagListed = true;
     let catalogListed = false;
-    const balanceFor = id => id === 'bag' ? { apiBalanceId: 'stock-id', listed: bagListed, onHand: 37, reserved: 0,
-      inTransitSources: [{ source_type: 'purchase', shipment_id: 'arrival', source_number: 'PO-IN',
-        tracking_number: 'CN-IN', remaining_quantity: '4' }],
-      forwarderStock: teamGateway.warehouseId === 'domestic' ? { unassigned: '0', candidates: [], parcels: [
-        { shipment: 'lot-a', tracking: 'CN-A', purchase: 'PO-A', received: '10', remaining: '5' },
-        { shipment: 'lot-b', tracking: 'CN-B', purchase: '手工归属', received: '8', remaining: '6' }
-      ] } : null } :
+    let received = 0;
+    const balanceFor = id => id === 'bag' ? { apiBalanceId: 'stock-id', listed: bagListed, onHand: 37 + received, reserved: 0,
+      inTransitSources: [{ source_type: 'purchase', source_stage: 'in_transit', shipment_id: 'arrival', source_number: 'PO-IN',
+        purchase_id: 'po-in', purchase_line_id: 'line-in', tracking_number: 'CN-IN', remaining_quantity: 4 - received }],
+      purchasedPendingSources: [{ source_type: 'purchase', source_stage: 'pending_shipment', source_number: 'PO-PENDING',
+        purchase_id: 'po-pending', purchase_line_id: 'line-pending', remaining_quantity: 3 }],
+      forwarderStock: teamGateway.warehouseId === 'domestic' ? {
+        unassigned: '0', candidates: [], blocked_manual_parcels: [{ tracking: 'CN-BLOCKED', remaining: '1' }], parcels: [
+          { shipment: 'lot-a', source: 'receipt', tracking: 'CN-A', purchase: 'PO-A', received: '10', remaining: '5' },
+          { shipment: 'lot-b', source: 'receipt', tracking: 'CN-B', purchase: 'PO-B', received: '8', remaining: '6' },
+          { shipment: 'lot-history', source: 'manual', tracking: 'CN-OLD', purchase: '手工归属', received: '2', remaining: '2' },
+          ...(received ? [{ shipment: 'arrival', source: 'receipt', tracking: 'CN-IN', purchase: 'PO-IN', received, remaining: received }] : [])
+        ]
+      } : null } :
       { apiBalanceId: catalogListed ? 'catalog-stock' : '', onHand: 0, reserved: 0 };
     const productById = id => ownProducts().find(product => product.id === id);
     const selectedWarehouse = () => ({ id: teamGateway.warehouseId, name: '马来仓库', code: teamGateway.warehouseId === 'malaysia' ? 'MY-JLP' : 'ZG-YW' });
@@ -60,7 +76,12 @@ try {
     const today = () => '2026-12-02';
     let id = 0;
     const uid = prefix => prefix + '-' + ++id;
-    const availableFor = product => balanceFor(product).onHand - balanceFor(product).reserved;
+    const availableFor = product => availableFromBalance(balanceFor(product));
+    const warehouseTypeOf = () => 'forwarder';
+    const isCurrentWarehouseRecord = () => true;
+    const isPurchaseOpen = () => true;
+    const remainingPurchaseLine = line => line.orderedQty - line.receivedQty;
+    const asNumber = value => Number(value) || 0;
     const renderSelects = () => { $('#transferDestination').replaceChildren(new Option('目标仓', 'destination')); };
     let draftTransferLines = [], draftTransferPackages = [];
     const openModal = id => { $('#' + id).classList.add('open'); $('#' + id).setAttribute('aria-hidden', 'false'); };
@@ -94,6 +115,12 @@ try {
         this.posted.push([product.skuId, operation, quantity, parcels]);
       },
       async createAndShipTransfer(transfer) { this.posted.push(transfer); },
+      async receivePurchase(order, lines, shipment) {
+        this.posted.push([order.id, lines[0].id, lines[0].quantity, shipment]);
+        received += lines[0].quantity;
+        order.lines[0].receivedQty = received;
+        renderInventory();
+      },
       async setWarehouseItem(warehouse, sku, listed) {
         if (warehouse !== 'malaysia' || sku !== 'catalog-sku') throw Error('Unexpected warehouse item');
         catalogListed = listed;
@@ -129,12 +156,18 @@ try {
     ` + app.slice(app.indexOf('function isWarehouseListed('), app.indexOf('function inboundFor(')) +
        app.slice(app.indexOf('const wmsPanelState'), app.indexOf('function setControlValue(')) +
        app.slice(app.indexOf('function openStockEditor('), app.indexOf('function resetWarehouseEditor(')) +
-       app.slice(app.indexOf('function updateStockHint('), app.indexOf('function openReceiveEditor(')) +
-       app.slice(app.indexOf('async function handleStockSubmit('), app.indexOf('async function handleOrderSubmit(')) +
+       app.slice(app.indexOf('function updateStockHint('), app.indexOf('function openReturnEditor(')) +
+       app.slice(app.indexOf('async function handleReceiveSubmit('), app.indexOf('async function handleOrderSubmit(')) +
+       app.slice(app.indexOf('async function handleAction('), app.indexOf('function bindEvents(')) +
        app.slice(app.indexOf('function renderTransferDraft('), app.indexOf('function openReplenishmentPolicy(')) + `
     $('#stockProduct').replaceChildren(new Option('帆布包', 'bag'));
     $('#stockForm').addEventListener('submit', handleStockSubmit);
     $('#transferForm').addEventListener('submit', handleTransferSubmit);
+    $('#receiveForm').addEventListener('submit', handleReceiveSubmit);
+    $('#warehouseRows').addEventListener('click', event => {
+      const button = event.target.closest('[data-action="receive-forwarder-parcel"]');
+      if (button) handleAction(button.dataset.action, button.dataset.id, button);
+    });
     bindWmsEvents();
     bindWarehouseInventoryActions();
     renderInventory();
@@ -192,11 +225,20 @@ try {
   await parcel.getByText('CN-A', { exact: true }).waitFor();
   assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
   assert.match(await parcel.innerText(), /剩余 5/);
-  await parcel.getByText('CN-IN', { exact: true }).waitFor();
-  assert.equal(await parcel.getByRole('button', { name: '确认收货' }).getAttribute('data-shipment'), 'arrival');
+  const arrival = parcel.locator('.parcel-card-incoming').filter({ hasText: 'CN-IN' });
+  await arrival.waitFor();
+  assert.equal(await arrival.getByRole('button', { name: '确认收货' }).getAttribute('data-shipment'), 'arrival');
+  assert.equal(await parcel.getByLabel('CN-IN 取用数量').count(), 0);
+  assert.equal(await parcel.getByLabel('CN-BLOCKED 取用数量').count(), 0);
+  assert.match(await parcel.locator('.parcel-card').filter({ hasText: 'CN-OLD' }).innerText(), /补登 2/);
+  const pending = parcel.locator('.parcel-card-incoming').filter({ hasText: 'PO-PENDING' });
+  assert.match(await pending.innerText(), /待发货/);
+  assert.match(await pending.innerText(), /CN-PENDING/);
+  assert.equal(await parcel.getByLabel('CN-PENDING 取用数量').count(), 0);
+  assert.equal((await sku.getByRole('cell').allTextContents())[4], '36');
   await page.setViewportSize({ width: 1280, height: 850 });
   const first = parcel.locator('.parcel-card').filter({ hasText: 'CN-A' });
-  const second = parcel.locator('.parcel-card').filter({ hasText: 'CN-B' });
+  const second = parcel.locator('.parcel-card').filter({ has: page.getByText('CN-B', { exact: true }) });
   const [firstBox, secondBox] = await Promise.all([first.boundingBox(), second.boundingBox()]);
   assert.equal(firstBox.y, secondBox.y);
   assert.ok(secondBox.x >= firstBox.x + firstBox.width);
@@ -241,6 +283,24 @@ try {
   assert.equal(transfer.lines[0].quantity, 5);
   assert.deepEqual(transfer.parcelAllocations, { 'bag-sku': { 'lot-a': '1', 'lot-b': '4' } });
   assert.equal(await parcel.locator('[data-parcel-total]').textContent(), '0');
+  await page.evaluate(() => openReceiveEditor('po-in'));
+  assert.equal(await page.locator('#receiveLineList input').count(), 0);
+  await page.evaluate(() => closeModal('receiveModal'));
+  await pending.getByRole('button', { name: '确认收货' }).click();
+  assert.equal(await page.locator('#receiveShipmentId').inputValue(), 'pending-parcel');
+  assert.equal(await page.locator('#receiveLineList input').getAttribute('max'), '3');
+  await page.evaluate(() => closeModal('receiveModal'));
+  await arrival.getByRole('button', { name: '确认收货' }).click();
+  const receiveModal = page.locator('#receiveModal');
+  assert.equal(await receiveModal.locator('#receiveShipmentId').inputValue(), 'arrival');
+  const receiveQty = receiveModal.locator('#receiveLineList input');
+  assert.equal(await receiveQty.getAttribute('max'), '4');
+  await receiveQty.fill('2');
+  await receiveModal.locator('button[type="submit"]').click();
+  assert.deepEqual(await page.evaluate(() => teamGateway.posted[2]), ['po-in', 'line-in', 2, 'arrival']);
+  assert.equal(await parcel.getByLabel('CN-IN 取用数量').getAttribute('max'), '2');
+  assert.match(await arrival.innerText(), /待收 2/);
+  assert.equal(await sku.locator('.product-media').evaluate(node => node.getBoundingClientRect().width), 52);
   assert.equal(await row.count(), 0);
   assert.equal(await mainRows.getByText('WMS-ONLY', { exact: true }).count(), 0);
   await page.evaluate(() => { bagListed = false; renderInventory(); });

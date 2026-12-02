@@ -618,7 +618,7 @@
           }),
           shipments: (item.shipments || []).map(function (shipment) {
             return {
-              id: String(shipment.id), trackingNumber: shipment.tracking_number || '',
+              id: String(shipment.id), trackingNumber: shipment.tracking_number || '', confirmedAt: shipment.confirmed_at || '',
               domesticTrackingNumber: shipment.domestic_tracking_number || '', internationalTrackingNumber: shipment.international_tracking_number || '',
               lines: (shipment.lines || []).map(function (line) {
                 const purchaseLine = (item.lines || []).find(function (orderLine) { return String(orderLine.id) === String(line.purchase_line); }) || {};

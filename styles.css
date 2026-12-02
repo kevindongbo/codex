@@ -1112,23 +1112,23 @@ body.team-readonly [data-team-write] { opacity: .5; pointer-events: none; }
 .inventory-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
 .inventory-toolbar [role="status"] { color: var(--muted); font-size: 12px; }
 #module-warehouse .warehouse-summary { margin-bottom: 14px; gap: 10px; }
-#module-warehouse .warehouse-summary article { min-height: 0; padding: 12px 15px; }
-#module-warehouse .warehouse-summary strong { margin: 4px 0 2px; font-size: 24px; }
-#module-warehouse .warehouse-context-bar { padding: 8px 11px; margin-bottom: 12px; }
-#module-warehouse .inventory-toolbar .button { min-height: 36px; }
+#module-warehouse .warehouse-summary article { min-height: 100px; padding: 14px 17px; }
+#module-warehouse .warehouse-summary strong { margin: 5px 0 2px; font-size: 27px; }
+#module-warehouse .warehouse-context-bar { padding: 10px 13px; margin-bottom: 14px; }
 
 #inventoryTableWrap { container-type: inline-size; }
-#inventoryTable { table-layout: fixed; min-width: 1000px; }
-#inventoryTable th { padding: 10px 9px; }
-#inventoryTable td { padding: 8px 9px; }
-#inventoryTable :is(th, td):first-child { padding-left: 16px; }
-#inventoryTable :is(th, td):last-child { padding-right: 12px; }
+#inventoryTable { table-layout: fixed; min-width: 1060px; }
+#inventoryTable th { padding: 12px 10px; }
+#module-warehouse #inventoryTable td { padding: 13px 10px; font-size: 14px; }
+#inventoryTable th:first-child, #module-warehouse #inventoryTable td:first-child { padding-left: 16px; }
+#inventoryTable th:last-child, #module-warehouse #inventoryTable td:last-child { padding-right: 12px; }
 #inventoryTable td:nth-child(2) { white-space: normal; overflow-wrap: anywhere; }
 #inventoryTable .product-cell { min-width: 0; }
-#inventoryTable .product-media { width: 44px; height: 44px; }
-#inventoryTable .product-copy span { margin-top: 1px; }
-#inventoryTable .row-actions { gap: 4px; }
-#inventoryTable .row-action { min-height: 32px; padding: 5px 7px; }
+#inventoryTable .product-media { width: 52px; height: 52px; }
+#module-warehouse #inventoryTable .product-copy strong { font-size: 14px; }
+#module-warehouse #inventoryTable .product-copy span { margin-top: 2px; color: #61748a; font-size: 12px; }
+#inventoryTable .row-actions { gap: 5px; }
+#module-warehouse #inventoryTable .row-action { min-height: 34px; padding: 6px 8px; font-size: 12px; }
 #inventoryTable .stock-number { font-variant-numeric: tabular-nums; }
 #inventoryTable .transit-number-button { min-width: 26px; padding: 3px 7px; }
 
@@ -1137,23 +1137,25 @@ body.team-readonly [data-team-write] { opacity: .5; pointer-events: none; }
 .parcel-toggle:hover, .parcel-toggle[aria-expanded="true"] { border-color: #cce2e4; color: var(--teal-dark); background: #edf6f6; }
 .parcel-toggle span { width: 7px; height: 7px; border-right: 2px solid; border-bottom: 2px solid; transform: translateY(-2px) rotate(45deg); }
 .parcel-toggle[aria-expanded="true"] span { transform: translateY(2px) rotate(225deg); }
-#inventoryTable .inventory-parcel-detail > td { padding: 12px 16px 14px; background: #f5f9fa; white-space: normal; }
-.forwarder-panel { display: grid; gap: 12px; max-width: calc(100cqw - 34px); }
-.forwarder-panel h3 { margin: 0 0 7px; color: var(--navy); font-size: 12px; line-height: 1.45; }
-.parcel-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 205px), 1fr)); align-items: stretch; gap: 8px; margin: 0; padding: 0; list-style: none; }
-.parcel-card { min-width: 0; padding: 9px 11px; border: 1px solid #d6e3e8; border-radius: 9px; background: #fff; font-size: 12px; }
+#module-warehouse #inventoryTable .inventory-parcel-detail > td { padding: 14px 16px 16px; background: #f5f9fa; white-space: normal; }
+.forwarder-panel { display: grid; gap: 14px; max-width: calc(100cqw - 34px); }
+.forwarder-panel h3 { margin: 0 0 8px; color: var(--navy); font-size: 14px; line-height: 1.45; }
+.parcel-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr)); align-items: stretch; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.parcel-card { min-width: 0; padding: 10px 12px; border: 1px solid #d6e3e8; border-radius: 9px; background: #fff; font-size: 13px; }
+.parcel-card-incoming { border-color: #eadbbd; }
+.parcel-pending-tracking { margin-top: 6px; color: #52677b; font-size: 12px; overflow-wrap: anywhere; }
 .parcel-card-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 3px 8px; overflow-wrap: anywhere; }
-.parcel-card-heading strong { color: var(--navy); font-size: 13px; font-variant-numeric: tabular-nums; }
-.parcel-card-heading span { color: var(--muted); font-size: 11px; }
+.parcel-card-heading strong { color: var(--navy); font-size: 14px; font-variant-numeric: tabular-nums; }
+.parcel-card-heading span { color: var(--muted); font-size: 12px; }
 .parcel-counts, .parcel-incoming, .parcel-footer, .parcel-quantity { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
 .parcel-counts, .parcel-incoming, .parcel-quantity { margin-top: 6px; }
 .parcel-counts b, .parcel-footer strong { font-variant-numeric: tabular-nums; }
 .parcel-remaining { color: #126970; }
-.parcel-quantity { justify-content: flex-start; color: #52677b; font-size: 11px; }
+.parcel-quantity { justify-content: flex-start; color: #52677b; font-size: 12px; }
 .parcel-quantity > span { color: inherit; }
-.parcel-quantity input[type="number"] { width: 66px; height: 30px; margin: 0; padding: 0 7px; border: 1px solid #cbd9e2; border-radius: 7px; color: var(--navy); background: #fff; font-size: 12px; font-variant-numeric: tabular-nums; }
+.parcel-quantity input[type="number"] { width: 70px; height: 34px; margin: 0; padding: 0 8px; border: 1px solid #cbd9e2; border-radius: 7px; color: var(--navy); background: #fff; font-size: 13px; font-variant-numeric: tabular-nums; }
 .parcel-quantity input:invalid { border-color: var(--red); }
-.parcel-footer { justify-content: flex-start; gap: 6px 14px; font-size: 12px; }
+.parcel-footer { justify-content: flex-start; gap: 6px 14px; font-size: 13px; }
 .forwarder-inputs fieldset { min-width: 0; margin: 8px 0; padding: 8px 10px 10px; border: 1px solid var(--line); border-radius: 9px; }
 .forwarder-inputs legend { padding: 0 4px; color: var(--navy); font-size: 12px; font-weight: 700; }
 .forwarder-inputs p { margin: 6px 0 0; color: var(--muted); font-size: 11px; }
