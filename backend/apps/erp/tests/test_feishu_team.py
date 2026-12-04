@@ -19,6 +19,17 @@ class FeishuTeamTest(TestCase):
         self.client = APIClient()
         self.client.force_authenticate(self.user)
 
+    @patch('apps.erp.feishu_team.cache')
+    @patch('apps.erp.feishu_team.bridge')
+    def test_unreadable_cache_does_not_hide_the_task_ledger(self, bridge, report_cache):
+        report_cache.get.side_effect = PermissionError('unreadable cache')
+        report_cache.set.side_effect = PermissionError('unwritable cache')
+        bridge.return_value = {'body': {'ok': True, 'source': {'recordCount': 2}}, 'snapshot': {}}
+        result = self.client.get('/api/feishu-team/tasks/')
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.data['source']['recordCount'], 2)
+        self.assertIsNone(bridge.call_args.kwargs['snapshot'])
+
     def test_members_can_read_team_reports_but_need_a_separate_publish_grant(self):
         with patch('apps.erp.feishu_team.bridge', return_value={'body': {'ok': True}, 'snapshot': {}}) as fake:
             result = self.client.get('/api/feishu-team/tasks/person/?id=fixture')

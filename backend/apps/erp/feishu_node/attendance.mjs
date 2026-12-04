@@ -39,7 +39,7 @@ async function requestJson(url, init, noRetry = false) {
       } catch {
         /* non-JSON body */
       }
-      if (!body) throw new Error('飞书接口返回了非 JSON 响应（HTTP ' + response.status + '）')
+      if (!body) throw Object.assign(new Error('飞书返回非 JSON 响应'), { httpStatus: response.status })
       return body
     } catch (error) {
       lastError = error
@@ -72,6 +72,7 @@ async function feishu(token, path, { noRetry, ...init } = {}) {
   }, noRetry)
   if (body.code !== 0) {
     const error = new Error(body.msg || '飞书接口调用失败')
+    error.stage = path.startsWith('/contact/') ? '读取通讯录' : path.startsWith('/attendance/') ? '读取考勤' : '访问考勤发布表'
     error.feishuCode = body.code
     error.logId = body.error && body.error.log_id
     error.denied = body.code === 99991672 || body.code === 99991663 || body.code === 99991679
@@ -89,6 +90,7 @@ async function tenantToken(appId, appSecret) {
   })
   if (!body || body.code !== 0 || !body.tenant_access_token) {
     const error = new Error((body && body.msg) || '获取 tenant_access_token 失败')
+    error.stage = '应用认证'
     error.feishuCode = body && body.code
     throw error
   }
@@ -313,7 +315,7 @@ export function buildMatrix(tasks, options = {}) {
 export async function pullAttendance(from, to) {
   const credentials = await loadCredentials()
   if (!credentials.appId || !credentials.appSecret) {
-    throw new Error('没有找到飞书应用凭证（FEISHU_APP_ID / FEISHU_APP_SECRET）')
+    throw Object.assign(new Error('考勤同步所用的飞书应用凭证尚未配置'), { code: 'credentials' })
   }
   const token = await tenantToken(credentials.appId, credentials.appSecret)
 
@@ -375,7 +377,7 @@ export async function pullAttendance(from, to) {
   }
 
   const userIds = directory.map((user) => user.userId).filter(Boolean)
-  if (!userIds.length) throw new Error('通讯录里没有可用的成员（需要通讯录权限）')
+  if (!userIds.length) throw Object.assign(new Error('飞书应用的通讯录可见范围内没有可用于查询考勤的成员'), { code: 'roster' })
 
   const tasks = []
   for (const chunk of chunks(userIds, 50)) {

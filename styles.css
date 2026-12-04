@@ -41,6 +41,11 @@
   --dsw-alias-state-warn-primary: var(--amber);
 }
 
+[data-sidebar-module="feishu-team"] .side-link {
+  grid-template-columns: minmax(0, 1fr);
+  white-space: nowrap;
+}
+
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; }
 body { margin: 0; background: var(--canvas); color: var(--ink); font: 13px/1.55 Inter, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }

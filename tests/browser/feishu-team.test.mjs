@@ -26,6 +26,7 @@ try {
   page.on('pageerror', error => errors.push(error.message));
   await page.addInitScript(() => { window.DONGBO_CONFIG = { mode: 'team', apiBase: '/api' }; });
   let allowPublish = false;
+  let failTasks = true;
   const uploadCalls = [];
   const {matrix} = buildMatrix([{day:20241104,user_id:'fixture',employee_name:'考勤样例',records:[{
     check_in_result:'Normal', check_out_result:'Normal', check_in_shift_time:Date.parse('2024-11-04T09:00:00+08:00') / 1000,
@@ -35,6 +36,9 @@ try {
   }]}]);
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname;
+    if (path === '/api/feishu-team/tasks/' && failTasks) {
+      return route.fulfill({ status: 502, json: { detail: '测试：无法连接飞书' } });
+    }
     const entries = {
       '/api/feishu-team/status/': { importExport: allowPublish, publish: allowPublish },
       '/api/feishu-team/tasks/': { ok:true, source:{tableName:'任务样例',recordCount:1}, company:{total:1}, people:[] },
@@ -54,7 +58,15 @@ try {
     render();
   });
   await page.locator('[data-module="feishu-team"]').click();
-  await page.locator('#feishuTeamRoot').getByRole('heading',{name:'任务统计',exact:true}).waitFor();
+  const tasks = page.locator('#feishuTeamRoot');
+  await tasks.getByRole('heading',{name:'任务统计',exact:true}).waitFor();
+  await tasks.getByText('测试：无法连接飞书', { exact: true }).waitFor();
+  assert.equal(await tasks.locator('.dsh-ts-kpis').count(), 0);
+  const menu = page.locator('[data-feishu-tab="tasks"]');
+  assert.equal(await menu.evaluate(button => getComputedStyle(button).whiteSpace), 'nowrap');
+  failTasks = false;
+  await tasks.getByRole('button', { name: '重试', exact: true }).click();
+  await tasks.locator('.dsh-ts-kpis').first().waitFor();
   await page.locator('[data-feishu-tab="attendance"]').click();
   const workspace = page.locator('#feishuTeamRoot');
   await workspace.getByRole('heading',{name:'考勤统计',exact:true}).waitFor().catch(async error => {

@@ -39,7 +39,7 @@ async function tenantToken() {
   })
   const body = await response.json().catch(() => null)
   if (!body || Number(body.code) !== 0 || !body.tenant_access_token) {
-    throw new SourceError((body && body.msg) || '获取 tenant_access_token 失败', String((body && body.code) || 'auth'))
+    throw Object.assign(new SourceError('获取飞书应用访问令牌失败', String((body && body.code) || 'auth')), { stage: '应用认证' })
   }
   return body.tenant_access_token
 }
@@ -59,6 +59,7 @@ async function feishuGet(token, apiPath, query) {
   if (Number(body.code) !== 0) {
     const denied = [1254004, 1254030, 1770002].includes(Number(body.code))
     const error = new SourceError(body.msg || '读取多维表格失败', String(body.code))
+    error.stage = '读取任务台账'
     error.denied = denied
     error.logId = body.error && body.error.log_id
     throw error

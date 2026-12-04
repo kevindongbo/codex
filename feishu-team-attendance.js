@@ -1772,6 +1772,9 @@ var __attendanceBoard = (function () {
       var errorState = React.useState(null);
       var error = errorState[0];
       var setError = errorState[1];
+      var errorOriginState = React.useState('file');
+      var errorOrigin = errorOriginState[0];
+      var setErrorOrigin = errorOriginState[1];
       var rulesState = React.useState(loadRules);
       var rules = rulesState[0];
       var setRules = rulesState[1];
@@ -1859,6 +1862,7 @@ var __attendanceBoard = (function () {
 
       function ingest(file) {
         if (!file || !permissions.importExport) return;
+        setErrorOrigin('file');
         if (file.size > 20 * 1024 * 1024) {
           setError(t('upload.tooBig'));
           return;
@@ -1900,6 +1904,7 @@ var __attendanceBoard = (function () {
       }
 
       function syncFromFeishu(force) {
+        setErrorOrigin('sync');
         if (syncing) return;
         if (!syncFrom || !syncTo || syncFrom > syncTo) {
           setError(t('error.range'));
@@ -2514,7 +2519,7 @@ var __attendanceBoard = (function () {
           error ? React.createElement('div', { className: PREFIX + '-error' },
             React.createElement(AlertIcon),
             React.createElement('div', null,
-              React.createElement('div', { className: PREFIX + '-error-title' }, t('error.title')),
+              React.createElement('div', { className: PREFIX + '-error-title' }, errorOrigin === 'sync' ? '未能从飞书同步考勤' : t('error.title')),
               React.createElement('div', { className: PREFIX + '-error-detail' }, error))) : null,
           body,
           React.createElement('input', {

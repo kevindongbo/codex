@@ -1,5 +1,6 @@
 import hashlib
 import json
+import logging
 import os
 import subprocess
 import uuid
@@ -23,6 +24,7 @@ from .single_tenant import active_internal_membership
 BRIDGE = Path(__file__).with_name('feishu_node') / 'main.mjs'
 CONFIRMATION_SALT = 'erp.feishu-team.publish'
 BEIJING = ZoneInfo('Asia/Shanghai')
+logger = logging.getLogger(__name__)
 FEISHU_ENV = (
     'FEISHU_APP_ID', 'FEISHU_APP_SECRET', 'FEISHU_TASKSTATS_APP_TOKEN',
     'FEISHU_TASKSTATS_TABLE_ID', 'BITABLE_APP_TOKEN',
@@ -32,6 +34,21 @@ FEISHU_ENV = (
 
 class FeishuServiceError(APIException):
     status_code = 502
+
+
+def read_cache(key):
+    try:
+        return cache.get(key)
+    except OSError:
+        logger.warning('Feishu report cache could not be read')
+        return None
+
+
+def write_cache(key, value):
+    try:
+        cache.set(key, value, timeout=60)
+    except OSError:
+        logger.warning('Feishu report cache could not be written')
 
 
 def bridge(action, **payload):
@@ -45,7 +62,13 @@ def bridge(action, **payload):
         )
         result = json.loads(output.stdout)
     except (OSError, subprocess.SubprocessError, ValueError) as error:
-        message = '考勤发布未获确认，请先核对目标表再重试' if action == 'publish' else '飞书服务暂不可用，请稍后重试'
+        logger.warning('Feishu bridge failed: operation=%s error_type=%s', action, type(error).__name__)
+        if action == 'publish':
+            message = '考勤发布未获确认，请先核对目标表再重试'
+        elif isinstance(error, subprocess.TimeoutExpired):
+            message = '飞书请求超时，请缩短查询区间或请管理员检查服务器连接'
+        else:
+            message = '服务器无法运行飞书服务，请管理员检查 Node.js 和 ERP 服务日志'
         raise FeishuServiceError(message) from error
     if not result.get('ok'):
         message = result.get('message', '飞书接口调用失败')
@@ -122,10 +145,10 @@ class TaskView(TeamView):
         if self.person_detail and not params['id']:
             raise ValidationError('请选择成员')
         key = self.cache_key('tasks')
-        snapshot = None if request.query_params.get('fresh') == '1' else cache.get(key)
+        snapshot = None if request.query_params.get('fresh') == '1' else read_cache(key)
         result = bridge('task-person' if self.person_detail else 'task-overview', params=params, snapshot=snapshot)
         if snapshot is None:
-            cache.set(key, result['snapshot'], timeout=60)
+            write_cache(key, result['snapshot'])
         return Response(result['body'])
 
 
@@ -133,10 +156,10 @@ class AttendanceView(TeamView):
     def get(self, request):
         dates = date_range(request.query_params, required=True)
         key = self.cache_key(f"attendance:{dates['from']}:{dates['to']}")
-        result = None if request.query_params.get('fresh') == '1' else cache.get(key)
+        result = None if request.query_params.get('fresh') == '1' else read_cache(key)
         if result is None:
             result = bridge('attendance', **dates)
-            cache.set(key, result, timeout=60)
+            write_cache(key, result)
         return Response({'ok': True, **result})
 
 

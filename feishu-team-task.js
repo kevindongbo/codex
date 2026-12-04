@@ -167,7 +167,7 @@ var __taskStats = (function () {
     'mode.orsign': '或签',
     'error.title': '读不到任务台账',
     'error.permission': '应用没有这张多维数据表格的权限。',
-    'error.permissionHint': '多维表格右上角「…」→ 添加文档应用 → 选应用「李南锐的飞书 CLI」并给阅读权限。',
+    'error.permissionHint': '请在多维表格的文档应用设置中，给 ERP 使用的飞书应用添加阅读权限。',
     'error.render': '任务统计渲染出错',
   };
 
@@ -1683,6 +1683,7 @@ var __taskStats = (function () {
                 )
               : null,
 
+            ...(data ? [
             /* 1 · 总览（个人模式隐藏） */
             selected
               ? null
@@ -2141,6 +2142,7 @@ var __taskStats = (function () {
               { className: PREFIX + '-footer' },
               h('span', { title: t('hint.modeRule') }, t('hint.modeRule')),
             ),
+            ] : []),
           ),
         ),
         personId
