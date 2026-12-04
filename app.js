@@ -4501,6 +4501,16 @@ function purchaseShipmentsFromDraft() {
       throw new Error('物流单号「' + number + '」关联多个或已确认的包裹，请在物流包裹明细中核对。');
     }
     let shipment = matches[0];
+    if (!shipment && !internationalInput.disabled && internationalInput.defaultValue) {
+      const internationalOnly = shipments.filter(item =>
+        item.internationalTrackingNumber === internationalInput.defaultValue &&
+        !item.domesticTrackingNumber && !item.trackingNumber && !item.confirmedAt && !item.closedAt && !item.lines.length
+      );
+      if (internationalOnly.length === 1) {
+        shipment = internationalOnly[0];
+        shipment.domesticTrackingNumber = number;
+      }
+    }
     if (!shipment) {
       shipment = { id: '', trackingNumber: '', domesticTrackingNumber: number, internationalTrackingNumber: international, lines: [] };
       shipments.push(shipment);

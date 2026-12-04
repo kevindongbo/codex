@@ -42,7 +42,7 @@ test("versions browser assets so production never mixes new markup with cached s
   assert.match(html, /profit-calculator\.js\?v=20261028-data-display-1/);
   assert.match(html, /scheduling\.js\?v=20261028-data-display-1/);
   assert.match(html, /scheduling\.css\?v=20261028-data-display-1/);
-  assert.match(html, /app\.js\?v=20261203-erp-catalog-1/);
+  assert.match(html, /app\.js\?v=20261205-erp-catalog-2/);
   assert.match(html, /for="productImageFile">从电脑选择<\/label>/);
   assert.match(html, /id="productImageStatus" aria-live="polite"/);
 });

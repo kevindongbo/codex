@@ -150,8 +150,14 @@ try {
     await local.screenshot({ path: join(root, `.tmp/purchase-details-${width}.png`) });
   }
   await local.locator('[data-action="edit-purchase"][data-id="B"]').click();
+  await local.locator('#purchaseInternationalTrackingNumber').fill('INT-SHARED');
   await local.locator('#purchaseModal').getByRole('button', { name: /保存/, exact: false }).last().click();
   await local.locator('#purchaseModal').waitFor({ state: 'hidden' });
+  const internationalShipmentId = '44444444-4444-4444-8444-444444444444';
+  await local.evaluate(id => {
+    // The team API provides the shipment ID when an order is saved.
+    state.purchaseOrders.find(order => order.id === 'B').shipments[0].id = id;
+  }, internationalShipmentId);
   await local.locator('[data-action="edit-purchase"][data-id="B"]').click();
   await local.locator('[data-purchase-line-tracking="p1"]').fill('CN-LATER');
   await local.locator('[data-purchase-sku-quantity="p2"]').fill('7');
@@ -165,7 +171,7 @@ try {
   assert.equal(await local.locator('[data-purchase-line-tracking="p1"]').inputValue(), 'CN-LATER');
   assert.equal(await local.locator('[data-purchase-line-tracking="p2"]').inputValue(), 'CN-LATER');
   assert.equal(await local.locator('#purchaseInternationalTrackingNumber').inputValue(), 'INT-SHARED');
-  assert.deepEqual(await local.evaluate(() => draftPurchaseShipments.map(item => [item.domesticTrackingNumber, item.lines.map(line => line.quantity)])), [['CN-LATER', [10, 7]]]);
+  assert.deepEqual(await local.evaluate(() => draftPurchaseShipments.map(item => [item.id, item.domesticTrackingNumber, item.lines.map(line => line.quantity)])), [[internationalShipmentId, 'CN-LATER', [10, 7]]]);
   await local.screenshot({ path: join(root, '.tmp/purchase-tracking-editor.png') });
   await local.evaluate(() => { closeModal('purchaseModal'); setRoute('products'); });
   await local.locator('#tableAddProduct').click();

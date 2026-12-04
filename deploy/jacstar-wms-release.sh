@@ -4,7 +4,7 @@ set +x
 set -Eeuo pipefail
 umask 077
 
-branch=${DONGBO_RELEASE_BRANCH:-codex/release-erp-assistant-20261202}
+branch=${DONGBO_RELEASE_BRANCH:-codex/release-erp-purchase-catalog-profit-20261203}
 app=${DONGBO_APP_DIR:-/opt/dongbo/app}
 python=${DONGBO_PYTHON:-/opt/dongbo/venv/bin/python}
 service=${DONGBO_SERVICE:-dongbo-erp.service}
@@ -13,17 +13,18 @@ backup_root=${DONGBO_BACKUP_DIR:-/opt/dongbo/backups}
 db=${DONGBO_DB_NAME:-dongbo_erp}
 worker=dongbo-wms-inventory.service
 timer=dongbo-wms-inventory.timer
-config=/etc/dongbo/jfwms.env
 timetable=dongbo-timetable-worker.service
 backup=''
 old=''
 changed=0
 repair=0
 resume_timetable=0
+resume_wms=0
+stop_wms_worker=0
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
-git_app() { (umask 022; git -C "$app" "$@"); }
-public_build() { (umask 022; cd "$app"; node scripts/build-site.mjs); }
+git_app() { (trap - ERR INT TERM; umask 022; git -C "$app" "$@"); }
+public_build() { (trap - ERR INT TERM; umask 022; cd "$app" && node scripts/build-site.mjs); }
 
 [[ $EUID == 0 ]] || fail 'Run as root.'
 [[ -e "$app/.git" && -x "$python" && -f "$app/.env" ]] || fail 'ERP directory, virtualenv or environment file missing.'
@@ -42,11 +43,21 @@ esac
 service_user=$(systemctl show "$service" -p User --value)
 [[ "$service_user" =~ ^[a-zA-Z0-9_-]+$ && "$service_user" != root ]] || fail 'Expected a non-root ERP service account.'
 [[ "$(systemctl show "$service" -p WorkingDirectory --value)" == "$app/backend" ]] || fail 'Unexpected service working directory.'
-[[ "$(systemctl show "$service" -p EnvironmentFiles --value)" == *"$app/.env"* ]] || fail 'Unexpected service environment file.'
-env_files=("--property=EnvironmentFile=$app/.env")
-if [[ -f /etc/dongbo/scheduling.env ]]; then env_files+=("--property=EnvironmentFile=/etc/dongbo/scheduling.env"); fi
-env_files+=("--property=EnvironmentFile=-$config")
+configured_env_files=$(systemctl show "$service" -p EnvironmentFiles --value)
+env_files=()
+has_app_env=0
+env_file_pattern='^(/[A-Za-z0-9_./-]+) \(ignore_errors=(yes|no)\)$'
+while IFS= read -r entry; do
+  [[ "$entry" =~ $env_file_pattern ]] || fail 'Unexpected service EnvironmentFiles format.'
+  path=${BASH_REMATCH[1]}
+  if [[ "$path" == "$app/.env" ]]; then has_app_env=1; fi
+  if [[ ${BASH_REMATCH[2]} == yes ]]; then path="-$path"; fi
+  env_files+=("--property=EnvironmentFile=$path")
+done <<< "$configured_env_files"
+((has_app_env)) || fail 'Expected the ERP service to load the existing application environment file.'
 if systemctl is-active --quiet "$timetable"; then resume_timetable=1; fi
+if systemctl is-active --quiet "$timer"; then resume_wms=1; fi
+if systemctl is-active --quiet "$worker"; then stop_wms_worker=1; fi
 
 manage_as() {
   local user=$1
@@ -79,39 +90,40 @@ verify_assets() {
   done
 }
 
-stop_sync() {
-  systemctl stop "$timer"
-  systemctl stop "$worker"
+stop_services() {
+  if ((resume_wms)); then systemctl stop "$timer" || return 1; fi
+  if ((resume_wms || stop_wms_worker)); then systemctl stop "$worker" || return 1; fi
+  if ((resume_timetable)); then systemctl stop "$timetable" || return 1; fi
+  systemctl stop "$service"
 }
 
-start_web() {
+start_services() {
   systemctl start "$service" || return 1
+  health && verify_assets "$1" || return 1
   if ((resume_timetable)); then systemctl start "$timetable" || return 1; fi
-  health
-}
-
-start_sync() {
-  systemctl start "$timer" && systemctl is-active --quiet "$timer"
+  if ((resume_wms)); then systemctl start "$timer" && systemctl is-active --quiet "$timer" || return 1; fi
 }
 
 recover() {
-  local rc=$?
+  local rc=$1
   trap - ERR
+  trap '' INT TERM
   set +e
   printf 'Deployment failed. Backup: %s\n' "${backup:-not created}" >&2
   if ((repair)); then
-    stop_sync
-    systemctl stop "$service"
-    if ((resume_timetable)); then systemctl stop "$timetable"; fi
-    if ((!changed)) || { git_app switch --detach "$old" && public_build; }; then
-      if start_web && verify_assets "$old" && start_sync; then
-        printf 'Previous application and WMS timer verified: %s\n' "$old" >&2
-      else
-        printf 'Automatic recovery could not verify the previous application and WMS timer.\n' >&2
-      fi
+    if stop_services && { ((!changed)) || { git_app switch --detach "$old" && public_build; }; } && start_services "$old"; then
+      printf 'Previous application verified: %s\n' "$old" >&2
+    else
+      printf 'Automatic recovery could not verify the previous application.\n' >&2
     fi
   fi
   exit "$rc"
+}
+
+trap_recovery() {
+  trap 'recover "$?"' ERR
+  trap 'recover 130' INT
+  trap 'recover 143' TERM
 }
 
 rollback() {
@@ -126,18 +138,14 @@ rollback() {
   nginx -t
   old=$target
   repair=1
-  trap recover ERR
-  stop_sync
-  systemctl stop "$service"
-  if ((resume_timetable)); then systemctl stop "$timetable"; fi
+  trap_recovery
+  stop_services
   changed=1
   git_app switch --detach "$previous"
   public_build
-  start_web
-  verify_assets "$previous"
-  start_sync
-  trap - ERR
-  printf 'Restored application %s and WMS timer. Database backup retained in %s.\n' "$previous" "$backup"
+  start_services "$previous"
+  trap - ERR INT TERM
+  printf 'Restored application %s. Database backup retained in %s.\n' "$previous" "$backup"
 }
 
 if [[ "${1:-}" == rollback ]]; then
@@ -145,47 +153,53 @@ if [[ "${1:-}" == rollback ]]; then
   exit
 fi
 
+preflight=0
+if [[ ${1:-} == check ]]; then preflight=1; shift; fi
 target=${1:-}
 [[ "$target" =~ ^[0-9a-f]{40}$ ]] || fail 'Pass the full reviewed commit SHA.'
 git_app fetch origin "$branch"
 [[ "$(git_app rev-parse FETCH_HEAD)" == "$target" ]] || fail 'Remote SHA differs from the specified SHA.'
 old=$(git_app rev-parse HEAD)
 git_app merge-base --is-ancestor "$old" "$target" || fail 'Server checkout has diverged. Reconcile branches before deploying.'
-git_app merge-base --is-ancestor 56c618992ad6da73efac8197b29e2ecf05d5bd3b "$old" || fail 'Install the purchase receipt time release before this release.'
-[[ -z "$(git_app diff --name-only "$old" "$target" -- backend/requirements.txt)" ]] || fail 'Dependencies changed. Prepare the virtualenv separately.'
+git_app merge-base --is-ancestor 409ea7dc1e1d1ac6df845f092b3d7dab2f5a9cd9 "$old" || fail 'This package requires the ERP assistant release or a later ancestor.'
+git_app diff --quiet "$old" "$target" -- backend/requirements.txt backend/apps/erp/migrations || fail 'Dependencies or migrations changed. Review this upgrade path separately.'
 nginx -t
 health
-systemctl is-enabled --quiet "$timer"
-systemctl is-active --quiet "$timer"
 manage_as "$service_user" "$python" manage.py migrate --check
 db_info=$(manage_as "$service_user" "$python" manage.py shell -c \
   'from django.db import connection; d=connection.settings_dict; assert connection.vendor=="postgresql" and d.get("HOST","") in ("","localhost","127.0.0.1","/var/run/postgresql") and str(d.get("PORT") or "5432")=="5432"; c=connection.cursor(); c.execute("SELECT current_database(), current_user"); print(" ".join(c.fetchone()))')
 read -r live_db db_role <<< "$(printf '%s\n' "$db_info" | tail -n 1)"
 [[ "$live_db" == "$db" && "$db_role" =~ ^[A-Za-z0-9_-]+$ ]] || fail 'Application database or role does not match deployment settings.'
+if ((preflight)); then
+  printf 'Preflight verified. Current: %s\nTarget: %s\n' "$old" "$target"
+  exit 0
+fi
+if [[ "$old" == "$target" ]]; then
+  verify_assets "$target"
+  printf 'ERP release already active: %s\n' "$target"
+  exit 0
+fi
 
 install -d -m 0700 "$backup_root"
 backup=$(mktemp -d "$backup_root/jacstar-wms-XXXXXXXX")
 printf '%s\n' "$old" > "$backup/previous-sha.txt"
 printf '%s\n' "$target" > "$backup/target-sha.txt"
 git_app archive "$old" > "$backup/previous-code.tar"
+install -m 0700 -- "${BASH_SOURCE[0]}" "$backup/rollback.sh"
 runuser -u postgres -- pg_dump --format=custom --dbname="$db" > "$backup/database.dump"
 pg_restore --list "$backup/database.dump" >/dev/null
 printf 'Backup verified: %s\n' "$backup"
 
-trap recover ERR
 repair=1
-stop_sync
-systemctl stop "$service"
-if ((resume_timetable)); then systemctl stop "$timetable"; fi
+trap_recovery
+stop_services
 changed=1
 git_app switch --detach "$target"
 public_build
 manage_as "$service_user" "$python" manage.py check
 manage_as "$service_user" "$python" manage.py makemigrations --check --dry-run
 manage_as "$service_user" "$python" manage.py migrate --check
-start_web
-verify_assets "$target"
-start_sync
-trap - ERR
-printf 'Verified ERP release %s\nBackup: %s\nWMS timer: active\n' "$target" "$backup"
-printf 'The next scheduled warehouse sync will populate order reconciliation.\n'
+start_services "$target"
+trap - ERR INT TERM
+printf 'Verified ERP release %s\nBackup: %s\n' "$target" "$backup"
+printf 'Rollback: sudo bash %q rollback %q\n' "$backup/rollback.sh" "$backup"
