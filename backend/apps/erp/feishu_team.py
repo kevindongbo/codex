@@ -1,0 +1,200 @@
+import hashlib
+import json
+import os
+import subprocess
+import uuid
+from datetime import date, datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from django.core import signing
+from django.core.cache import cache
+from django.db import transaction
+from rest_framework import serializers
+from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from .models import Organization
+from .permissions import is_owner, request_organization, user_has_capability
+from .single_tenant import active_internal_membership
+
+
+BRIDGE = Path(__file__).with_name('feishu_node') / 'main.mjs'
+CONFIRMATION_SALT = 'erp.feishu-team.publish'
+BEIJING = ZoneInfo('Asia/Shanghai')
+FEISHU_ENV = (
+    'FEISHU_APP_ID', 'FEISHU_APP_SECRET', 'FEISHU_TASKSTATS_APP_TOKEN',
+    'FEISHU_TASKSTATS_TABLE_ID', 'BITABLE_APP_TOKEN',
+    'FEISHU_ATTENDANCE_BITABLE_APP_TOKEN', 'FEISHU_ATTENDANCE_TABLE_ID',
+)
+
+
+class FeishuServiceError(APIException):
+    status_code = 502
+
+
+def bridge(action, **payload):
+    env = {name: os.environ[name] for name in (*FEISHU_ENV, 'PATH', 'SystemRoot') if name in os.environ}
+    env['TZ'] = 'Asia/Shanghai'
+    try:
+        output = subprocess.run(
+            [os.environ.get('DONGBO_FEISHU_NODE', 'node'), str(BRIDGE)],
+            input=json.dumps({'action': action, 'payload': payload}), capture_output=True,
+            encoding='utf-8', env=env, timeout=24, check=True,
+        )
+        result = json.loads(output.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        message = '考勤发布未获确认，请先核对目标表再重试' if action == 'publish' else '飞书服务暂不可用，请稍后重试'
+        raise FeishuServiceError(message) from error
+    if not result.get('ok'):
+        message = result.get('message', '飞书接口调用失败')
+        if result.get('denied'):
+            raise PermissionDenied(message)
+        if result.get('code') in {'credentials', 'target', 'changed'}:
+            raise ValidationError(message)
+        raise FeishuServiceError(message)
+    return result['result']
+
+
+def date_range(data, *, required=False):
+    days = {}
+    for key in ('from', 'to'):
+        value = data.get(key)
+        if value in (None, '') and not required:
+            continue
+        try:
+            parsed = date.fromisoformat(value)
+            if parsed.isoformat() != value:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise ValidationError('请输入有效的起止日期') from None
+        days[key] = parsed
+    if len(days) == 2 and days['from'] > days['to']:
+        raise ValidationError('结束日期不能早于开始日期')
+    return {name: value.isoformat() for name, value in days.items()}
+
+
+def publish_permission(request, membership):
+    return is_owner(request.user) or bool(
+        membership and 'feishu_attendance_publish' in (membership.permissions or [])
+    )
+
+
+def target_configured():
+    return all(os.environ.get(name) for name in ('FEISHU_ATTENDANCE_BITABLE_APP_TOKEN', 'FEISHU_ATTENDANCE_TABLE_ID'))
+
+
+class TeamView(APIView):
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        self.organization = request_organization(request)
+        self.membership = active_internal_membership(request.user)
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        response['Cache-Control'] = 'private, no-store'
+        return response
+
+    def cache_key(self, purpose):
+        values = [str(self.organization.pk), purpose, *(os.environ.get(name, '') for name in FEISHU_ENV)]
+        return 'feishu-team:' + hashlib.sha256(json.dumps(values).encode()).hexdigest()
+
+
+class StatusView(TeamView):
+    def get(self, request):
+        return Response({
+            'importExport': user_has_capability(request.user, self.membership, 'data'),
+            'publish': publish_permission(request, self.membership),
+        })
+
+
+class TaskView(TeamView):
+    person_detail = False
+
+    def get(self, request):
+        params = date_range(request.query_params)
+        for key in ('person', 'group', 'id'):
+            value = request.query_params.get(key, '')
+            if len(value) > 160:
+                raise ValidationError('筛选项无效')
+            params[key] = value
+        if self.person_detail and not params['id']:
+            raise ValidationError('请选择成员')
+        key = self.cache_key('tasks')
+        snapshot = None if request.query_params.get('fresh') == '1' else cache.get(key)
+        result = bridge('task-person' if self.person_detail else 'task-overview', params=params, snapshot=snapshot)
+        if snapshot is None:
+            cache.set(key, result['snapshot'], timeout=60)
+        return Response(result['body'])
+
+
+class AttendanceView(TeamView):
+    def get(self, request):
+        dates = date_range(request.query_params, required=True)
+        key = self.cache_key(f"attendance:{dates['from']}:{dates['to']}")
+        result = None if request.query_params.get('fresh') == '1' else cache.get(key)
+        if result is None:
+            result = bridge('attendance', **dates)
+            cache.set(key, result, timeout=60)
+        return Response({'ok': True, **result})
+
+
+class AttendanceRow(serializers.Serializer):
+    name = serializers.CharField(max_length=120)
+    department = serializers.CharField(max_length=120, allow_blank=True)
+    present = serializers.FloatField(min_value=0, max_value=100000)
+    absence = serializers.FloatField(min_value=0, max_value=100000)
+    hours = serializers.FloatField(min_value=0, max_value=100000)
+    rate = serializers.FloatField(min_value=0, max_value=1, allow_null=True)
+    missing = serializers.FloatField(min_value=0, max_value=100000)
+    remedies = serializers.FloatField(min_value=0, max_value=100000)
+    outing = serializers.FloatField(min_value=0, max_value=100000)
+    leave = serializers.FloatField(min_value=0, max_value=100000)
+
+
+class PublishView(TeamView):
+    preview = False
+
+    def post(self, request):
+        if not publish_permission(request, self.membership):
+            raise PermissionDenied('当前账号没有发布考勤到飞书的权限')
+        if not target_configured():
+            raise ValidationError('请先配置用于发布考勤的专用飞书表格')
+        if not isinstance(request.data, dict):
+            raise ValidationError('发布内容格式无效')
+        dates = date_range(request.data, required=True)
+        if date.fromisoformat(dates['to']) > datetime.now(BEIJING).date():
+            raise ValidationError('发布区间不能包含未来日期')
+        rows = AttendanceRow(data=request.data.get('rows'), many=True, allow_empty=False, max_length=500)
+        rows.is_valid(raise_exception=True)
+        payload = {**dates, 'rows': rows.validated_data}
+        try:
+            encoded = json.dumps(payload, ensure_ascii=True, sort_keys=True, allow_nan=False).encode()
+        except ValueError:
+            raise ValidationError('考勤数据中有非法数值') from None
+        binding = {
+            'user': str(request.user.pk), 'organization': str(self.organization.pk),
+            'report': hashlib.sha256(encoded).hexdigest(),
+        }
+        if self.preview:
+            result = bridge('publish-preview')
+            confirmation = signing.dumps(
+                {**binding, 'snapshot': result['snapshot'], 'nonce': uuid.uuid4().hex}, salt=CONFIRMATION_SALT,
+            )
+            return Response({**dates, 'title': result['title'], 'count': len(rows.validated_data),
+                             'previous_count': result['previous_count'], 'confirmation': confirmation})
+        try:
+            confirmation = signing.loads(request.data.get('confirmation', ''), salt=CONFIRMATION_SALT, max_age=300)
+        except (signing.BadSignature, TypeError):
+            raise ValidationError('发布确认已失效，请重新预览') from None
+        if any(confirmation.get(key) != value for key, value in binding.items()):
+            raise ValidationError('考勤内容或账号已变化，请重新预览')
+        with transaction.atomic():
+            Organization.objects.select_for_update().get(pk=self.organization.pk)
+            key = self.cache_key('publication:' + confirmation['nonce'])
+            if cache.get(key):
+                raise ValidationError('这次确认已使用，请核对目标表后重新预览')
+            cache.set(key, True, timeout=600)
+            result = bridge('publish', **payload, snapshot=confirmation['snapshot'])
+        return Response({'ok': True, **result})

@@ -2,7 +2,7 @@ from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
 from . import views, wms_views
-from . import account_lifecycle
+from . import account_lifecycle, feishu_team
 
 router = DefaultRouter()
 router.register("organizations", views.OrganizationViewSet, basename="organization")
@@ -48,6 +48,12 @@ router.register("ai-invocations", views.AIInvocationLogViewSet, basename="ai-inv
 router.register("ai-recommendations", views.AIRecommendationViewSet, basename="ai-recommendation")
 
 urlpatterns = [
+    path("feishu-team/status/", feishu_team.StatusView.as_view()),
+    path("feishu-team/tasks/", feishu_team.TaskView.as_view()),
+    path("feishu-team/tasks/person/", feishu_team.TaskView.as_view(person_detail=True)),
+    path("feishu-team/attendance/", feishu_team.AttendanceView.as_view()),
+    path("feishu-team/attendance/publish-preview/", feishu_team.PublishView.as_view(preview=True)),
+    path("feishu-team/attendance/publish/", feishu_team.PublishView.as_view()),
     path("wms-inventory/connection/", wms_views.ConnectionView.as_view()),
     path("wms-inventory/warehouses/", wms_views.WarehouseView.as_view()),
     path("wms-inventory/bindings/", wms_views.BindingsView.as_view()),

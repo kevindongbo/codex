@@ -4,7 +4,8 @@ set +x
 set -Eeuo pipefail
 umask 077
 
-branch=${DONGBO_RELEASE_BRANCH:-codex/release-erp-purchase-catalog-profit-20261203}
+branch=${DONGBO_RELEASE_BRANCH:-codex/release-erp-feishu-team-20261205}
+source_bundle=${DONGBO_RELEASE_BUNDLE:-}
 app=${DONGBO_APP_DIR:-/opt/dongbo/app}
 python=${DONGBO_PYTHON:-/opt/dongbo/venv/bin/python}
 service=${DONGBO_SERVICE:-dongbo-erp.service}
@@ -80,7 +81,11 @@ health() {
 
 verify_assets() {
   local asset expected actual path
-  for asset in index.html app.js team.js styles.css; do
+  local assets=(index.html app.js team.js styles.css)
+  if git_app cat-file -e "$1:feishu-team.js" 2>/dev/null; then
+    assets+=(feishu-team.js feishu-team-task.js feishu-team-attendance.js feishu-team-react.js feishu-team-react-dom.js)
+  fi
+  for asset in "${assets[@]}"; do
     path=$asset
     [[ "$asset" != index.html ]] || path=''
     expected=$(sha256sum "$app/$asset")
@@ -157,11 +162,18 @@ preflight=0
 if [[ ${1:-} == check ]]; then preflight=1; shift; fi
 target=${1:-}
 [[ "$target" =~ ^[0-9a-f]{40}$ ]] || fail 'Pass the full reviewed commit SHA.'
-git_app fetch origin "$branch"
-[[ "$(git_app rev-parse FETCH_HEAD)" == "$target" ]] || fail 'Remote SHA differs from the specified SHA.'
+if [[ -n "$source_bundle" ]]; then
+  [[ "$source_bundle" == /* && -r "$source_bundle" ]] || fail 'The release bundle must be an absolute readable path.'
+  git_app bundle verify "$source_bundle"
+  git_app fetch "$source_bundle" "$branch"
+else
+  git_app fetch origin "$branch"
+fi
+[[ "$(git_app rev-parse FETCH_HEAD)" == "$target" ]] || fail 'Source SHA differs from the specified SHA.'
 old=$(git_app rev-parse HEAD)
 git_app merge-base --is-ancestor "$old" "$target" || fail 'Server checkout has diverged. Reconcile branches before deploying.'
-git_app merge-base --is-ancestor 409ea7dc1e1d1ac6df845f092b3d7dab2f5a9cd9 "$old" || fail 'This package requires the ERP assistant release or a later ancestor.'
+git_app merge-base --is-ancestor c82daec7f6a3ee733e9be396e3dc05d79f6f3f97 "$old" || fail 'This package requires the reviewed catalog release or an ancestor of this release after it.'
+node -e 'if (typeof fetch !== "function" || typeof AbortSignal.timeout !== "function") process.exit(1)' || fail 'Node.js 18 or newer is required by Feishu Team.'
 git_app diff --quiet "$old" "$target" -- backend/requirements.txt backend/apps/erp/migrations || fail 'Dependencies or migrations changed. Review this upgrade path separately.'
 nginx -t
 health

@@ -1,0 +1,62 @@
+import os
+from unittest.mock import patch
+
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.core.cache import cache
+from django.test import TestCase
+from rest_framework.test import APIClient
+
+from apps.erp.models import Membership, Organization
+
+
+class FeishuTeamTest(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.user = get_user_model().objects.create_user(username='test-feishu-member')
+        self.org = Organization.objects.create(name='Test team', slug=settings.INTERNAL_ORGANIZATION_SLUG)
+        self.member = Membership.objects.create(user=self.user, organization=self.org, role=Membership.Role.VIEWER)
+        self.client = APIClient()
+        self.client.force_authenticate(self.user)
+
+    def test_members_can_read_team_reports_but_need_a_separate_publish_grant(self):
+        with patch('apps.erp.feishu_team.bridge', return_value={'body': {'ok': True}, 'snapshot': {}}) as fake:
+            result = self.client.get('/api/feishu-team/tasks/person/?id=fixture')
+        self.assertEqual(result.status_code, 200, result.data)
+        self.assertEqual(fake.call_args.args[0], 'task-person')
+        self.assertEqual(result['Cache-Control'], 'private, no-store')
+        with patch('apps.erp.feishu_team.bridge', return_value={'matrix': []}) as fake:
+            result = self.client.get('/api/feishu-team/attendance/?from=2024-01-01&to=2024-01-31')
+        self.assertEqual(result.status_code, 200, result.data)
+        self.assertEqual(fake.call_args.args[0], 'attendance')
+        self.assertEqual(self.client.post('/api/feishu-team/attendance/publish-preview/', {}).status_code, 403)
+        self.member.role = Membership.Role.ADMIN
+        self.member.save(update_fields=['role'])
+        self.assertEqual(self.client.post('/api/feishu-team/attendance/publish/', {}).status_code, 403)
+        self.client.force_authenticate(None)
+        self.assertEqual(self.client.get('/api/feishu-team/tasks/').status_code, 401)
+
+    @patch.dict(os.environ, {'FEISHU_ATTENDANCE_BITABLE_APP_TOKEN': 'fixture', 'FEISHU_ATTENDANCE_TABLE_ID': 'tblFixture'})
+    @patch('apps.erp.feishu_team.bridge')
+    def test_publish_requires_the_same_report_and_one_confirmation(self, fake):
+        self.member.permissions = ['feishu_attendance_publish']
+        self.member.save(update_fields=['permissions'])
+        draft = {'from': '2024-01-01', 'to': '2024-01-02', 'rows': [{
+            'name': '示例', 'department': '', 'present': 1, 'absence': 0, 'hours': 8,
+            'rate': 1, 'missing': 0, 'remedies': 0, 'outing': 0, 'leave': 0,
+        }]}
+        fake.side_effect = [{'title': '样例表', 'previous_count': 2, 'snapshot': 'revision'}, {'count': 1}]
+        preview = self.client.post('/api/feishu-team/attendance/publish-preview/', draft, format='json')
+        self.assertEqual(preview.status_code, 200, preview.data)
+        self.assertEqual(preview.data['previous_count'], 2)
+        self.assertNotIn('snapshot', preview.data)
+        confirmation = preview.data['confirmation']
+        publish = '/api/feishu-team/attendance/publish/'
+        self.assertEqual(self.client.post(publish, {**draft, 'confirmation': 'invalid'}, format='json').status_code, 400)
+        self.assertEqual(self.client.post(publish, {**draft, 'to': '2024-01-03', 'confirmation': confirmation}, format='json').status_code, 400)
+        self.assertEqual(fake.call_count, 1)
+        confirmed = {**draft, 'confirmation': confirmation}
+        self.assertEqual(self.client.post(publish, confirmed, format='json').status_code, 200)
+        self.assertEqual(fake.call_args.kwargs['snapshot'], 'revision')
+        self.assertEqual(self.client.post(publish, confirmed, format='json').status_code, 400)
+        self.assertEqual(fake.call_count, 2)

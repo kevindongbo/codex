@@ -25,6 +25,22 @@
   --sidebar-width: 224px;
 }
 
+#feishuTeamRoot {
+  min-width: 0;
+  --dsw-alias-bg-base: var(--canvas);
+  --dsw-alias-bg-layer-1: var(--paper);
+  --dsw-alias-bg-layer-2: var(--navy-soft);
+  --dsw-alias-border-l1: var(--line);
+  --dsw-alias-border-l2: var(--line);
+  --dsw-alias-brand-primary: var(--teal);
+  --dsw-alias-label-primary: var(--ink);
+  --dsw-alias-label-secondary: var(--muted);
+  --dsw-alias-state-error-primary: var(--red);
+  --dsw-alias-state-idle-primary: var(--muted);
+  --dsw-alias-state-success-primary: var(--green);
+  --dsw-alias-state-warn-primary: var(--amber);
+}
+
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; }
 body { margin: 0; background: var(--canvas); color: var(--ink); font: 13px/1.55 Inter, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }

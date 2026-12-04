@@ -153,6 +153,7 @@ const INTERNAL_ROLE_CATALOG = {
   viewer: '只读',
 };
 let internalAccounts = [];
+let feishuTeamTab = 'tasks';
 let selectionState = {
   statusLoaded: false, configured: false, source: 'none', loadingStatus: false,
   loadingKeywords: false, loadingReport: false, keywords: [], selectedKeyword: '',
@@ -361,7 +362,7 @@ function normalizeV5(saved) {
   base.selectedProductId = saved.selectedProductId || '';
   const savedUi = saved.ui && typeof saved.ui === 'object' ? saved.ui : {};
   if (savedUi.module === 'competitors') base.ui.module = 'analytics';
-  else if (['products', 'selection', 'warehouse', 'analytics', 'creators', 'profit', 'scheduling'].includes(savedUi.module)) base.ui.module = savedUi.module;
+  else if (['products', 'selection', 'feishu-team', 'warehouse', 'analytics', 'creators', 'profit', 'scheduling'].includes(savedUi.module)) base.ui.module = savedUi.module;
   if (['purchase', 'inventory', 'transfers', 'replenishment', 'orders'].includes(savedUi.warehouseTab)) base.ui.warehouseTab = savedUi.warehouseTab;
   if (['overview', 'stores', 'skus', 'products', 'snapshots', 'trends', 'alerts'].includes(savedUi.competitorTab)) base.ui.competitorTab = savedUi.competitorTab;
   const activeWarehouse = base.warehouses.find(function (item) { return item.active && item.id === savedUi.warehouseId; }) ||
@@ -567,7 +568,7 @@ function restoreUiPreferences() {
   try {
     const saved = JSON.parse(localStorage.getItem(UI_STORAGE_KEY) || '{}');
     if (saved.ui && saved.ui.module === 'competitors') state.ui.module = 'analytics';
-    else if (saved.ui && ['products', 'selection', 'warehouse', 'analytics', 'creators', 'profit', 'scheduling'].includes(saved.ui.module)) state.ui.module = saved.ui.module;
+    else if (saved.ui && ['products', 'selection', 'feishu-team', 'warehouse', 'analytics', 'creators', 'profit', 'scheduling'].includes(saved.ui.module)) state.ui.module = saved.ui.module;
     if (saved.ui && ['purchase', 'inventory', 'transfers', 'replenishment', 'orders'].includes(saved.ui.warehouseTab)) state.ui.warehouseTab = saved.ui.warehouseTab;
     if (saved.ui && saved.ui.warehouseId) state.ui.warehouseId = saved.ui.warehouseId;
     if (saved.ui && ['overview', 'stores', 'skus', 'products', 'snapshots', 'trends', 'alerts'].includes(saved.ui.competitorTab)) state.ui.competitorTab = saved.ui.competitorTab;
@@ -1667,6 +1668,10 @@ function setRoute(module, subtab) {
   }
   if (module === 'analytics') route += '/' + state.ui.competitorTab;
   if (module === 'profit' && profitView !== 'calculator') route += '/' + profitView;
+  if (module === 'feishu-team') {
+    feishuTeamTab = subtab === 'attendance' ? 'attendance' : 'tasks';
+    route += '/' + feishuTeamTab;
+  }
   history.replaceState(null, '', route);
   saveUiQuietly();
   closeSidebar();
@@ -1677,7 +1682,8 @@ function applyHashRoute() {
   if (parts[0] === 'competitors') {
     state.ui.module = 'analytics';
     if (typeof history !== 'undefined' && history.replaceState) history.replaceState(null, '', '#analytics/' + (parts[1] || 'products'));
-  } else if (['products', 'selection', 'warehouse', 'analytics', 'creators', 'profit', 'scheduling'].includes(parts[0])) state.ui.module = parts[0];
+  } else if (['products', 'selection', 'feishu-team', 'warehouse', 'analytics', 'creators', 'profit', 'scheduling'].includes(parts[0])) state.ui.module = parts[0];
+  if (parts[0] === 'feishu-team') feishuTeamTab = parts[1] === 'attendance' ? 'attendance' : 'tasks';
   if (parts[0] === 'products') productFilter = ['own', 'direct', 'indirect', 'inactive'].includes(parts[1]) ? parts[1] : 'all';
   if (parts[0] === 'warehouse' && ['purchase', 'inventory', 'transfers', 'replenishment', 'orders'].includes(parts[1])) {
     state.ui.warehouseTab = parts[1];
@@ -1751,6 +1757,7 @@ function renderSidebar() {
     if (state.ui.module === 'selection' && button.dataset.selectionScroll) {
       active = button.dataset.selectionScroll === 'selectionKeywordPanel';
     }
+    if (state.ui.module === 'feishu-team' && button.dataset.feishuTab) active = button.dataset.feishuTab === feishuTeamTab;
     if (state.ui.module === 'profit' && button.dataset.profitView) {
       active = button.dataset.profitView === profitView && (profitView === 'rules' || button.dataset.scrollTarget === profitScrollTarget);
     }
@@ -1792,6 +1799,7 @@ function scrollToPanel(id) {
   });
 }
 function handleSideLink(button) {
+  if (button.dataset.feishuTab) return setRoute('feishu-team', button.dataset.feishuTab);
   const action = button.dataset.sideAction;
   if (action === 'import' || action === 'export') {
     closeSidebar();
@@ -4157,6 +4165,7 @@ function render() {
   if (globalThis.DongboProfitCalculator) globalThis.DongboProfitCalculator.bindGateway(teamGateway);
   if (globalThis.DongboScheduling) globalThis.DongboScheduling.mount(teamGateway, state.ui.module === 'scheduling');
   if (globalThis.DongboMarketProfit) globalThis.DongboMarketProfit.mount(teamGateway);
+  if (globalThis.DongboFeishuTeam) globalThis.DongboFeishuTeam.mount(teamGateway, state.ui.module === 'feishu-team' ? feishuTeamTab : null);
   renderNavigation();
   renderSidebar();
   renderProductSummary();

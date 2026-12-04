@@ -22,7 +22,8 @@ test("serves the Dongbo cross-border Chinese operations shell", async () => {
   assert.match(html, /data-module="products"/);
   assert.match(html, /data-module="warehouse"/);
   assert.match(html, /data-module="analytics"/);
-  assert.match(html, /data-module="selection"/);
+  assert.match(html, /data-module="feishu-team"/);
+  assert.doesNotMatch(html, /data-module="selection"/);
   assert.match(html, /property="og:title" content="东铂跨境 · 跨境电商运营管理系统"/);
   assert.match(html, /账号与权限/);
   assert.match(html, /主账号可统一管理所有内部成员/);
@@ -37,12 +38,12 @@ test("serves the Dongbo cross-border Chinese operations shell", async () => {
 
 test("versions browser assets so production never mixes new markup with cached scripts", async () => {
   const html = await (await fetchPath("/index.html")).text();
-  assert.match(html, /styles\.css\?v=20261203-erp-catalog-1/);
+  assert.match(html, /styles\.css\?v=20261205-feishu-team-1/);
   assert.match(html, /team\.js\?v=20261203-erp-catalog-1/);
   assert.match(html, /profit-calculator\.js\?v=20261028-data-display-1/);
   assert.match(html, /scheduling\.js\?v=20261028-data-display-1/);
   assert.match(html, /scheduling\.css\?v=20261028-data-display-1/);
-  assert.match(html, /app\.js\?v=20261205-erp-catalog-2/);
+  assert.match(html, /app\.js\?v=20261205-feishu-team-1/);
   assert.match(html, /for="productImageFile">从电脑选择<\/label>/);
   assert.match(html, /id="productImageStatus" aria-live="polite"/);
 });
@@ -94,7 +95,7 @@ test("keeps the ERP polish controls and daily exchange-rate workflow wired", asy
     (await fetchPath("/app.js")).text(),
     (await fetchPath("/profit-calculator.js")).text(),
   ]);
-  assert.ok(html.indexOf('data-module="selection"') > html.indexOf('data-module="profit"'));
+  assert.ok(html.indexOf('data-module="feishu-team"') > html.indexOf('data-module="profit"'));
   assert.doesNotMatch(html, /id="openProductModal"/);
   assert.match(html, /data-transfer-filter="open"/);
   assert.match(html, /data-transfer-filter="closed"/);

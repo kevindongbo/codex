@@ -27,11 +27,12 @@ PERMISSION_CATALOG = {
     "creator_edit": "维护达人管家",
     "profit_record_view": "查看商品利润表",
     "profit_record_edit": "维护商品利润表",
+    "feishu_attendance_publish": "发布考勤到飞书",
 }
 
 LEGACY_ROLE_PERMISSIONS = {
-    Membership.Role.ADMIN: set(PERMISSION_CATALOG),
-    Membership.Role.MANAGER: set(PERMISSION_CATALOG),
+    Membership.Role.ADMIN: set(PERMISSION_CATALOG) - {"feishu_attendance_publish"},
+    Membership.Role.MANAGER: set(PERMISSION_CATALOG) - {"feishu_attendance_publish"},
     Membership.Role.BUYER: {"catalog", "product_edit", "purchase", "replenishment"},
     Membership.Role.WAREHOUSE: {"warehouse", "order"},
     Membership.Role.VIEWER: {"view"},
