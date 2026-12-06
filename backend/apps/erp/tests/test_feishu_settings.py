@@ -27,6 +27,26 @@ class FeishuSettingsTests(TestCase):
         self.assertEqual(data['FEISHU_ATTENDANCE_TABLE_ID'], 'tblPublisherFixture')
         self.assertNotIn('OTHER_SETTING', data)
 
+    def test_deploy_reads_credentials_from_the_service_mount_namespace(self):
+        with TemporaryDirectory() as directory:
+            proc_directory = Path(directory)
+            process = proc_directory / '42'
+            credential_dir = process / 'root' / 'run' / 'credentials' / 'dongbo-erp.service'
+            credential_dir.mkdir(parents=True)
+            (credential_dir / config.CREDENTIAL_NAME).write_text(json.dumps({
+                'FEISHU_APP_SECRET': 'service-fixture',
+            }), encoding='utf-8')
+            (process / 'environ').write_bytes(
+                b'CREDENTIALS_DIRECTORY=/run/credentials/dongbo-erp.service\0'
+                b'FEISHU_APP_ID=fixture-app\0UNRELATED=ignored-fixture\0'
+            )
+            with patch.object(config, 'PROC_DIRECTORY', proc_directory), patch.object(config.subprocess, 'run') as run:
+                run.return_value.stdout = '42\n'
+                environment = config.service_environment('dongbo-erp.service')
+                data = config.load_feishu_config(environment)
+        self.assertNotIn('UNRELATED', environment)
+        self.assertEqual(data, {'FEISHU_APP_ID': 'fixture-app', 'FEISHU_APP_SECRET': 'service-fixture'})
+
     def test_prompt_reuses_existing_app_and_collects_task_source(self):
         values = {'FEISHU_APP_ID': 'fixture-app', 'FEISHU_APP_SECRET': 'fixture-secret'}
         with patch.object(config, 'hidden_input', return_value='https://org.feishu.cn/base/fixture?table=tblFixture') as prompt:

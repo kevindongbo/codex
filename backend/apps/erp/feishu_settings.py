@@ -22,6 +22,7 @@ FEISHU_ENV = CREDENTIAL_KEYS + ('BITABLE_APP_TOKEN',) + PUBLISH_KEYS
 CREDENTIAL_NAME = 'feishu-team.json'
 CREDENTIAL_STORE = Path('/etc/dongbo-erp') / CREDENTIAL_NAME
 UNIT_DIRECTORY = Path('/etc/systemd/system')
+PROC_DIRECTORY = Path('/proc')
 TOKEN_ENDPOINT = 'https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal'
 IDENTIFIER = re.compile(r'[A-Za-z0-9_-]{1,128}')
 
@@ -140,12 +141,19 @@ def service_environment(unit):
     pid = process.stdout.strip()
     if not re.fullmatch(r'[1-9][0-9]*', pid):
         raise FeishuConfigError('ERP 服务没有运行，无法检查其飞书配置。')
+    process_directory = PROC_DIRECTORY / pid
     names = {name.encode() for name in (*FEISHU_ENV, 'CREDENTIALS_DIRECTORY')}
     values = {}
-    for item in (Path('/proc') / pid / 'environ').read_bytes().split(b'\0'):
+    for item in (process_directory / 'environ').read_bytes().split(b'\0'):
         key, separator, value = item.partition(b'=')
         if separator and key in names:
             values[key.decode()] = value.decode('utf-8', errors='replace')
+    directory = values.get('CREDENTIALS_DIRECTORY')
+    if directory:
+        if not directory.startswith('/'):
+            raise FeishuConfigError('ERP 服务的专用凭据路径无效。')
+        # systemd can mount credentials in the service's own mount namespace.
+        values['CREDENTIALS_DIRECTORY'] = str(process_directory / 'root' / directory.lstrip('/'))
     return values
 
 
