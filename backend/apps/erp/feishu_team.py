@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import subprocess
+import time
 import uuid
 from datetime import date, datetime
 from pathlib import Path
@@ -40,9 +41,9 @@ def read_cache(key):
         return None
 
 
-def write_cache(key, value):
+def write_cache(key, value, timeout=60):
     try:
-        cache.set(key, value, timeout=60)
+        cache.set(key, value, timeout=timeout)
     except OSError:
         logger.warning('Feishu report cache could not be written')
 
@@ -141,6 +142,7 @@ class StatusView(TeamView):
         return Response({
             'importExport': user_has_capability(request.user, self.membership, 'data'),
             'publish': publish_permission(request, self.membership),
+            'serverNow': int(time.time() * 1000),
         })
 
 
@@ -156,18 +158,31 @@ class TaskView(TeamView):
             params[key] = value
         if self.person_detail and not params['id']:
             raise ValidationError('请选择成员')
-        key = self.cache_key('tasks')
-        snapshot = None if request.query_params.get('fresh') == '1' else read_cache(key)
+        if self.person_detail:
+            for key in ('as_of', 'read_at'):
+                value = request.query_params.get(key, '')
+                if value and value.isascii() and value.isdecimal() and len(value) <= 15:
+                    params[key] = value
+        if request.query_params.get('fresh') == '1':
+            params['fresh'] = '1'
+        scope = [params.get(key, '') for key in ('from', 'to', 'group')]
+        key = self.cache_key('tasks:delivery-v2:' + json.dumps(scope))
+        snapshot = read_cache(key)
         result = bridge('task-person' if self.person_detail else 'task-overview', params=params, snapshot=snapshot)
-        if snapshot is None:
-            write_cache(key, result['snapshot'])
+        if result.get('changed', snapshot is None):
+            write_cache(key, result['snapshot'], timeout=900)
         return Response(result['body'])
 
 
 class AttendanceView(TeamView):
     def get(self, request):
         dates = date_range(request.query_params, required=True)
-        key = self.cache_key(f"attendance:{dates['from']}:{dates['to']}")
+        start, end = (date.fromisoformat(dates[name]) for name in ('from', 'to'))
+        if end > datetime.now(BEIJING).date():
+            raise ValidationError('考勤结束日期不能晚于北京时间今天')
+        if (end - start).days >= 93:
+            raise ValidationError('考勤一次最多查询 93 天，请缩小区间')
+        key = self.cache_key(f"attendance:coverage-v2:{dates['from']}:{dates['to']}")
         result = None if request.query_params.get('fresh') == '1' else read_cache(key)
         if result is None:
             result = bridge('attendance', **dates)

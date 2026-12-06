@@ -1,3 +1,5 @@
+import { beijingDayStart, calendarDays, DAY_MS } from './report_dates.mjs'
+
 // Adapted from kevindongbo/deekpseek-FSZY, attendance-board/index.js.
 const DEFAULT_BASE = 'https://open.feishu.cn/open-apis'
 
@@ -13,10 +15,11 @@ const RESULT_LABELS = {
   OnBusiness: '出差',
   Out: '外出',
   NotSigned: '未打卡',
+  Invalid: '无效打卡',
 }
 
 function labelOf(code) {
-  if (!code) return ''
+  if (!code || code === 'None') return ''
   return RESULT_LABELS[code] || String(code)
 }
 
@@ -114,11 +117,8 @@ function dayIso(dayNumber) {
 
 function clockText(timestamp) {
   const seconds = Number(timestamp)
-  if (!Number.isFinite(seconds) || seconds <= 0) return ''
-  const date = new Date(seconds * 1000)
-  const hours = String(date.getHours()).padStart(2, '0')
-  const minutes = String(date.getMinutes()).padStart(2, '0')
-  return hours + ':' + minutes
+  if (!Number.isFinite(seconds) || seconds <= 0 || seconds >= 253402214400) return ''
+  return new Date(seconds * 1000 + 8 * 3600000).toISOString().slice(11, 16)
 }
 
 function recordText(record, resultCode) {
@@ -128,350 +128,282 @@ function recordText(record, resultCode) {
   return label + '(' + (time || '-') + ')'
 }
 
-/**
- * Turn Feishu user_task results plus approved remedies and approvals into the
- * report layout: row 1 name/department + block titles, row 2 dates, then rows.
- *
- * options.approvals: Map "userId|day" -> { outs, leaves, trips } of { start, end }
- * options.remedies:  Map "userId|day" -> [{ workType: 1|2, time: 'HH:MM' }]
- */
+function punchInterval(start, end, workDate) {
+  const a = Number(start)
+  const b = Number(end)
+  if (!Number.isFinite(a) || !Number.isFinite(b) || a <= 0 || b <= a || b - a > 86400) return null
+  const midnight = beijingDayStart(workDate) / 1000
+  const interval = [(a - midnight) / 60, (b - midnight) / 60]
+  return interval[0] >= -1440 && interval[1] <= 2880 ? interval : null
+}
+
+function approvalTime(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(value)) return NaN
+  const iso = value.replace(' ', 'T')
+  return Date.parse(/(?:Z|[+-]\d{2}:?\d{2})$/.test(iso) ? iso : iso + '+08:00')
+}
+
+function approvalPortion(item, day) {
+  const midnight = beijingDayStart(day)
+  const start = Math.max(midnight, approvalTime(item.start))
+  const end = Math.min(midnight + DAY_MS, approvalTime(item.end))
+  return end > start ? [(start - midnight) / 60000, (end - midnight) / 60000] : null
+}
+
+function clockAtMinute(minute) {
+  const rounded = Math.floor(minute)
+  return String(Math.floor(rounded / 60)).padStart(2, '0') + ':' + String(rounded % 60).padStart(2, '0')
+}
+
 export function buildMatrix(tasks, options = {}) {
   const approvals = options.approvals || new Map()
   const remedies = options.remedies || new Map()
-
-  const dateSet = new Set()
-  for (const task of tasks) {
-    if (task && task.day) {
-      for (const _record of task.records || []) dateSet.add(task.day)
-    }
-  }
-  for (const key of approvals.keys()) dateSet.add(Number(key.split('|')[1]))
-  for (const key of remedies.keys()) dateSet.add(Number(key.split('|')[1]))
-  const days = Array.from(dateSet).sort((a, b) => a - b)
-
-  const people = new Map()
   const directory = options.people || new Map()
+  const dateSet = new Set(tasks.filter(task => task?.day).map(task => Number(task.day)))
+  for (const key of [...approvals.keys(), ...remedies.keys()]) dateSet.add(Number(key.split('|')[1]))
+  const days = options.from && options.to ? calendarDays(options.from, options.to).map(toDayNumber)
+    : [...dateSet].filter(Number.isFinite).sort((a, b) => a - b)
+  const includedDays = new Set(days)
+  const people = new Map()
+  const returnedDays = new Set()
 
-  const bucketOf = (userId, name, day) => {
-    const known = directory.get(userId) || {}
-    if (!people.has(userId)) {
-      people.set(userId, {
-        name: known.name || name || userId,
-        department: known.department || '',
-        days: new Map(),
-      })
-    }
-    const person = people.get(userId)
-    if (!person.days.has(day)) person.days.set(day, { punches: [], shifts: [], shift: '' })
+  function personOf(userId, name) {
+    const known = directory.get(userId)
+    if (!people.has(userId)) people.set(userId, {
+      name: known?.name || name || userId,
+      department: known?.department || '',
+      days: new Map(),
+    })
+    return people.get(userId)
+  }
+  function bucketOf(userId, name, day) {
+    const person = personOf(userId, name)
+    if (!person.days.has(day)) person.days.set(day, {
+      punches: [], results: new Set(), shift: '', work: [], scheduled: [],
+      leave: [], approvedWork: [], overtime: [], upstreamPending: false, hasResult: false,
+    })
     return person.days.get(day)
   }
+  for (const userId of directory.keys()) personOf(userId)
 
   for (const task of tasks) {
-    if (!task || !task.day) continue
-    const userId = task.user_id || task.employee_name
-    const bucket = bucketOf(userId, task.employee_name, task.day)
-    for (const record of task.records || []) {
-      const shiftTokens = []
-      const shiftIn = clockText(record.check_in_shift_time)
-      const shiftOut = clockText(record.check_out_shift_time)
-      if (!bucket.shift && shiftIn && shiftOut && shiftIn !== shiftOut) {
-        bucket.shift = shiftIn + '-' + shiftOut
+    const day = Number(task?.day)
+    const userId = task?.user_id || task?.employee_name
+    if (!userId || !includedDays.has(day) || !task.records?.length) continue
+    const date = dayIso(day)
+    const bucket = bucketOf(userId, task.employee_name, day)
+    for (const record of task.records) {
+      const planned = punchInterval(record.check_in_shift_time, record.check_out_shift_time, date)
+      if (planned) {
+        bucket.scheduled.push(planned)
+        if (!bucket.shift && planned[0] >= 0) {
+          bucket.shift = clockText(record.check_in_shift_time) + '-' + clockText(record.check_out_shift_time)
+        }
       }
-      const inTime = record.check_in_record ? clockText(record.check_in_record.check_time) : ''
-      const outTime = record.check_out_record ? clockText(record.check_out_record.check_time) : ''
-      if (inTime) bucket.punches.push({ time: inTime, field: !!record.check_in_record.is_field })
-      if (outTime) bucket.punches.push({ time: outTime, field: !!record.check_out_record.is_field })
-      const inToken = recordText(record.check_in_record, record.check_in_result)
-      const outToken = recordText(record.check_out_record, record.check_out_result)
-      if (inToken) shiftTokens.push(inToken)
-      if (outToken) shiftTokens.push(outToken)
-      if (shiftTokens.length) bucket.shifts.push(shiftTokens.join(','))
+      const first = record.check_in_record
+      const last = record.check_out_record
+      const unconfirmed = [first, last].some(punch => punch?.check_result === 'PendingApproval') ||
+        [record.check_in_result_supplement, record.check_out_result_supplement].includes('CardReplacementApplication')
+      if (unconfirmed) bucket.upstreamPending = true
+      for (const [punch, status] of [[first, record.check_in_result], [last, record.check_out_result]]) {
+        const clock = clockText(punch?.check_time)
+        if (clock) bucket.punches.push(clock + (punch.is_field ? '外勤' : ''))
+        const text = recordText(punch, status)
+        if (text) bucket.results.add(text)
+        if (clock || text) bucket.hasResult = true
+        if (status === 'Todo') bucket.upstreamPending = true
+      }
+      const worked = punchInterval(first?.check_time, last?.check_time, date)
+      if (worked && !unconfirmed && ![record.check_in_result, record.check_out_result].includes('Invalid')) bucket.work.push(worked)
     }
   }
 
-  const clock = (value) => {
-    const match = /(\d{1,2}):(\d{2})/.exec(String(value || ''))
-    return match ? String(match[1]).padStart(2, '0') + ':' + match[2] : ''
-  }
-  const range = (item) => {
-    const start = clock(item.start)
-    const end = clock(item.end)
-    if (!start || !end) return ''
-    return start + '-' + end
-  }
-
-  const dayNumber = (value) => {
-    const match = /(\d{4})-(\d{2})-(\d{2})/.exec(String(value || ''))
-    return match ? Number(match[1] + match[2] + match[3]) : 0
-  }
-
-  // Feishu repeats one approval on every date it covers. Keep it on its start
-  // date only, so a two-day leave is not counted twice.
+  const allApprovals = new Map()
   for (const [key, record] of approvals) {
-    const parts = key.split('|')
-    const person = people.get(parts[0])
-    const bucket = person && person.days.get(Number(parts[1]))
-    if (!bucket) continue
-    for (const out of record.outs || []) {
-      if (dayNumber(out.start) && dayNumber(out.start) !== Number(parts[1])) continue
-      const label = range(out)
-      if (label) bucket.shifts.push('外出(' + label + ')')
-    }
-    for (const trip of record.trips || []) {
-      if (dayNumber(trip.start) && dayNumber(trip.start) !== Number(parts[1])) continue
-      const label = range(trip)
-      if (label) bucket.shifts.push('出差(' + label + ')')
-    }
-    for (const overtime of record.overtime || []) {
-      if (dayNumber(overtime.start) && dayNumber(overtime.start) !== Number(parts[1])) continue
-      const label = range(overtime)
-      if (label) bucket.shifts.push('加班(' + label + ')')
-    }
-    for (const leave of record.leaves || []) {
-      if (dayNumber(leave.start) && dayNumber(leave.start) !== Number(parts[1])) continue
-      const name = (leave.i18n_names && (leave.i18n_names.ch || leave.i18n_names.en)) || '请假'
-      const interval = Number(leave.interval) || 0
-      let days = 1
-      if (interval > 0) {
-        days = leave.unit === 3 ? interval / 86400 : interval / 28800
-        days = Math.max(0.5, Math.round(days * 2) / 2)
+    const [userId] = key.split('|')
+    for (const [type, label] of [['outs', '外出'], ['trips', '出差'], ['overtime', '加班'], ['leaves', '请假']]) {
+      for (const item of record[type] || []) {
+        const identity = JSON.stringify([userId, type, item.id || '', item.start, item.end, item.name || ''])
+        allApprovals.set(identity, { ...item, userId, type, label: item.name || label })
       }
-      bucket.shifts.push(name + '(' + days + '天)')
+    }
+  }
+  for (const item of allApprovals.values()) {
+    for (const day of days) {
+      const portion = approvalPortion(item, dayIso(day))
+      if (!portion) continue
+      const bucket = bucketOf(item.userId, '', day)
+      const text = clockAtMinute(portion[0]) + '-' + clockAtMinute(portion[1])
+      bucket.results.add(item.label + '(' + text + ')')
+      if (item.type === 'leaves') bucket.leave.push(portion)
+      else if (item.type === 'overtime') bucket.overtime.push(portion)
+      else bucket.approvedWork.push(portion)
     }
   }
 
   for (const [key, list] of remedies) {
-    const parts = key.split('|')
-    const person = people.get(parts[0])
-    const bucket = person && person.days.get(Number(parts[1]))
-    if (!bucket) continue
+    const [userId, date] = key.split('|')
+    const day = Number(date)
+    if (!includedDays.has(day)) continue
     for (const remedy of list) {
       if (!remedy.time) continue
-      const label = remedy.workType === 1 ? '补卡上班' : '补卡下班'
-      bucket.shifts.push(label + '(' + remedy.time + ')')
+      const label = Number(remedy.workType) === 1 ? '补卡上班' : '补卡下班'
+      bucketOf(userId, '', day).results.add(label + '(' + remedy.time + ')')
     }
   }
 
-  const punchColumns = days.length
-  const offset = 2
-  const width = offset + punchColumns * 3
-  const header1 = new Array(width).fill('')
-  header1[0] = '姓名'
-  header1[1] = '部门'
-  header1[offset] = '排班时间'
-  header1[offset + punchColumns] = '打卡时间'
-  header1[offset + punchColumns * 2] = '每日考勤结果'
-  const header2 = new Array(width).fill('')
-  header2[0] = ''
-  header2[1] = ''
-  days.forEach((day, index) => {
-    header2[offset + index] = dayIso(day)
-    header2[offset + punchColumns + index] = dayIso(day)
-    header2[offset + punchColumns * 2 + index] = dayIso(day)
-  })
-
-  const rows = [header1, header2]
+  const labels = days.map(dayIso)
+  const headings = ['排班时间', '打卡时间', '每日考勤结果']
+  const header = ['姓名', '部门', ...headings.flatMap(label => days.map((_, index) => index ? '' : label))]
+  const matrix = [header, ['', '', ...headings.flatMap(() => labels)]]
+  const facts = []
   for (const person of people.values()) {
-    const row = new Array(width).fill('')
-    row[0] = person.name
-    row[1] = person.department
-    days.forEach((day, index) => {
-      const bucket = person.days.get(day)
-      if (!bucket) return
-      const times = bucket.punches.map((punch) => punch.time + (punch.field ? '外勤' : ''))
-      row[offset + index] = bucket.shift || '-'
-      row[offset + punchColumns + index] = times.length ? times.join(',') : '-'
-      row[offset + punchColumns * 2 + index] = bucket.shifts.length ? bucket.shifts.join(';') : '-'
-    })
-    rows.push(row)
+    const lookup = {}
+    for (const [day, data] of person.days) {
+      if (!data.hasResult && !data.upstreamPending && !data.scheduled.length && !data.results.size) continue
+      returnedDays.add(day)
+      lookup[dayIso(day)] = {
+        work: data.work,
+        scheduled: data.scheduled,
+        leave: data.leave,
+        approvedWork: data.approvedWork,
+        overtime: data.overtime,
+        hasResult: data.hasResult,
+        upstreamPending: data.upstreamPending,
+      }
+    }
+    facts.push(lookup)
+    matrix.push([
+      person.name, person.department,
+      ...days.map(day => person.days.get(day)?.shift || ''),
+      ...days.map(day => [...new Set(person.days.get(day)?.punches || [])].join(',')),
+      ...days.map(day => [...(person.days.get(day)?.results || [])].join(';')),
+    ])
   }
-
-  let remedyCount = 0
-  for (const list of remedies.values()) remedyCount += list.length
-  let outingCount = 0
-  let leaveCount = 0
-  let overtimeCount = 0
-  for (const record of approvals.values()) {
-    outingCount += (record.outs || []).length + (record.trips || []).length
-    leaveCount += (record.leaves || []).length
-    overtimeCount += (record.overtime || []).length
-  }
-
+  const coveredDays = [...returnedDays].sort((a, b) => a - b).map(dayIso)
   return {
-    matrix: rows,
+    matrix, facts,
     meta: {
-      days: days.map(dayIso),
+      days: labels,
+      coveredDays,
+      lastReturnedDay: coveredDays.at(-1) || null,
+      missingResultDays: labels.filter(date => !returnedDays.has(toDayNumber(date))),
       people: people.size,
-      remedies: remedyCount,
-      outings: outingCount,
-      leaves: leaveCount,
-      overtime: overtimeCount,
-      from: days.length ? dayIso(days[0]) : options.from || '',
-      to: days.length ? dayIso(days[days.length - 1]) : options.to || '',
+      from: labels[0] || options.from || '',
+      to: labels.at(-1) || options.to || '',
     },
   }
 }
 
 export async function pullAttendance(from, to) {
-  const credentials = await loadCredentials()
+  const credentials = loadCredentials()
   if (!credentials.appId || !credentials.appSecret) {
     throw Object.assign(new Error('考勤同步所用的飞书应用凭证尚未配置'), { code: 'credentials' })
   }
   const token = await tenantToken(credentials.appId, credentials.appSecret)
 
-  // `/contact/v3/scopes` is the authoritative list of people this app may see.
-  // `find_by_department` also returns colleagues outside the app's availability
-  // scope (they have no usable records), so the roster stays scopes-only.
-  const openIdSet = new Set()
+  // Keep the existing access boundary: only users returned by this application's contact scope.
+  const openIds = new Set()
+  const seenPages = new Set()
+  let hasIndirectScope = false
   let pageToken = ''
   do {
     const query = '?page_size=50' + (pageToken ? '&page_token=' + encodeURIComponent(pageToken) : '')
     const scopes = await feishu(token, '/contact/v3/scopes' + query)
-    for (const id of scopes.user_ids || []) openIdSet.add(id)
+    for (const id of scopes.user_ids || []) openIds.add(id)
+    if (scopes.department_ids?.length || scopes.group_ids?.length) hasIndirectScope = true
     pageToken = scopes.has_more ? scopes.page_token || '' : ''
-    if (openIdSet.size > 5000) throw new Error("通讯录范围超出单次报表上限")
+    if (scopes.has_more && (!pageToken || seenPages.has(pageToken)) || openIds.size > 5000) {
+      throw Object.assign(new Error('飞书通讯录范围读取不完整，请联系管理员核对应用可见范围'), { code: 'incomplete' })
+    }
+    seenPages.add(pageToken)
   } while (pageToken)
 
-  const openIds = Array.from(openIdSet)
-
-  const directory = []
   const seenUsers = new Set()
-  for (const chunk of chunks(openIds, 50)) {
-    const query = '?user_id_type=open_id&user_ids=' + chunk.map(encodeURIComponent).join('&user_ids=')
+  const employees = []
+  for (const batch of chunks([...openIds], 50)) {
+    const query = '?user_id_type=open_id&user_ids=' + batch.map(encodeURIComponent).join('&user_ids=')
     const data = await feishu(token, '/contact/v3/users/batch' + query)
     for (const user of data.items || []) {
-      if (!user.open_id || seenUsers.has(user.open_id)) continue
-      seenUsers.add(user.open_id)
-      directory.push({
-        openId: user.open_id,
-        userId: user.user_id,
-        name: user.name,
-        departmentIds: user.department_ids || [],
-      })
+      if (!openIds.has(user.open_id) || !user.user_id || seenUsers.has(user.user_id)) continue
+      seenUsers.add(user.user_id)
+      employees.push(user)
     }
   }
+  if (!employees.length) throw Object.assign(new Error('飞书应用可见范围内没有可用于考勤查询的成员'), { code: 'roster' })
 
-  const departmentIds = []
-  for (const user of directory) {
-    for (const id of user.departmentIds) {
-      if (id !== '0' && !departmentIds.includes(id)) departmentIds.push(id)
-    }
-  }
+  const departmentIds = [...new Set(employees.flatMap(user => user.department_ids || []).filter(id => id !== '0'))]
   const departmentNames = new Map()
-  for (const chunk of chunks(departmentIds, 50)) {
-    const query =
-      '?department_id_type=open_department_id&department_ids=' +
-      chunk.map(encodeURIComponent).join('&department_ids=')
+  for (const batch of chunks(departmentIds, 50)) {
+    const query = '?department_id_type=open_department_id&department_ids=' + batch.map(encodeURIComponent).join('&department_ids=')
     const data = await feishu(token, '/contact/v3/departments/batch' + query)
-    for (const department of data.items || []) {
-      if (department.open_department_id && department.name) {
-        departmentNames.set(department.open_department_id, department.name)
-      }
-    }
+    for (const department of data.items || []) departmentNames.set(department.open_department_id, department.name)
   }
-  const peopleDirectory = new Map()
-  for (const user of directory) {
-    const names = user.departmentIds.map((id) => departmentNames.get(id)).filter(Boolean)
-    if (!user.userId) continue
-    peopleDirectory.set(user.userId, { name: user.name, department: names.join(' / ') })
-  }
-
-  const userIds = directory.map((user) => user.userId).filter(Boolean)
-  if (!userIds.length) throw Object.assign(new Error('飞书应用的通讯录可见范围内没有可用于查询考勤的成员'), { code: 'roster' })
+  const directory = new Map(employees.map(user => [user.user_id, {
+    name: user.name, department: (user.department_ids || []).map(id => departmentNames.get(id)).filter(Boolean).join(' / '),
+  }]))
 
   const tasks = []
-  for (const chunk of chunks(userIds, 50)) {
-    const data = await feishu(
-      token,
-      '/attendance/v1/user_tasks/query?employee_type=employee_id',
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          user_ids: chunk,
-          check_date_from: toDayNumber(from),
-          check_date_to: toDayNumber(to),
-          need_overtime_result: false,
-        }),
-      },
-    )
-    for (const task of data.user_task_results || []) tasks.push(task)
-  }
-
-  // Approved 补卡 (status 2) — Feishu already folds them into the punch records,
-  // but we surface them so the panel can show why a day counts.
   const remedies = new Map()
-  const rangeStart = Math.floor(new Date(from + 'T00:00:00+08:00').getTime() / 1000)
-  const rangeEnd = Math.floor(new Date(to + 'T23:59:59+08:00').getTime() / 1000)
-  for (const chunk of chunks(userIds, 50)) {
-    const data = await feishu(
-      token,
-      '/attendance/v1/user_task_remedys/query?employee_type=employee_id',
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          user_ids: chunk,
-          check_time_from: String(rangeStart),
-          check_time_to: String(rangeEnd),
-          check_date_type: 'PeriodTime',
-          status: 2,
-        }),
-      },
-    )
-    for (const remedy of data.user_remedys || []) {
-      const key = remedy.user_id + '|' + remedy.remedy_date
-      if (!remedies.has(key)) remedies.set(key, [])
-      remedies.get(key).push({
-        workType: remedy.work_type,
-        time: clockText(remedy.time) || clockText(remedy.remedy_time),
-      })
-    }
-  }
-
-  // Approved 外出 / 出差 / 请假 stay outside the punch records, so they need to
-  // reach the panel as their own statements.
   const approvals = new Map()
-  for (const chunk of chunks(userIds, 50)) {
-    const data = await feishu(
-      token,
-      '/attendance/v1/user_approvals/query?employee_type=employee_id',
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          user_ids: chunk,
-          check_date_from: toDayNumber(from),
-          check_date_to: toDayNumber(to),
-          check_date_type: 'PeriodTime',
+  const unavailable = new Set()
+  const query = (endpoint, payload, suffix = '') => feishu(
+    token, '/attendance/v1/' + endpoint + '/query?employee_type=employee_id' + suffix,
+    { method: 'POST', body: JSON.stringify(payload) },
+  )
+  for (const dates of chunks(calendarDays(from, to), 31)) {
+    const rangeStart = Math.floor(beijingDayStart(dates[0]) / 1000)
+    const rangeEnd = Math.floor((beijingDayStart(dates.at(-1)) + DAY_MS - 1) / 1000)
+    const queryDates = { check_date_from: toDayNumber(dates[0]), check_date_to: toDayNumber(dates.at(-1)) }
+    for (const batch of chunks([...directory.keys()], 50)) {
+      const result = await query('user_tasks', {
+        user_ids: batch, ...queryDates, need_overtime_result: false,
+      }, '&ignore_invalid_users=true')
+      if (result.user_task_results != null && !Array.isArray(result.user_task_results)) {
+        throw Object.assign(new Error('飞书没有返回完整的打卡结果，请重试'), { code: 'incomplete' })
+      }
+      const excluded = new Set([...(result.invalid_user_ids || []), ...(result.unauthorized_user_ids || [])])
+      const valid = batch.filter(id => !excluded.has(id))
+      const visible = new Set(valid)
+      for (const id of batch) if (excluded.has(id)) unavailable.add(id)
+      tasks.push(...(result.user_task_results || []).filter(item => visible.has(item.user_id)))
+      if (!valid.length) continue
+      const [remedyData, approvalData] = await Promise.all([
+        query('user_task_remedys', {
+          user_ids: valid, check_time_from: String(rangeStart), check_time_to: String(rangeEnd),
+          check_date_type: 'PeriodTime', status: 2,
         }),
-      },
-    )
-    for (const record of data.user_approvals || []) {
-      const key = record.user_id + '|' + Number(record.date)
-      const current = approvals.get(key) || { outs: [], leaves: [], trips: [], overtime: [] }
-      if (!current.overtime) current.overtime = []
-      for (const out of record.outs || []) current.outs.push({ start: out.start_time, end: out.end_time })
-      for (const trip of record.trips || []) current.trips.push({ start: trip.start_time, end: trip.end_time })
-      for (const overtime of record.overtime_works || []) {
-        current.overtime.push({ start: overtime.start_time, end: overtime.end_time })
+        query('user_approvals', { user_ids: valid, ...queryDates, check_date_type: 'PeriodTime', status: 2 }),
+      ])
+      for (const remedy of remedyData.user_remedys || []) {
+        if (!visible.has(remedy.user_id)) continue
+        const key = remedy.user_id + '|' + remedy.remedy_date
+        if (!remedies.has(key)) remedies.set(key, [])
+        remedies.get(key).push({
+          workType: remedy.work_type, time: clockText(remedy.time) || clockText(remedy.remedy_time),
+        })
       }
-      for (const leave of record.leaves || []) {
-        current.leaves.push({ start: leave.start_time, end: leave.end_time, i18n_names: leave.i18n_names })
+      for (const record of approvalData.user_approvals || []) {
+        if (!visible.has(record.user_id)) continue
+        const key = record.user_id + '|' + Number(record.date)
+        const combined = approvals.get(key) || { outs: [], leaves: [], trips: [], overtime: [] }
+        for (const [key, source] of [['outs', 'outs'], ['trips', 'trips'], ['overtime', 'overtime_works'], ['leaves', 'leaves']]) {
+          for (const item of record[source] || []) {
+            const name = source === 'leaves' ? item.i18n_names?.ch || '' : ''
+            combined[key].push({ id: item.approval_id, start: item.start_time, end: item.end_time, name })
+          }
+        }
+        approvals.set(key, combined)
       }
-      approvals.set(key, current)
     }
   }
-
-  const built = buildMatrix(tasks, {
-    from,
-    to,
-    people: peopleDirectory,
-    remedies,
-    approvals,
-  })
+  const built = buildMatrix(tasks, { from, to, people: directory, remedies, approvals })
   return {
     ...built,
     meta: {
       ...built.meta,
-      people: directory.length,
+      unavailablePeople: unavailable.size + Math.max(0, openIds.size - directory.size),
+      hasIndirectScope,
       pulledAt: new Date().toISOString(),
     },
   }

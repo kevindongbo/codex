@@ -718,6 +718,7 @@ var __attendanceBoard = (function () {
 
   function classifyLabel(label) {
     if (/尚未打卡|未打卡/.test(label)) return 'notClocked';
+    if (/无效打卡/.test(label)) return 'missing';
     if (/补卡/.test(label)) return 'remedy';
     if (/无需打卡/.test(label)) return 'noNeedCheck';
     if (/缺卡/.test(label)) return 'missing';
@@ -764,6 +765,13 @@ var __attendanceBoard = (function () {
     }
     total += end - start;
     return Math.min(total, 24 * 60);
+  }
+
+  function overlapIntervals(left, right) {
+    return left.flatMap(function (a) {
+      return right.map(function (b) { return [Math.max(a[0], b[0]), Math.min(a[1], b[1])]; })
+        .filter(function (part) { return part[1] > part[0]; });
+    });
   }
 
   function parseStatusTokens(text) {
@@ -858,6 +866,9 @@ var __attendanceBoard = (function () {
     // Days after today are scheduled shifts, not attendance results: they must
     // never inflate 缺勤 or show up as 未打卡.
     var today = (options && options.today) || todayIso();
+    var liveFacts = options && options.liveFacts;
+    var live = Array.isArray(liveFacts);
+    var observedAt = Date.parse((options && options.pulledAt) || '') || Date.now();
     var liveColumns = {
       dates: columns.dates.filter(function (item) { return item.date <= today; }),
       summary: columns.summary,
@@ -879,7 +890,10 @@ var __attendanceBoard = (function () {
         crossDayEndMinutes: rules.crossDayEndMinutes,
         minDailyHours: rules.minDailyHours,
         deriveLate: rules.deriveLate,
-      }));
+        today: today,
+        live: live,
+        observedAt: observedAt,
+      }, live ? liveFacts[row - header.subRow - 1] || {} : null, row));
     }
     if (!people.length) throw new Error('ATT_NO_PEOPLE');
 
@@ -887,11 +901,10 @@ var __attendanceBoard = (function () {
     var scheduledDates = {};
     people.forEach(function (person) {
       person.days.forEach(function (day) {
-        if (day.date !== today && day.scheduled && day.kind !== 'noNeedCheck') scheduledDates[day.date] = true;
+        if (day.accountableDays > 0 || day.leaveCredit > 0) scheduledDates[day.date] = true;
       });
     });
-    var workdays = Object.keys(scheduledDates).length
-      || dates.filter(function (item) { return item.weekdayIndex !== 0 && item.weekdayIndex !== 6; }).length;
+    var workdays = Object.keys(scheduledDates).length;
 
     var stats = {
       people: people.length,
@@ -904,8 +917,8 @@ var __attendanceBoard = (function () {
       remedies: 0,
       absenceDays: 0,
       abnormalPeople: 0,
-      rateSum: 0,
-      rateCount: 0,
+      attendanceCredit: 0,
+      accountableDays: 0,
       actualHours: 0,
       expectedHours: 0,
     };
@@ -917,26 +930,28 @@ var __attendanceBoard = (function () {
       stats.remedies += person.remedies;
       stats.absenceDays += person.absenceDays;
       if (person.abnormalDays > 0) stats.abnormalPeople++;
-      if (person.rate != null) {
-        stats.rateSum += person.rate;
-        stats.rateCount++;
-      }
+      stats.attendanceCredit += person.attendanceCredit;
+      stats.accountableDays += person.accountableDays;
       if (person.actualHours != null) stats.actualHours += person.actualHours;
       if (person.expectedHours != null) stats.expectedHours += person.expectedHours;
     });
-    stats.avgRate = stats.rateCount ? stats.rateSum / stats.rateCount : null;
+    stats.avgRate = stats.accountableDays ? stats.attendanceCredit / stats.accountableDays : null;
 
     var daily = dates.map(function (item) {
       var present = 0;
       var expected = 0;
+      var coverage = 0;
+      var pending = item.date === today;
       people.forEach(function (person) {
         var day = null;
         for (var i = 0; i < person.days.length; i++) {
           if (person.days[i].date === item.date) { day = person.days[i]; break; }
         }
         if (!day) return;
-        if (day.scheduled || day.kind !== 'noNeedCheck') expected++;
-        if (day.present) present++;
+        if (day.coverage !== 'unreported') coverage++;
+        if (day.coverage === 'pending') pending = true;
+        expected += day.accountableDays;
+        present += day.attendanceCredit;
       });
       return {
         date: item.date,
@@ -944,13 +959,16 @@ var __attendanceBoard = (function () {
         weekdayIndex: item.weekdayIndex,
         present: present,
         expected: expected,
-        rate: expected ? present / expected : 0,
+        coverage: coverage,
+        pending: pending,
+        rate: expected ? present / expected : null,
       };
     });
 
     return {
       people: people,
       dates: dates,
+      publishedDates: live ? dates.filter(function (day) { return day.date < today; }) : dates,
       workdays: workdays,
       hasDaily: dates.length > 0,
       daily: daily,
@@ -959,8 +977,9 @@ var __attendanceBoard = (function () {
     };
   }
 
-  function readPerson(matrix, row, name, columns, rules) {
+  function readPerson(matrix, row, name, columns, rules, facts, rowKey) {
     var person = {
+      rowKey: rowKey,
       name: name,
       days: [],
       presentDays: 0,
@@ -992,6 +1011,8 @@ var __attendanceBoard = (function () {
       shortDays: 0,
       department: '',
       rate: null,
+      attendanceCredit: 0,
+      accountableDays: 0,
     };
 
     var byDate = new Map();
@@ -1029,6 +1050,7 @@ var __attendanceBoard = (function () {
     var minDailyHours = rules.minDailyHours;
 
     dates.forEach(function (raw) {
+      var fact = facts && facts[raw.date];
       var shiftInterval = tokenInterval(raw.shiftCell);
       var scheduled = false;
       var shiftStart = null;
@@ -1044,6 +1066,12 @@ var __attendanceBoard = (function () {
           shiftStart = rules.sundayStartMinutes;
         }
         shiftMinutes = Math.max(0, shiftEnd - shiftStart);
+      }
+      if (fact && fact.scheduled.length) {
+        scheduled = true;
+        shiftStart = Math.min.apply(null, fact.scheduled.map(function (interval) { return interval[0]; }));
+        shiftEnd = Math.max.apply(null, fact.scheduled.map(function (interval) { return interval[1]; }));
+        shiftMinutes = unionMinutes(fact.scheduled);
       }
 
       var punches = parsePunches(raw.punchesCell);
@@ -1063,8 +1091,15 @@ var __attendanceBoard = (function () {
 
       var crossDayLimit = 24 * 60 + (rules.crossDayEndMinutes != null ? rules.crossDayEndMinutes : 60);
       var crossDayExceeded = false;
+      var approvedDuty = [];
       var intervals = [];
-      if (punches.length >= 2) {
+      if (fact) {
+        // An approved trip or outing covers the work shift, including on a multi-day approval.
+        var shiftForDuty = fact.scheduled.length ? fact.scheduled : [[rules.startMinutes, rules.endMinutes]];
+        approvedDuty = overlapIntervals(fact.approvedWork, shiftForDuty);
+        intervals = fact.work.concat(approvedDuty, fact.overtime);
+      }
+      if (!rules.live && punches.length >= 2) {
         var firstPunch = punches[0].minutes;
         var lastPunch = punches[punches.length - 1].minutes;
         if (lastPunch < firstPunch) {
@@ -1084,7 +1119,7 @@ var __attendanceBoard = (function () {
         if (token.kind === 'outing' || token.kind === 'overtime') {
           hasCoveringApproval = true;
           var interval = tokenInterval(token.detail);
-          if (interval) intervals.push(interval);
+          if (interval && !rules.live) intervals.push(interval);
         }
         if (token.kind === 'remedy') hasRemedy = true;
       });
@@ -1093,19 +1128,26 @@ var __attendanceBoard = (function () {
       // cutoff (default 01:00); anything later is clamped, not credited.
       intervals = intervals.filter(function (interval) {
         if (interval[0] >= crossDayLimit) return false;
-        if (interval[1] > crossDayLimit) interval[1] = crossDayLimit;
+        if (interval[1] > crossDayLimit) {
+          crossDayExceeded = true;
+          interval = [interval[0], crossDayLimit];
+        }
         return interval[1] > interval[0];
+      }).map(function (interval) {
+        return [interval[0], Math.min(interval[1], crossDayLimit)];
       });
 
       var workedMinutes = unionMinutes(intervals);
       var dayHours = workedMinutes / 60;
-      workedTotal += workedMinutes;
-
       var kind = classifyDay(tokens);
       if (!tokens.length && punches.length) kind = 'normal';
       // A day counts as attendance at the minimum hours, or when an approved
       // 补卡 / 外出 / 出差 / 加班 covers it.
-      var effective = hasRemedy || hasCoveringApproval || dayHours >= minDailyHours;
+      var effective = rules.live ? (workedMinutes > 0 && dayHours >= minDailyHours) ||
+        approvedDuty.length > 0 || (fact && fact.overtime.length > 0 && workedMinutes > 0) ||
+        (hasRemedy && punches.length > 0 && !tokens.some(function (token) {
+          return ['missing', 'notClocked', 'absent'].includes(token.kind);
+        })) : hasRemedy || hasCoveringApproval || dayHours >= minDailyHours;
       if (!effective && dayHours > 0 && (kind === 'normal' || kind === 'none')) kind = 'short';
 
       var leaveTokens = tokens.filter(function (token) { return token.kind === 'leave'; });
@@ -1133,6 +1175,19 @@ var __attendanceBoard = (function () {
         else if (rangeLeave > 0) leave = rangeLeave >= 4 * 60 ? 1 : 0.5;
         else leave = halves > 0 ? Math.min(1, halves * 0.5) : 1;
       }
+      if (fact && fact.leave.length) {
+        var leaveParts = fact.scheduled.length ? overlapIntervals(fact.leave, fact.scheduled) : fact.leave;
+        leave = Math.min(1, unionMinutes(leaveParts) / (shiftMinutes || DAILY_HOURS * 60));
+      }
+      if (rules.live && leave >= 0.999 && !effective) {
+        kind = 'leave';
+        tokens = tokens.filter(function (token) {
+          return !['missing', 'notClocked', 'absent', 'late', 'early'].includes(token.kind);
+        });
+      }
+      var stillInProgress = raw.date >= rules.today || (rules.live && fact && (fact.upstreamPending ||
+        (shiftEnd != null && Date.parse(raw.date + 'T00:00:00+08:00') + shiftEnd * 60000 > rules.observedAt)));
+      var coverage = stillInProgress ? 'pending' : rules.live && !fact ? 'unreported' : 'reported';
 
       var day = {
         date: raw.date,
@@ -1150,8 +1205,17 @@ var __attendanceBoard = (function () {
         shiftStart: shiftStart,
         shiftEnd: shiftEnd,
         crossDay: crossDayExceeded,
+        coverage: coverage,
+        sourceWorkday: Boolean(fact && (scheduled || fact.hasResult || fact.leave.length || approvedDuty.length)),
+        incomplete: rules.live && !effective && (kind === 'missing' || kind === 'other' || (!tokens.length && !workedMinutes)),
+        accountableDays: 0,
+        attendanceCredit: 0,
+        leaveCredit: 0,
       };
       person.days.push(day);
+
+      if (rules.live && coverage !== 'reported') return;
+      workedTotal += workedMinutes;
 
       if (effective) person.presentDays++;
       else if (dayHours > 0) person.shortDays++;
@@ -1182,23 +1246,26 @@ var __attendanceBoard = (function () {
     // schedule data fall back to the Mon–Fri heuristic.
     var hasSchedule = person.days.some(function (day) { return day.scheduled; });
     person.hasSchedule = hasSchedule;
-    var today = todayIso();
     person.workdays = 0;
     person.presentWorkdays = 0;
     person.leaveWorkdays = 0;
+    var expectedMinutes = 0;
     person.days.forEach(function (day) {
-      var accountable = hasSchedule
-        ? day.scheduled
-        : day.weekdayIndex !== 0 && day.weekdayIndex !== 6;
-      // Today is still in progress: it shows in the detail but never counts as
-      // an absence before the day is over.
-      if (day.date === today) return;
-      if (!accountable || day.kind === 'noNeedCheck') return;
+      var weekday = day.weekdayIndex !== 0 && day.weekdayIndex !== 6;
+      var accountable = rules.live ? weekday && day.sourceWorkday && !day.incomplete
+        : hasSchedule ? day.scheduled : weekday;
+      if (day.coverage !== 'reported' || !accountable || day.kind === 'noNeedCheck') return;
       person.workdays++;
       if (day.present) person.presentWorkdays++;
-      person.leaveWorkdays += day.leaveDays;
+      day.leaveCredit = Math.max(0, Math.min(1, day.leaveDays));
+      day.accountableDays = 1 - day.leaveCredit;
+      day.attendanceCredit = day.present ? day.accountableDays : 0;
+      person.leaveWorkdays += day.leaveCredit;
+      person.accountableDays += day.accountableDays;
+      person.attendanceCredit += day.attendanceCredit;
+      expectedMinutes += rules.live && day.shiftMinutes ? Math.min(day.shiftMinutes, DAILY_HOURS * 60) : DAILY_HOURS * 60;
     });
-    person.absenceDays = Math.max(0, Math.round((person.workdays - person.presentWorkdays - person.leaveWorkdays) * 10) / 10);
+    person.absenceDays = Math.max(0, Math.round((person.accountableDays - person.attendanceCredit) * 10) / 10);
 
     var summary = columns.summary;
     person.department = summary.department != null ? cellAt(matrix, row, summary.department) : '';
@@ -1215,15 +1282,14 @@ var __attendanceBoard = (function () {
     if (reportEarly != null) person.early = Math.max(person.early, reportEarly);
 
     if (person.expectedHours == null) {
-      person.expectedHours = person.workdays ? person.workdays * DAILY_HOURS : null;
+      person.expectedHours = expectedMinutes ? Math.round(expectedMinutes / 6) / 10 : null;
       person.estimatedExpected = person.expectedHours != null;
     }
     if (person.actualHours == null && workedTotal > 0) {
       person.actualHours = Math.round((workedTotal / 60) * 10) / 10;
       person.estimatedHours = true;
     }
-    var accountableDays = person.workdays - person.leaveWorkdays;
-    person.rate = accountableDays > 0 ? Math.min(1, person.presentWorkdays / accountableDays) : null;
+    person.rate = person.accountableDays > 0 ? person.attendanceCredit / person.accountableDays : null;
 
     return person;
   }
@@ -1266,7 +1332,7 @@ var __attendanceBoard = (function () {
   /* -------------------------------------------------------------- helpers */
 
   function presentText(person) {
-    return String(person.presentWorkdays);
+    return formatDays(person.attendanceCredit);
   }
 
   function rateText(rate) {
@@ -1314,21 +1380,6 @@ var __attendanceBoard = (function () {
     return isoDay(window.DongboFeishuTeam.beijingCalendarDate());
   }
 
-  function defaultSyncRange() {
-    var today = window.DongboFeishuTeam.beijingCalendarDate();
-    return { from: isoDay(new Date(today.getFullYear(), today.getMonth(), 1)), to: isoDay(today) };
-  }
-
-  function monthRange(offset) {
-    var today = window.DongboFeishuTeam.beijingCalendarDate();
-    var first = new Date(today.getFullYear(), today.getMonth() + offset, 1);
-    var last = new Date(today.getFullYear(), today.getMonth() + offset + 1, 0);
-    // The current month is a live board: stop at today, so scheduled future
-    // shifts are not published as 缺勤.
-    var end = offset === 0 ? today : last;
-    return { from: isoDay(first), to: isoDay(end) };
-  }
-
   function loadRules() {
     try {
       var raw = window.localStorage.getItem('dsh.attendance.rules');
@@ -1353,27 +1404,6 @@ var __attendanceBoard = (function () {
       window.localStorage.setItem('dsh.attendance.rules', JSON.stringify(rules));
     } catch (err) {
       /* storage may be unavailable; the rules still apply for this session */
-    }
-  }
-
-  function loadLastSync() {
-    try {
-      var raw = window.localStorage.getItem('dsh.attendance.lastSync');
-      if (!raw) return null;
-      var parsed = JSON.parse(raw);
-      var iso = /^\d{4}-\d{2}-\d{2}$/;
-      if (!iso.test(parsed.from) || !iso.test(parsed.to) || parsed.from > parsed.to) return null;
-      return { from: parsed.from, to: parsed.to };
-    } catch (err) {
-      return null;
-    }
-  }
-
-  function saveLastSync(range) {
-    try {
-      window.localStorage.setItem('dsh.attendance.lastSync', JSON.stringify(range));
-    } catch (err) {
-      /* storage may be unavailable */
     }
   }
 
@@ -1412,6 +1442,8 @@ var __attendanceBoard = (function () {
           var label = token.kind === 'other' ? token.label : t('status.' + token.kind);
           return label + (token.detail ? '(' + token.detail + ')' : '');
         });
+        if (day.coverage === 'pending') parts.unshift('待结算');
+        if (day.coverage === 'unreported') parts.unshift('飞书未返回记录');
         if (day.kind === 'short') parts.push(t('status.short'));
         if (day.crossDay) parts.push(t('status.crossDay'));
         if (!parts.length && day.punches.length) {
@@ -1501,6 +1533,7 @@ var __attendanceBoard = (function () {
     '.' + PREFIX + '-hint.is-live{color:var(--dsw-alias-brand-primary);opacity:1;}',
     '.' + PREFIX + '-linkbtn{height:24px;padding:0 7px;border:none;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11.5px;cursor:pointer;}',
     '.' + PREFIX + '-linkbtn:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary) 7%,transparent);color:var(--dsw-alias-label-primary);}',
+    '.' + PREFIX + '-linkbtn[aria-pressed=true]{background:color-mix(in srgb,var(--dsw-alias-brand-primary) 13%,transparent);color:var(--dsw-alias-brand-primary);font-weight:600;}',
     '.' + PREFIX + '-linkbtn:focus-visible{outline:2px solid color-mix(in srgb,var(--dsw-alias-brand-primary) 55%,transparent);outline-offset:1px;}',
     '.' + PREFIX + '-input{height:30px;padding:0 9px;border-radius:7px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:12.5px;min-width:0;box-sizing:border-box;}',
     '.' + PREFIX + '-input:hover{border-color:var(--dsw-alias-border-l2);}',
@@ -1793,14 +1826,11 @@ var __attendanceBoard = (function () {
       var dragState = React.useState(false);
       var dragging = dragState[0];
       var setDragging = dragState[1];
-      var syncRangeDefault = defaultSyncRange();
-      var storedSync = loadLastSync();
-      var syncFromState = React.useState(storedSync ? storedSync.from : syncRangeDefault.from);
-      var syncFrom = syncFromState[0];
-      var setSyncFrom = syncFromState[1];
-      var syncToState = React.useState(storedSync ? storedSync.to : syncRangeDefault.to);
-      var syncTo = syncToState[0];
-      var setSyncTo = syncToState[1];
+      var rangeState = window.DongboFeishuTeam.useDateRange();
+      var syncFrom = rangeState.range.from;
+      var syncTo = rangeState.range.to;
+      var syncKey = syncFrom + '~' + syncTo;
+      var validRange = Boolean(syncFrom && syncTo && syncFrom <= syncTo && syncTo <= rangeState.today);
       var syncingState = React.useState(false);
       var syncing = syncingState[0];
       var setSyncing = syncingState[1];
@@ -1817,48 +1847,32 @@ var __attendanceBoard = (function () {
       var share = shareState[0];
       var setShare = shareState[1];
       var inputRef = React.useRef(null);
-      var attemptedKeyRef = React.useRef('');
-      var autoOpenRef = React.useRef(!!storedSync);
+      var pendingRef = React.useRef(null);
+      var selectedRangeRef = React.useRef(syncKey);
+      selectedRangeRef.current = syncKey;
 
       React.useEffect(function () {
         saveRules(rules);
       }, [rules.startTime, rules.endTime, rules.sundayStart, rules.crossDayEnd, rules.minDailyHours, rules.deriveLate]);
 
       React.useEffect(function () {
-        if (syncing) return undefined;
-        var key = syncFrom + '~' + syncTo;
-        if (attemptedKeyRef.current === key) return undefined;
-        if (report && report.rangeKey === key) return undefined;
-        if (!report && !autoOpenRef.current) return undefined;
-        if (report && report.source !== 'feishu') return undefined;
-        var auto = !report;
+        if (!validRange || (report && report.source !== 'feishu') || busy) return undefined;
+        if (report && report.rangeKey === syncKey) return undefined;
         var timer = window.setTimeout(function () {
-          if (auto) autoOpenRef.current = false;
           syncFromFeishu(false);
-        }, auto ? 0 : 650);
+        }, report ? 450 : 0);
         return function () { window.clearTimeout(timer); };
-      }, [syncFrom, syncTo, syncing, report]);
+      }, [syncKey, validRange, report, busy]);
 
-      // The panel can stay open across days: keep "this month" ranges ending at
-      // today so a sync never stops at a stale date.
       React.useEffect(function () {
-        function followToday() {
-          var today = todayIso();
-          setSyncTo(function (current) {
-            if (typeof current === 'string' && current.slice(0, 7) === today.slice(0, 7) && current < today) {
-              return today;
-            }
-            return current;
-          });
-        }
-        followToday();
-        window.addEventListener('focus', followToday);
-        document.addEventListener('visibilitychange', followToday);
-        return function () {
-          window.removeEventListener('focus', followToday);
-          document.removeEventListener('visibilitychange', followToday);
-        };
+        return function () { pendingRef.current = null; };
       }, []);
+      window.DongboFeishuTeam.useVisibleRefresh(function () {
+        if (!busy && !publishing && validRange && (!report || (report.source === 'feishu' &&
+          (report.rangeKey !== syncKey || Date.now() - (Date.parse(report.pulledAt) || 0) >= 60_000)))) {
+          syncFromFeishu(false);
+        }
+      }, !report || report.source === 'feishu');
 
       function ingest(file) {
         if (!file || !permissions.importExport) return;
@@ -1867,6 +1881,8 @@ var __attendanceBoard = (function () {
           setError(t('upload.tooBig'));
           return;
         }
+        pendingRef.current = null;
+        setSyncing(false);
         setBusy(true);
         setError(null);
         var lower = String(file.name || '').toLowerCase();
@@ -1905,17 +1921,18 @@ var __attendanceBoard = (function () {
 
       function syncFromFeishu(force) {
         setErrorOrigin('sync');
-        if (syncing) return;
-        if (!syncFrom || !syncTo || syncFrom > syncTo) {
+        if (pendingRef.current && pendingRef.current.key === syncKey) return;
+        if (!validRange) {
           setError(t('error.range'));
           return;
         }
-        var key = syncFrom + '~' + syncTo;
-        if (!force && (attemptedKeyRef.current === key || (report && report.rangeKey === key))) return;
-        attemptedKeyRef.current = key;
+        var pending = { key: syncKey };
+        pendingRef.current = pending;
+        function isCurrent() { return pendingRef.current === pending && selectedRangeRef.current === pending.key; }
         setSyncing(true);
         setError(null);
         window.DongboFeishuTeam.request('attendance/?' + new URLSearchParams({ from: syncFrom, to: syncTo, fresh: force ? '1' : '0' })).then(function (body) {
+          if (!isCurrent()) return;
           if (!body || body.ok !== true) {
             var detail = (body && body.error) || {};
             var message = detail.message || t('sync.failed');
@@ -1930,26 +1947,31 @@ var __attendanceBoard = (function () {
             size: 0,
             sheetName: 'Feishu',
             matrix: body.matrix,
+            facts: body.facts,
+            coverage: meta,
             source: 'feishu',
-            rangeKey: key,
+            rangeKey: syncKey,
             pulledAt: meta.pulledAt || null,
           });
-          saveLastSync({ from: syncFrom, to: syncTo });
-          setExpanded({});
+          if (!report || report.rangeKey !== syncKey) setExpanded({});
           setShare(null);
         }).catch(function (err) {
+          if (!isCurrent()) return;
           var message = (err && err.message) || String(err);
           if (err && err.notReady) message = t('sync.notReady');
           else if (/Failed to fetch|Load failed|NetworkError|Unexpected token/i.test(message)) message = t('sync.notReady');
           setError(message);
-        }).then(function () {
-          setSyncing(false);
+        }).finally(function () {
+          if (pendingRef.current === pending) {
+            pendingRef.current = null;
+            setSyncing(false);
+          }
         });
       }
 
       function publishToFeishu() {
-        if (publishing || !analysis || !permissions.publish) return;
-        var dates = analysis.dates;
+        if (publishing || !canPublish) return;
+        var dates = analysis.publishedDates;
         if (!dates.length) {
           setShare({ ok: false, message: t('sync.empty') });
           return;
@@ -1960,7 +1982,7 @@ var __attendanceBoard = (function () {
           return {
             name: person.name,
             department: person.department || '',
-            present: person.presentWorkdays,
+            present: person.attendanceCredit,
             absence: person.absenceDays,
             hours: person.actualHours == null ? 0 : person.actualHours,
             rate: person.rate,
@@ -2049,11 +2071,22 @@ var __attendanceBoard = (function () {
       var layoutError = null;
       if (report) {
         try {
-          analysis = buildModel(report.matrix, rules);
+          analysis = buildModel(report.matrix, Object.assign({}, rules, {
+            today: rangeState.today,
+            pulledAt: report.pulledAt,
+            liveFacts: report.facts,
+          }));
         } catch (err) {
           layoutError = err;
         }
       }
+
+      var isFeishu = report && report.source === 'feishu';
+      var coverage = report && report.coverage;
+      var settled = analysis && analysis.publishedDates;
+      var canPublish = analysis && settled.length && permissions.publish &&
+        (!isFeishu || (report.rangeKey === syncKey && !error && !syncing && !coverage.unavailablePeople &&
+          (!Array.isArray(coverage.coveredDays) || coverage.coveredDays.some(function (date) { return date < rangeState.today; }))));
 
       var filtered = analysis ? analysis.people.filter(function (person) {
         if (query && person.name.toLowerCase().indexOf(query.trim().toLowerCase()) < 0) return false;
@@ -2109,7 +2142,8 @@ var __attendanceBoard = (function () {
       }
 
       function renderRow(person) {
-        var isOpen = !!expanded[person.name];
+        var isOpen = !!expanded[person.rowKey];
+        var noSettledDays = isFeishu && person.days.every(function (day) { return day.coverage !== 'reported'; });
         var rate = person.rate;
         var barClass = PREFIX + '-bar-fill';
         if (rate != null && rate >= 0.9) barClass += ' is-good';
@@ -2128,13 +2162,13 @@ var __attendanceBoard = (function () {
                 className: PREFIX + '-caret' + (isOpen ? ' is-open' : ''),
                 'aria-expanded': isOpen ? 'true' : 'false',
                 'aria-label': t('col.detail') + '：' + person.name,
-                onClick: function () { toggleRow(person.name); },
+                onClick: function () { toggleRow(person.rowKey); },
               }, React.createElement(ChevronIcon)),
               React.createElement('span', { className: PREFIX + '-person' }, person.name))),
           React.createElement('td', null,
             React.createElement('span', { className: PREFIX + '-dept' }, person.department || '—')),
-          React.createElement('td', { className: PREFIX + '-num' }, presentText(person)),
-          badgeCell(person.absenceDays, true),
+          React.createElement('td', { className: PREFIX + '-num' }, noSettledDays ? '—' : presentText(person)),
+          badgeCell(noSettledDays ? '—' : person.absenceDays, true),
           React.createElement('td', { className: PREFIX + '-num' },
             React.createElement('span', { className: PREFIX + '-hours' },
               React.createElement('b', null, person.actualHours == null ? '—' : hoursText(person.actualHours)),
@@ -2150,18 +2184,18 @@ var __attendanceBoard = (function () {
               React.createElement('span', { className: PREFIX + '-rate-text' }, rateText(rate)))),
         ];
         if (moreColumns) {
-          cells.push(badgeCell(person.missing, true));
-          cells.push(badgeCell(person.notClocked, true));
-          cells.push(badgeCell(person.leaveDays, false));
-          cells.push(badgeCell(person.outing, false));
+          cells.push(badgeCell(noSettledDays ? '—' : person.missing, true));
+          cells.push(badgeCell(noSettledDays ? '—' : person.notClocked, true));
+          cells.push(badgeCell(noSettledDays ? '—' : person.leaveDays, false));
+          cells.push(badgeCell(noSettledDays ? '—' : person.outing, false));
         }
-        cells.push(badgeCell(person.abnormalDays, true));
+        cells.push(badgeCell(noSettledDays ? '—' : person.abnormalDays, true));
         var row = React.createElement.apply(null,
-          ['tr', { key: person.name, className: PREFIX + '-row' + rowTone }].concat(cells));
+          ['tr', { key: person.rowKey, className: PREFIX + '-row' + rowTone }].concat(cells));
 
-        if (!isOpen) return React.createElement(React.Fragment, { key: person.name + '-wrap' }, row);
+        if (!isOpen) return React.createElement(React.Fragment, { key: person.rowKey + '-wrap' }, row);
 
-        var detail = React.createElement('tr', { key: person.name + '-detail' },
+        var detail = React.createElement('tr', { key: person.rowKey + '-detail' },
           React.createElement('td', { colSpan: moreColumns ? 11 : 7, className: PREFIX + '-detailcell' },
             React.createElement('div', { className: PREFIX + '-detailbox' },
               React.createElement('div', { className: PREFIX + '-detailhead' },
@@ -2169,7 +2203,7 @@ var __attendanceBoard = (function () {
                 person.estimatedHours ? React.createElement('span', null, t('detail.estimated')) : null),
               analysis.hasDaily ? React.createElement('div', { className: PREFIX + '-days' },
                 person.days.map(function (day) {
-                  var issue = day.kind === 'missing' || day.kind === 'notClocked' || day.kind === 'absent' || day.kind === 'late' || day.kind === 'early' || day.kind === 'short' || day.crossDay;
+                  var issue = day.coverage === 'reported' && (day.kind === 'missing' || day.kind === 'notClocked' || day.kind === 'absent' || day.kind === 'late' || day.kind === 'early' || day.kind === 'short' || day.crossDay);
                   var leave = day.kind === 'leave';
                   var times = day.punches.length
                     ? day.punches.map(function (punch) { return punch.time; }).join(' → ')
@@ -2183,13 +2217,15 @@ var __attendanceBoard = (function () {
                     React.createElement('span', { className: PREFIX + '-day-date' }, day.monthDay),
                     React.createElement('span', { className: PREFIX + '-day-week' }, t('weekday.' + day.weekdayIndex))),
                   React.createElement('div', { className: PREFIX + '-day-times' }, times || '\u00a0'),
+                  day.coverage !== 'reported' ? React.createElement('div', { className: PREFIX + '-day-tags' },
+                    React.createElement('span', { className: PREFIX + '-tag' }, day.coverage === 'pending' ? '待结算' : '飞书未返回记录')) :
                   day.tokens.length || day.kind === 'short' || day.crossDay ? React.createElement('div', { className: PREFIX + '-day-tags' },
                     day.tokens.map(function (token, index) { return renderTag(token, index); }),
                     day.kind === 'short' ? React.createElement('span', { className: PREFIX + '-tag is-short' }, t('status.short')) : null,
                     day.crossDay ? React.createElement('span', { className: PREFIX + '-tag is-crossDay' }, t('status.crossDay')) : null) : null);
                 })) : React.createElement('div', { className: PREFIX + '-day-times' }, t('table.noDaily')))));
 
-        return React.createElement(React.Fragment, { key: person.name + '-wrap' }, row, detail);
+        return React.createElement(React.Fragment, { key: person.rowKey + '-wrap' }, row, detail);
       }
 
       var dates = analysis ? analysis.dates : [];
@@ -2213,7 +2249,8 @@ var __attendanceBoard = (function () {
           type: 'button',
           className: PREFIX + '-btn',
           onClick: publishToFeishu,
-          disabled: busyAny || publishing,
+          disabled: busyAny || publishing || !canPublish,
+          title: canPublish ? '发布已结算日期的汇总' : '请先同步可读取的已结算考勤',
         }, React.createElement(ShareIcon, { size: 15 }), publishing ? t('publish.running') : t('action.publish')) : null,
         analysis && permissions.importExport ? React.createElement('button', {
           type: 'button',
@@ -2230,6 +2267,28 @@ var __attendanceBoard = (function () {
             React.createElement('p', { className: PREFIX + '-subtitle' }, t('panel.subtitle')))),
         headerButtons);
 
+      var rangeControls = React.createElement('div', { className: PREFIX + '-toolbar ' + PREFIX + '-card' },
+        React.createElement('div', { className: PREFIX + '-toolbar-group' },
+          React.createElement('span', { className: PREFIX + '-label' }, '飞书同步区间'),
+          React.createElement('input', {
+            type: 'date', className: PREFIX + '-input', value: syncFrom, max: syncTo || rangeState.today,
+            'aria-label': '考勤开始日期', onChange: function (event) { rangeState.change('from', event.target.value); },
+          }),
+          React.createElement('span', { className: PREFIX + '-label' }, '~'),
+          React.createElement('input', {
+            type: 'date', className: PREFIX + '-input', value: syncTo, min: syncFrom || undefined, max: rangeState.today,
+            'aria-label': '考勤结束日期', onChange: function (event) { rangeState.change('to', event.target.value); },
+          }),
+          [['thisMonth', '本月'], ['lastMonth', '上月']].map(function (item) {
+            return React.createElement('button', { key: item[0], type: 'button', className: PREFIX + '-linkbtn',
+              'aria-pressed': rangeState.preset === item[0], onClick: function () { rangeState.setPreset(item[0]); },
+            }, item[1]);
+          }),
+          React.createElement('span', { className: PREFIX + '-hint', role: 'status' },
+            !validRange ? '请选择有效日期，结束日期最晚为今天。' : syncing ? t('sync.live') :
+              isFeishu && report.rangeKey !== syncKey ? '下方仍显示上次同步区间' :
+              rangeState.preset === 'thisMonth' ? '本月自动跟进北京时间今天' : '固定区间')));
+
       var metaItems = [];
       if (report) {
         var isSyncSource = report.source === 'feishu';
@@ -2238,6 +2297,14 @@ var __attendanceBoard = (function () {
         if (isSyncSource && report.pulledAt) {
           metaItems.push(React.createElement('span', { key: 'pulled', className: PREFIX + '-meta-item' },
             '同步时间：' + new Date(report.pulledAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })));
+        }
+        if (isSyncSource && Array.isArray(coverage.coveredDays)) {
+          metaItems.push(React.createElement('span', { key: 'coverage', className: PREFIX + '-meta-item' },
+            coverage.lastReturnedDay ? '飞书最近返回记录日 ' + coverage.lastReturnedDay : '此区间飞书未返回考勤记录'));
+          if (coverage.unavailablePeople) metaItems.push(React.createElement('span', { key: 'unavailable', className: PREFIX + '-meta-item' },
+            coverage.unavailablePeople + ' 人资料不可读，未计作缺勤'));
+          if (coverage.hasIndirectScope) metaItems.push(React.createElement('span', { key: 'scope', className: PREFIX + '-meta-item' },
+            '考勤范围：飞书应用直接授权的成员'));
         }
         if (!isSyncSource && report.sheetName) {
           metaItems.push(React.createElement('span', { key: 'sheet-sep', className: PREFIX + '-meta-sep' }));
@@ -2340,8 +2407,8 @@ var __attendanceBoard = (function () {
                 React.createElement('span', { className: PREFIX + '-hero-label' }, t('stat.rate')),
                 React.createElement('span', { className: PREFIX + '-hero-value' }, rateText(analysis.stats.avgRate)),
                 React.createElement('span', { className: PREFIX + '-hero-sub' },
-                  t('overview.present') + ' ' + analysis.people.reduce(function (sum, person) { return sum + person.presentWorkdays; }, 0) +
-                  ' / ' + analysis.people.reduce(function (sum, person) { return sum + person.workdays; }, 0) + ' ' + t('stat.unit.day')))),
+                  t('overview.present') + ' ' + formatDays(analysis.stats.attendanceCredit) +
+                  ' / ' + formatDays(analysis.stats.accountableDays) + ' ' + t('stat.unit.day')))),
             React.createElement('div', { className: PREFIX + '-mini-grid' },
               miniCard(t('stat.people'), String(analysis.stats.people), '', 'people'),
               miniCard(t('stat.workdays'), String(analysis.stats.workdays), '', 'workdays'),
@@ -2349,7 +2416,7 @@ var __attendanceBoard = (function () {
               miniCard(t('stat.absence'), formatDays(analysis.stats.absenceDays), analysis.stats.absenceDays > 0 ? 'warn' : '', 'absence'),
               miniCard(t('stat.abnormal'), String(analysis.stats.abnormalPeople), analysis.stats.abnormalPeople > 0 ? 'bad' : 'good', 'abnormal'))),
           (function () {
-            var trendDays = (analysis.daily || []).filter(function (day) { return day.date !== todayIso(); });
+            var trendDays = (analysis.daily || []).slice(-14);
             if (trendDays.length <= 1) return null;
             return React.createElement('div', { className: PREFIX + '-card ' + PREFIX + '-trend' },
               React.createElement('div', { className: PREFIX + '-trend-head' },
@@ -2357,54 +2424,32 @@ var __attendanceBoard = (function () {
                 React.createElement('span', { className: PREFIX + '-trend-sub' }, t('trend.sub'))),
               React.createElement('div', { className: PREFIX + '-trend-bars' },
                 trendDays.map(function (day) {
-                  var percent = day.expected ? Math.round((day.present / day.expected) * 100) : 0;
+                  var percent = day.rate == null ? null : Math.round(day.rate * 100);
+                  var note = day.pending ? '待结算' : !day.coverage ? '飞书未返回' : percent == null ? '无核算记录' : percent + '%';
                   var tone = percent >= 90 ? ' is-good' : percent >= 60 ? '' : percent >= 40 ? ' is-mid' : ' is-low';
                   return React.createElement('div', {
                     key: day.date,
                     className: PREFIX + '-trend-col',
-                    title: day.monthDay + ' · ' + day.present + '/' + day.expected + ' · ' + percent + '%',
+                    title: day.monthDay + ' · ' + note,
                   },
                   React.createElement('div', { className: PREFIX + '-trend-tip' },
                     React.createElement('span', { className: PREFIX + '-trend-tip-day' },
                       day.monthDay + ' ' + t('weekday.' + day.weekdayIndex)),
                     React.createElement('b', { className: PREFIX + '-trend-tip-value' },
-                      day.present + ' / ' + day.expected),
-                    React.createElement('span', { className: PREFIX + '-trend-tip-rate' }, percent + '%')),
+                      day.expected ? formatDays(day.present) + ' / ' + formatDays(day.expected) : '—'),
+                    React.createElement('span', { className: PREFIX + '-trend-tip-rate' }, note)),
                   React.createElement('div', { className: PREFIX + '-trend-track' },
-                    React.createElement('div', {
+                    percent == null ? null : React.createElement('div', {
                       className: PREFIX + '-trend-bar' + tone,
                       style: { height: Math.max(4, Math.min(100, percent)) + '%' },
                     })),
-                  React.createElement('span', { className: PREFIX + '-trend-label' }, day.monthDay.slice(3)));
+                  React.createElement('span', { className: PREFIX + '-trend-label' }, day.monthDay.slice(3)),
+                  React.createElement('small', { className: PREFIX + '-trend-label' }, note));
                 })));
           })(),
           React.createElement('div', { className: PREFIX + '-toolbar ' + PREFIX + '-card' },
             React.createElement('div', { className: PREFIX + '-panel-head' },
               React.createElement('span', { className: PREFIX + '-panel-title' }, t('section.people')),
-              React.createElement('div', { className: PREFIX + '-toolbar-group' },
-                React.createElement('span', { className: PREFIX + '-label' }, t('sync.range')),
-                React.createElement('input', {
-                  type: 'date', className: PREFIX + '-input', value: syncFrom,
-                  'aria-label': t('sync.range'),
-                  onChange: function (event) { setSyncFrom(event.target.value); },
-                }),
-                React.createElement('span', { className: PREFIX + '-label' }, '~'),
-                React.createElement('input', {
-                  type: 'date', className: PREFIX + '-input', value: syncTo,
-                  'aria-label': t('sync.range'),
-                  onChange: function (event) { setSyncTo(event.target.value); },
-                }),
-                React.createElement('button', {
-                  type: 'button', className: PREFIX + '-linkbtn',
-                  onClick: function () { var month = monthRange(0); setSyncFrom(month.from); setSyncTo(month.to); },
-                }, t('range.thisMonth')),
-                React.createElement('button', {
-                  type: 'button', className: PREFIX + '-linkbtn',
-                  onClick: function () { var month = monthRange(-1); setSyncFrom(month.from); setSyncTo(month.to); },
-                }, t('range.lastMonth')),
-                React.createElement('span', {
-                  className: PREFIX + '-hint' + (syncing ? ' is-live' : ''),
-                }, syncing ? t('sync.live') : t('sync.autoHint'))),
               React.createElement('span', { className: PREFIX + '-spacer' }),
               React.createElement('div', { className: PREFIX + '-toolbar-group' },
                 React.createElement('input', {
@@ -2507,7 +2552,8 @@ var __attendanceBoard = (function () {
                   React.createElement('td', { colSpan: moreColumns ? 11 : 7 },
                     React.createElement('div', null, t('table.empty')),
                     React.createElement('small', null, t('table.emptyHint')))))))),
-          React.createElement('div', { className: PREFIX + '-note' }, t('note.rate')),
+          React.createElement('div', { className: PREFIX + '-note' }, isFeishu ?
+            '出勤率按可核算的工作日加权，扣除审批请假；周末只计工时。今日和飞书未返回的日期单独显示。' : t('note.rate')),
           React.createElement('div', { className: PREFIX + '-note' }, t('note.local')));
       }
 
@@ -2515,6 +2561,7 @@ var __attendanceBoard = (function () {
         React.createElement('style', { dangerouslySetInnerHTML: { __html: CSS } }),
         React.createElement('div', { className: PREFIX + '-page' },
           head,
+          rangeControls,
           meta,
           error ? React.createElement('div', { className: PREFIX + '-error' },
             React.createElement(AlertIcon),

@@ -1,592 +1,447 @@
-// Adapted from kevindongbo/deekpseek-FSZY, task-stats/index.js.
-const DEFAULT_BASE = 'https://open.feishu.cn/open-apis'
-const CACHE_TTL = 60000
-const MAX_RECORDS = 5000
+// Feishu Bitable defines the report roster and task scope. Task v2 supplies member completion evidence.
+import { setTimeout as wait } from 'node:timers/promises'
+import { tenantToken } from './attendance.mjs'
+import { beijingDay, beijingDayStart, calendarDays, DAY_MS } from './report_dates.mjs'
 
+const API = 'https://open.feishu.cn/open-apis'
+const SOURCE_TTL = 60_000
+const DETAIL_TTL = 5 * 60_000
+const MAX_RECORDS = 5000
+const MAX_DETAILS_PER_READ = 40
+const GUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
+
+const statusKeys = [
+  'onTime', 'lateDone', 'overdueOpen', 'open', 'completedNoDue', 'unverified', 'sharedOpen', 'sharedDone',
+]
 
 class SourceError extends Error {
-  constructor(message, code) {
+  constructor(message, code, stage) {
     super(message)
-    this.code = code || 'source'
+    this.code = code
+    this.stage = stage
+    this.denied = [1254004, 1254030, 1770002, 99991672, 99991679].includes(Number(code))
   }
 }
 
-/* -------------------------------------------------------------- credentials */
-
-function credentials() {
-  const appId = process.env.FEISHU_APP_ID || ''
-  const appSecret = process.env.FEISHU_APP_SECRET || ''
-  const appToken = process.env.FEISHU_TASKSTATS_APP_TOKEN || process.env.BITABLE_APP_TOKEN || ''
-  const tableId = process.env.FEISHU_TASKSTATS_TABLE_ID || ''
-  if (!appId || !appSecret || !appToken || !tableId) {
-    throw new SourceError('任务统计的应用或表格尚未配置', 'credentials')
-  }
-  return { appId, appSecret, appToken, tableId }
-}
-
-function apiBase() {
-  return DEFAULT_BASE
-}
-
-async function tenantToken() {
-  const { appId, appSecret } = await credentials()
-  if (!appId || !appSecret) throw new SourceError('没有飞书应用凭证（FEISHU_APP_ID / FEISHU_APP_SECRET）', 'credentials')
-  const response = await fetch(apiBase() + '/auth/v3/tenant_access_token/internal', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json; charset=utf-8' },
-    body: JSON.stringify({ app_id: appId, app_secret: appSecret }),
-    signal: AbortSignal.timeout(8000),
-  })
-  const body = await response.json().catch(() => null)
-  if (!body || Number(body.code) !== 0 || !body.tenant_access_token) {
-    throw Object.assign(new SourceError('获取飞书应用访问令牌失败', String((body && body.code) || 'auth')), { stage: '应用认证' })
-  }
-  return body.tenant_access_token
-}
-
-async function feishuGet(token, apiPath, query) {
-  const params = Object.entries(query || {})
-    .filter(([, value]) => value !== undefined && value !== null && value !== '')
-    .map(([key, value]) => encodeURIComponent(key) + '=' + encodeURIComponent(String(value)))
-    .join('&')
-  const url = apiBase() + apiPath + (params ? '?' + params : '')
+async function get(token, path, query, expires, stage) {
+  const remaining = expires - Date.now()
+  if (remaining <= 0) throw new SourceError('读取飞书超时', 'timeout', stage)
+  const url = new URL(API + path)
+  url.search = new URLSearchParams(query)
   const response = await fetch(url, {
     headers: { Authorization: 'Bearer ' + token },
-    signal: AbortSignal.timeout(10000),
+    redirect: 'error',
+    signal: AbortSignal.timeout(Math.min(5500, remaining)),
   })
   const body = await response.json().catch(() => null)
-  if (!body) throw new SourceError('多维表格返回了非 JSON 响应（HTTP ' + response.status + '）', 'http')
-  if (Number(body.code) !== 0) {
-    const denied = [1254004, 1254030, 1770002].includes(Number(body.code))
-    const error = new SourceError(body.msg || '读取多维表格失败', String(body.code))
-    error.stage = '读取任务台账'
-    error.denied = denied
-    error.logId = body.error && body.error.log_id
-    throw error
+  if (!body || typeof body.code !== 'number') {
+    throw Object.assign(new SourceError('飞书返回了无效响应', 'http', stage), { httpStatus: response.status })
   }
+  if (body.code !== 0) throw new SourceError('读取飞书失败', String(body.code), stage)
   return body.data || {}
 }
 
-/* ---------------------------------------------------------------- reading */
-
 function textOf(value) {
-  if (value === null || value === undefined) return ''
-  if (typeof value === 'string') return value
-  if (typeof value === 'number') return String(value)
+  if (typeof value === 'string' || typeof value === 'number') return String(value)
   if (Array.isArray(value)) return value.map(textOf).join('')
-  if (typeof value === 'object') {
-    if (typeof value.text === 'string') return value.text
-    if (typeof value.name === 'string') return value.name
-    return ''
+  const label = value?.text ?? value?.name
+  return typeof label === 'string' ? label : ''
+}
+
+function taskLink(value) {
+  const links = Array.isArray(value) ? value : [value]
+  for (const item of links) {
+    if (!item?.link) continue
+    try {
+      const link = new URL(item.link)
+      const host = link.hostname.toLowerCase()
+      if (link.protocol === 'https:' && !link.username && !link.password &&
+          ['feishu.cn', 'larksuite.com'].some(base => host === base || host.endsWith('.' + base))) return link.href
+    } catch { /* Skip malformed source links. */ }
   }
   return ''
-}
-
-function originalLink(value) {
-  if (value && typeof value === 'object' && typeof value.link === 'string') return value.link
-  return ''
-}
-
-function linkOf(value) {
-  try {
-    const link = new URL(originalLink(value))
-    const host = link.hostname.toLowerCase()
-    if (link.protocol === 'https:' && !link.username && !link.password &&
-        ['feishu.cn', 'larksuite.com'].some(base => host === base || host.endsWith('.' + base))) return link.href
-  } catch { /* No usable task link. */ }
-  return ''
-}
-
-function peopleOf(value) {
-  if (!Array.isArray(value)) return []
-  return value
-    .map((item) => ({
-      id: (item && (item.id || item.open_id)) || '',
-      name: (item && (item.name || item.en_name)) || (item && item.id) || '',
-    }))
-    .filter((person) => person.name)
 }
 
 function toMs(value) {
-  const n = Number(value)
-  return Number.isFinite(n) && n > 0 ? n : 0
+  const number = Number(value)
+  return Number.isSafeInteger(number) && number > 0 && number < 253402214400000 ? number : 0
 }
 
-function normalize(record) {
-  const f = record.fields || {}
-  const done = f['任务完成状态'] === true
-  const due = toMs(f['截止时间'])
-  const completed = toMs(f['完成时间'])
-  const created = toMs(f['创建时间'])
-  const kind = textOf(f['是否已逾期']).trim()
-  // 不能直接用表里的「是否已逾期」公式：飞书把全天任务的截止存成 UTC 零点，
-  // 公式再拿它跟完成时间比，会把"当天截止、当天完成"判成逾期（实测 7 条误判）。
-  // 台账没有 is_all_day 字段，但全天任务的截止一定是整 UTC 零点 —— 用它识别，
-  // 再按当地时间当天 23:59:59.999 作为截止时刻。
-  const allDay = due > 0 && due % 86400000 === 0
-  const deadline = deadlineOfMs(due, allDay)
-  const lateDone = done && deadline > 0 && completed > 0 && completed > deadline
-  const overdueTodo = !done && deadline > 0 && Date.now() > deadline
-  return {
-    id: String(f['任务 ID'] || record.record_id || ''),
-    recordId: record.record_id,
-    title: textOf(f['任务标题']) || '(无标题)',
-    link: linkOf(f['任务标题']),
-    description: textOf(f['任务描述']),
-    done,
-    due,
-    deadline,
-    completed,
-    created,
-    updated: toMs(f['更新时间']),
-    lateDone,
-    overdueTodo,
-    overdue: lateDone || overdueTodo,
-    onTime: done && !lateDone,
-    noDue: !due,
-    assignees: peopleOf(f['负责人']),
-    creators: peopleOf(f['创建人']),
-    // 飞书界面上的「公司任务 / 部门任务 / 单个成员任务」分组，台账里是自定义分组字段。
-    group: textOf(f['自定义分组']).trim(),
-    // 会签/或签：会签要全员勾完成才完成，或签任一人完成即完成。
-    mode: textOf(f['任务完成方式']).trim(),
-    // 「任务已完成人员」：真正勾过完成的人。会签下用它精确到人。
-    finishers: peopleOf(f['任务已完成人员']),
-    kind,
-  }
-}
-
-/** 全天任务按当地日末算；带时刻的任务按原时间戳。 */
-function deadlineOfMs(due, isAllDay) {
-  const at = toMs(due)
-  if (!at) return 0
-  if (!isAllDay) return at
-  const d = new Date(at)
-  return new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 23, 59, 59, 999).getTime()
-}
-
-let cache = { at: 0, atKey: '', tasks: [], appToken: '', tableId: '', tableName: '' }
-let pending = null
-
-async function loadTasks(force) {
-  const { appToken, tableId } = await credentials()
-  const key = appToken + '/' + tableId
-  if (!force && cache.atKey === key && cache.tasks.length && Date.now() - cache.at < CACHE_TTL) return cache
-  if (pending) return pending
-  pending = (async () => {
-    const token = await tenantToken()
-    const tasks = []
-    let pageToken = ''
-    for (let guard = 0; guard < 20; guard += 1) {
-      const data = await feishuGet(token, '/bitable/v1/apps/' + encodeURIComponent(appToken) + '/tables/' + encodeURIComponent(tableId) + '/records', {
-        page_size: 500,
-        page_token: pageToken || undefined,
-      })
-      for (const item of data.items || []) tasks.push(normalize(item))
-      pageToken = data.page_token || ''
-      if (!data.has_more) break
-      if (!pageToken || tasks.length >= MAX_RECORDS || guard === 19) {
-        throw new SourceError('任务台账读取不完整，请缩小源表范围后重试', 'incomplete')
-      }
-    }
-    let tableName = ''
-    try {
-      const meta = await feishuGet(token, '/bitable/v1/apps/' + encodeURIComponent(appToken) + '/tables/' + encodeURIComponent(tableId), {})
-      tableName = (meta.table && meta.table.name) || ''
-    } catch {
-      tableName = ''
-    }
-    cache = {
-      at: Date.now(),
-      atKey: key,
-      tasks,
-      appToken,
-      tableId,
-      tableName,
-      lastSyncedAt: tasks.reduce((max, task) => Math.max(max, task.updated), 0),
-    }
-    pending = null
-    return cache
-  })().catch((error) => {
-    pending = null
-    throw error
-  })
-  return pending
-}
-
-/* ------------------------------------------------------------------- stats */
-
-const DAY = 86400000
-
-function monthKey(ms) {
-  const d = new Date(ms)
-  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0')
-}
-
-function monthLabel(key) {
-  const [year, month] = key.split('-')
-  // 不带尾「月」：客户端用 locale 后缀拼接（zh「11月」/ en「11」），否则会变成「11月月」。
-  return year + '年' + Number(month)
-}
-
-function emptyBucket() {
-  return {
-    total: 0,
-    done: 0,
-    todo: 0,
-    onTime: 0,
-    lateDone: 0,
-    overdueTodo: 0,
-    overdue: 0,
-    noDue: 0,
-    // 个人口径：本人完成、本人逾期完成（晚于截止但已勾）、本人未完成且逾期
-    ownDone: 0,
-    ownLate: 0,
-    ownBlocked: 0,
-    ownOnTime: 0,
-    ownOverdue: 0,
-  }
-}
-
-function addToBucket(bucket, task) {
-  bucket.total += 1
-  if (task.done) bucket.done += 1
-  else bucket.todo += 1
-  if (task.onTime) bucket.onTime += 1
-  if (task.lateDone) bucket.lateDone += 1
-  if (task.overdueTodo) bucket.overdueTodo += 1
-  if (task.overdue) bucket.overdue += 1
-  if (task.noDue) bucket.noDue += 1
-}
-
-function withRates(bucket) {
-  const total = bucket.total || 0
-  const dated = total - (bucket.noDue || 0)
-  return {
-    ...bucket,
-    doneRate: total ? Math.round((bucket.done / total) * 1000) / 10 : 0,
-    overdueRate: total ? Math.round((bucket.overdue / total) * 1000) / 10 : 0,
-    // 无截止的任务天然不会逾期，按「有截止的任务」算一个更公允的逾期率
-    overdueRateDated: dated > 0 ? Math.round((bucket.overdue / dated) * 1000) / 10 : 0,
-    onTimeRate: total ? Math.round((bucket.onTime / total) * 1000) / 10 : 0,
-    // 个人逾期只算「本人还没勾完成」的那部分：飞书不存每个人的完成时间，
-    // 勾了完成就认定他交付了自己的那部分，任务整体拖期不连坐到他头上。
-    // 逾期完成（ownLate）只作为任务级信息展示，不进个人逾期率。
-    ownDoneRate: total ? Math.round(((bucket.ownDone || 0) / total) * 1000) / 10 : 0,
-    ownLateRate: total ? Math.round(((bucket.ownLate || 0) / total) * 1000) / 10 : 0,
-    ownOpenOverdueRate: total ? Math.round(((bucket.ownOverdue || 0) / total) * 1000) / 10 : 0,
-    ownOverdueRate: total ? Math.round(((bucket.ownOverdue || 0) / total) * 1000) / 10 : 0,
-    ownOverdueAll: (bucket.ownLate || 0) + (bucket.ownOverdue || 0),
-  }
-}
-
-/** 该人在这条任务上是否已经算完成：勾过完成，或任务已完成（或签把全员记为完成）。 */
-function selfDone(task, personId) {
-  if (task.finishers.some((person) => (person.id || '') === personId)) return true
-  return task.done
-}
-
-function dayStart(text) {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(text || '').slice(0, 10))
-  if (!match) return 0
-  return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 0, 0, 0, 0).getTime()
-}
-
-function dayEnd(text) {
-  const start = dayStart(text)
-  return start ? start + DAY - 1 : 0
-}
-
-function inWindow(task, from, to) {
-  if (!from && !to) return true
-  const anchor = task.created || task.due || 0
-  if (!anchor) return false
-  if (from && anchor < from) return false
-  if (to && anchor > to) return false
-  return true
-}
-
-function buildOverview(tasks, { from, to, personId, group }) {
-  const scoped = tasks.filter((task) => inWindow(task, from, to) && (!group || task.group === group))
+function peopleOf(value) {
   const people = new Map()
-  const company = emptyBucket()
-  for (const task of scoped) {
-    addToBucket(company, task)
-    const owners = task.assignees.length ? task.assignees : [{ id: '', name: '未指派' }]
-    for (const owner of owners) {
-      const key = owner.id || 'unassigned'
-      const entry = people.get(key) || { id: key, name: owner.name || '未指派', ...emptyBucket() }
-      entry.name = owner.name || entry.name
-      addToBucket(entry, task)
-      // 个人维度：本人勾过完成（或任务已完成）→ 完成；晚于截止 → 逾期完成；
-      // 没勾且任务已逾期 → 未完成逾期。
-      const mineDone = selfDone(task, key)
-      if (mineDone) {
-        entry.ownDone += 1
-        if (task.lateDone) entry.ownLate += 1
-        else if (task.overdue) entry.ownBlocked += 1
-        else entry.ownOnTime += 1
-      } else if (task.overdue) {
-        entry.ownOverdue += 1
+  for (const item of Array.isArray(value) ? value : []) {
+    const id = String(item?.id || item?.open_id || '').trim()
+    if (!id || people.has(id)) continue
+    people.set(id, { id, name: item.name || item.en_name || id, completedAt: toMs(item.completed_at) })
+  }
+  return [...people.values()]
+}
+
+export function normalizeTask(record, observedAt) {
+  const fields = record.fields || {}
+  const sourceId = textOf(fields['任务 ID']).trim()
+  const link = taskLink(fields['任务标题'])
+  const linkedGuid = link ? new URL(link).searchParams.get('guid') : ''
+  const due = toMs(fields['截止时间'])
+  const allDay = typeof fields['是否全天'] === 'boolean'
+    ? fields['是否全天']
+    : due > 0 && due % DAY_MS === 0
+  const observed = toMs(observedAt)
+  return {
+    id: sourceId || record.record_id,
+    guid: GUID.test(sourceId) ? sourceId : GUID.test(linkedGuid || '') ? linkedGuid : '',
+    title: textOf(fields['任务标题']) || '未命名任务',
+    link,
+    mode: textOf(fields['任务完成方式']).trim(),
+    group: textOf(fields['自定义分组']).trim(),
+    due,
+    allDay,
+    explicitAllDay: typeof fields['是否全天'] === 'boolean',
+    completedAt: toMs(fields['完成时间']),
+    createdAt: toMs(fields['创建时间']),
+    updatedAt: toMs(fields['更新时间']),
+    observedAt: observed,
+    done: fields['任务完成状态'] === true,
+    assignees: peopleOf(fields['负责人']),
+    finishers: peopleOf(fields['任务已完成人员']),
+  }
+}
+
+function sameLedgerEntry(current, previous) {
+  return current.guid === previous.guid && current.due === previous.due &&
+    current.updatedAt === previous.updatedAt && current.done === previous.done &&
+    current.completedAt === previous.completedAt && current.mode === previous.mode &&
+    current.allDay === previous.allDay && current.explicitAllDay === previous.explicitAllDay &&
+    current.assignees.map(person => person.id).join(',') === previous.assignees.map(person => person.id).join(',') &&
+    current.finishers.map(person => `${person.id}:${person.completedAt}`).join(',') ===
+      previous.finishers.map(person => `${person.id}:${person.completedAt}`).join(',')
+}
+
+async function readLedger(token, path, expires, previous) {
+  let pageToken = ''
+  let count = 0
+  const tasks = new Map()
+  const seenPages = new Set()
+  const previousTasks = new Map((previous?.tasks || []).map(task => [task.id, task]))
+  for (;;) {
+    const data = await get(token, path + '/records', {
+      page_size: 500, user_id_type: 'open_id', ...(pageToken ? { page_token: pageToken } : {}),
+    }, expires, '读取任务台账')
+    if (data.items != null && !Array.isArray(data.items)) throw new SourceError('飞书未返回有效的任务记录', 'incomplete')
+    const records = data.items || []
+    const observedAt = Date.now()
+    count += records.length
+    if (count > MAX_RECORDS) throw new SourceError('任务台账超出单次读取上限，请管理员归档历史记录', 'incomplete')
+    for (const record of records) {
+      const task = normalizeTask(record, observedAt)
+      if (!task.id) continue
+      const duplicate = tasks.get(task.id)
+      if (duplicate && duplicate.updatedAt >= task.updatedAt) continue
+      const old = previousTasks.get(task.id)
+      if (old && sameLedgerEntry(task, old)) {
+        task.detail = old.detail
+        task.observedAt = old.observedAt || task.observedAt
       }
-      people.set(key, entry)
+      tasks.set(task.id, task)
+    }
+    if (!data.has_more) break
+    pageToken = data.page_token
+    if (!pageToken || seenPages.has(pageToken)) throw new SourceError('飞书任务台账分页不完整，请刷新重试', 'incomplete')
+    seenPages.add(pageToken)
+  }
+  return { at: Date.now(), tasks: [...tasks.values()], scopeKey: '' }
+}
+
+function datePrecision(task) {
+  return typeof task.detail?.allDay === 'boolean' ? task.detail.allDay : task.allDay
+}
+
+function deadline(task) {
+  if (!task.due || !datePrecision(task)) return task.due
+  return beijingDayStart(beijingDay(task.due)) + DAY_MS - 1
+}
+
+function scopeAnchor(task) {
+  return task.due || task.createdAt
+}
+
+function parseScope(params) {
+  const from = params.from ? beijingDayStart(params.from) : 0
+  const to = params.to ? beijingDayStart(params.to) + DAY_MS - 1 : 0
+  return { from, to, group: params.group || '', key: JSON.stringify([params.from || '', params.to || '', params.group || '']) }
+}
+
+function scopedTasks(tasks, scope) {
+  return tasks.filter(task => {
+    const anchor = scopeAnchor(task)
+    return (!scope.group || task.group === scope.group) &&
+      (!scope.from || anchor >= scope.from) && (!scope.to || (anchor > 0 && anchor <= scope.to))
+  })
+}
+
+function isAny(task) {
+  return task.detail?.mode ? task.detail.mode === 2 : task.mode === '2' || task.mode.startsWith('或签')
+}
+
+function isAll(task) {
+  return task.detail?.mode ? task.detail.mode === 1 : task.mode === '1' || task.mode.startsWith('会签')
+}
+
+function needsDetails(task, now) {
+  if (!task.guid || !task.due) return false
+  // A midnight-UTC timestamp may be an all-day date or a specific 08:00 deadline.
+  if (!task.explicitAllDay && task.due % DAY_MS === 0) return true
+  if (task.done && !task.completedAt) return true
+  if (task.assignees.length < 2 || isAny(task)) return false
+  if (task.done) return task.completedAt > deadline(task)
+  return task.finishers.length > 0 || now > deadline(task)
+}
+
+function shouldFetchDetail(task, now) {
+  return needsDetails(task, now) && !(task.done && task.detail?.result === 'read') &&
+    now - (task.detail?.checkedAt || 0) >= DETAIL_TTL
+}
+
+async function enrichTasks(tasks, token, expires) {
+  const now = Date.now()
+  const queue = tasks.filter(task => shouldFetchDetail(task, now))
+    .sort((a, b) => (a.detail?.checkedAt || 0) - (b.detail?.checkedAt || 0) || scopeAnchor(b) - scopeAnchor(a))
+    .slice(0, MAX_DETAILS_PER_READ)
+  let index = 0
+  let nextRequest = now
+  let limited = false
+  const detailEnd = Math.min(expires, now + 10_000)
+  async function worker() {
+    while (!limited && index < queue.length && Date.now() < detailEnd - 300) {
+      const task = queue[index++]
+      const start = Math.max(nextRequest, Date.now())
+      if (start >= detailEnd - 300) return
+      nextRequest = start + 160
+      if (start > Date.now()) await wait(start - Date.now())
+      if (limited) return
+      const checkedAt = Date.now()
+      try {
+        const data = await get(token, '/task/v2/tasks/' + encodeURIComponent(task.guid), {
+          user_id_type: 'open_id',
+        }, detailEnd, '读取成员完成时间')
+        const native = data.task
+        const nativeCompletedAt = toMs(native?.completed_at)
+        const sameDue = native && toMs(native.due?.timestamp) === task.due
+        const sameCompletion = native && Boolean(nativeCompletedAt) === task.done &&
+          (!task.completedAt || Math.floor(nativeCompletedAt / 1000) === Math.floor(task.completedAt / 1000))
+        const matching = sameDue && sameCompletion
+        // Keep the Bitable revision coherent when the native task is newer than its synced row.
+        const memberTimes = Object.create(null)
+        if (matching) {
+          const owners = new Set(task.assignees.map(person => person.id))
+          for (const member of Array.isArray(native.assignee_related) ? native.assignee_related : []) {
+            if (owners.has(member.id) && toMs(member.completed_at)) memberTimes[member.id] = toMs(member.completed_at)
+          }
+        }
+        task.detail = {
+          checkedAt,
+          result: matching ? 'read' : 'sourceDisagrees',
+          allDay: sameDue && typeof native.due?.is_all_day === 'boolean' ? native.due.is_all_day : undefined,
+          mode: matching && [1, 2].includes(native.mode) ? native.mode : undefined,
+          completedAt: matching ? nativeCompletedAt : 0,
+          memberTimes,
+        }
+      } catch (error) {
+        const code = Number(error.code)
+        if ([99991668, 99991400, 99991672, 99991679].includes(code) || error.httpStatus === 429) limited = true
+        if (task.detail?.result === 'read') task.detail.checkedAt = checkedAt
+        else task.detail = { checkedAt, result: error.denied || code === 1470403 ? 'restricted' : 'unavailable' }
+      }
     }
   }
-  const rows = [...people.values()]
-    .map((row) => withRates(row))
-    .sort((a, b) => b.total - a.total || b.overdueRate - a.overdueRate || a.name.localeCompare(b.name, 'zh-Hans-CN'))
+  await Promise.all(Array.from({ length: Math.min(4, queue.length) }, worker))
+}
 
-  // 近 6 个月趋势（不受当前筛选窗口影响，按创建时间归月）
-  const months = []
-  const now = new Date()
-  for (let i = 5; i >= 0; i -= 1) {
-    const d = new Date(now.getFullYear(), now.getMonth() - i, 1)
-    months.push({ key: d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'), ...emptyBucket() })
+function outcome(status, done, completedAt = 0, evidence = '') {
+  return { status, done, completedAt, evidence }
+}
+
+function completedOutcome(task, completedAt, evidence) {
+  const due = deadline(task)
+  if (!due) return outcome('completedNoDue', true, completedAt, evidence)
+  if (!completedAt) return outcome('unverified', true, 0, evidence)
+  return outcome(completedAt <= due ? 'onTime' : 'lateDone', true, completedAt, evidence)
+}
+
+export function teamOutcome(task, now) {
+  if (task.done) return completedOutcome(task, task.detail?.completedAt || task.completedAt, 'task')
+  const due = deadline(task)
+  return outcome(due && now > due ? 'overdueOpen' : 'open', false)
+}
+
+export function memberOutcome(task, personId, now) {
+  const due = deadline(task)
+  const credited = task.finishers.find(person => person.id === personId)
+  const recorded = toMs(task.detail?.memberTimes?.[personId]) || credited?.completedAt
+  const finishedAt = task.detail?.completedAt || task.completedAt
+
+  const single = task.assignees.length === 1
+  // In a multi-owner or-sign task, only a single, identifiable finisher earns individual credit.
+  const knownSharedFinisher = task.finishers.length === 1 && task.assignees.some(person => person.id === task.finishers[0].id)
+  if (isAny(task) && !single) {
+    if (!task.done) return outcome('sharedOpen', false, 0, 'shared')
+    if (!knownSharedFinisher) return outcome('unverified', false, 0, 'attribution')
+    if (!credited) return outcome('sharedDone', false, 0, 'shared')
+    return completedOutcome(task, recorded || finishedAt, 'sharedFinisher')
   }
-  const byKey = Object.fromEntries(months.map((month) => [month.key, month]))
-  for (const task of tasks) {
-    if (!task.created) continue
-    const bucket = byKey[monthKey(task.created)]
-    if (bucket) addToBucket(bucket, task)
+  if (recorded) return completedOutcome(task, recorded, 'member')
+  if (task.done && single) return completedOutcome(task, finishedAt, 'soleAssignee')
+
+  if (credited || (task.done && isAll(task))) {
+    if (!due) return outcome('completedNoDue', true)
+    if ((task.done && finishedAt && finishedAt <= due) ||
+        (task.observedAt && task.observedAt <= due)) return outcome('onTime', true, 0, 'confirmedBeforeDeadline')
+    return outcome('unverified', true, 0, 'missingMemberTime')
   }
-  const trend = months.map((month) => ({ month: month.key, label: monthLabel(month.key), ...withRates(month) }))
+  if (task.done) return outcome('unverified', false, 0, 'attribution')
+  return outcome(due && now > due ? 'overdueOpen' : 'open', false)
+}
 
-  const filteredPeople = personId ? rows.filter((row) => row.id === personId) : rows
-  const selected = personId ? rows.filter((row) => row.id === personId)[0] || null : null
-  const headline = selected ? selected : withRates(company)
+function bucket() {
+  return { total: 0, done: 0, ...Object.fromEntries(statusKeys.map(key => [key, 0])) }
+}
 
-  // 逾期任务里「谁还没完成」：负责人 − 任务已完成人员。这是唯一能精确到人的逾期口径。
+function count(result, item) {
+  result.total++
+  if (item.done) result.done++
+  result[item.status]++
+}
+
+function summarize(data) {
+  const overdue = data.lateDone + data.overdueOpen
+  const assessable = data.onTime + overdue
+  const ratio = count => assessable ? Math.round(1000 * count / assessable) / 10 : null
+  return {
+    ...data, overdue, assessable, other: data.completedNoDue + data.unverified + data.sharedOpen + data.sharedDone,
+    doneRate: data.total ? Math.round(1000 * data.done / data.total) / 10 : null,
+    onTimeRate: ratio(data.onTime),
+    overdueRate: ratio(overdue),
+  }
+}
+
+function taskRow(task, item, now) {
+  const due = deadline(task)
+  const delayMs = item.status === 'lateDone' ? item.completedAt - due
+    : item.status === 'overdueOpen' ? now - due
+      : 0
+  return {
+    id: task.id, title: task.title, link: task.link, group: task.group, mode: task.mode,
+    deadline: due, allDay: datePrecision(task), completedAt: item.completedAt,
+    status: item.status, evidence: item.evidence, delayMs,
+  }
+}
+
+function sortDetails(a, b) {
+  return b.delayMs - a.delayMs || (a.deadline || Infinity) - (b.deadline || Infinity) ||
+    b.completedAt - a.completedAt || a.title.localeCompare(b.title, 'zh-Hans-CN')
+}
+
+export function buildTaskReport(tasks, params = {}, now = Date.now()) {
+  const scope = parseScope(params)
+  const team = bucket()
+  const people = new Map()
   const missingTasks = []
-  const missingByPerson = new Map()
+  const personId = params.id || params.person || ''
+  const details = Object.fromEntries(statusKeys.map(key => [key, []]))
+  const end = Math.min(scope.to || now, now)
+  const recent = calendarDays(
+    beijingDay(Math.max(scope.from || 0, end - 6 * DAY_MS)),
+    beijingDay(end),
+  )
+  const daily = new Map(recent.map(date => [date, { date, label: date.slice(5), due: 0, ...bucket() }]))
+  const scoped = scopedTasks(tasks, scope)
   for (const task of scoped) {
-    if (!task.overdue) continue
-    const finished = new Set(task.finishers.map((person) => person.id || ''))
-    const missing = task.assignees.filter((person) => !finished.has(person.id || ''))
-    if (!missing.length) continue
-    missingTasks.push({
-      ...taskRow(task),
-      missing: missing.map((person) => ({ id: person.id, name: person.name })),
-      finishedCount: task.finishers.length,
-      ownerCount: task.assignees.length,
-    })
-    for (const person of missing) {
-      const key = person.id || 'unassigned'
-      const row = missingByPerson.get(key) || { id: key, name: person.name || '未指派', count: 0 }
-      row.count += 1
-      missingByPerson.set(key, row)
-    }
-  }
-  missingTasks.sort((a, b) => (a.due || 0) - (b.due || 0))
-
-  // 近 7 天（按截止日归日）：每天到期多少、按时完成多少、逾期完成多少、还没完成多少
-  const daily = []
-  const endAt = to || Date.now()
-  const endDate = new Date(endAt)
-  const dayBuckets = new Map()
-  for (let i = 6; i >= 0; i -= 1) {
-    const d = new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate() - i)
-    const key = d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate())
-    const bucket = { date: key, label: pad(d.getMonth() + 1) + '-' + pad(d.getDate()), due: 0, onTime: 0, late: 0, open: 0, created: 0, completed: 0 }
-    dayBuckets.set(key, bucket)
-    daily.push(bucket)
-  }
-  // 选中具体人时，7 天图也只统计他参与的任务
-  const dailyScope = personId
-    ? scoped.filter((task) => task.assignees.some((person) => (person.id || '') === personId))
-    : scoped
-  for (const task of dailyScope) {
-    if (task.deadline) {
-      const bucket = dayBuckets.get(dayText(task.deadline))
-      if (bucket) {
-        bucket.due += 1
-        if (task.lateDone) bucket.late += 1
-        else if (task.onTime) bucket.onTime += 1
-        else if (task.overdueTodo) bucket.open += 1
+    const item = teamOutcome(task, now)
+    count(team, item)
+    if (task.due) {
+      const day = daily.get(beijingDay(task.due))
+      if (day) {
+        day.due++
+        count(day, item)
       }
     }
-    if (task.created) {
-      const createdBucket = dayBuckets.get(dayText(task.created))
-      if (createdBucket) createdBucket.created += 1
+    const missing = []
+    for (const person of task.assignees) {
+      if (!people.has(person.id)) people.set(person.id, { id: person.id, name: person.name, ...bucket() })
+      const own = memberOutcome(task, person.id, now)
+      count(people.get(person.id), own)
+      if (person.id === personId) details[own.status].push(taskRow(task, own, now))
+      if (own.status === 'overdueOpen') missing.push({ id: person.id, name: person.name })
     }
-    if (task.completed) {
-      const completedBucket = dayBuckets.get(dayText(task.completed))
-      if (completedBucket) completedBucket.completed += 1
+    if (item.status === 'overdueOpen') {
+      const candidates = isAny(task) && task.assignees.length > 1 ? task.assignees : []
+      missingTasks.push({ ...taskRow(task, item, now), missing, candidates })
     }
   }
-  for (const bucket of daily) {
-    const settled = bucket.onTime + bucket.late + bucket.open
-    bucket.settled = settled
-    bucket.onTimeRate = settled ? Math.round((bucket.onTime / settled) * 1000) / 10 : 0
-    bucket.overdueRate = settled ? Math.round(((bucket.late + bucket.open) / settled) * 1000) / 10 : 0
+  const rows = [...people.values()].map(summarize)
+    .sort((a, b) => b.overdue - a.overdue || b.onTime - a.onTime || a.name.localeCompare(b.name, 'zh-Hans-CN'))
+  if (params.id) {
+    return {
+      ok: true,
+      person: rows.find(person => person.id === params.id) || null,
+      groups: Object.fromEntries(statusKeys.map(key => [key, details[key].sort(sortDetails)])),
+    }
   }
-
-  // 公司完成度按「自定义分组」拆：公司任务 / 部门任务 / 单个成员任务 / 未填
-  const groupMap = new Map()
-  for (const task of scoped) {
-    const key = task.group || '(未填)'
-    const bucket = groupMap.get(key) || { group: key, ...emptyBucket() }
-    addToBucket(bucket, task)
-    groupMap.set(key, bucket)
-  }
-  const groupsSummary = [...groupMap.values()]
-    .map((bucket) => ({ ...withRates(bucket), group: bucket.group }))
-    .sort((a, b) => b.total - a.total)
-
   return {
-    window: { from: from ? dayText(from) : '', to: to ? dayText(to) : '' },
-    company: withRates(company),
-    headline,
-    selected,
-    // 返回全部人员，方便面板的人员下拉随时切换；表格是否收窄由面板决定。
+    ok: true,
+    window: { from: params.from || '', to: params.to || '' },
+    company: summarize(team),
     people: rows,
-    selectedPersonId: personId || '',
-    trend,
-    totalTasks: scoped.length,
-    scopedPeopleCount: filteredPeople.length,
-    overdueMissing: {
-      tasks: missingTasks,
-      byPerson: [...missingByPerson.values()].sort((a, b) => b.count - a.count),
+    overdueMissing: { tasks: missingTasks.sort(sortDetails) },
+    daily: [...daily.values()].map(summarize),
+    evidence: {
+      unverified: rows.reduce((sum, row) => sum + row.unverified, 0),
+      unassigned: scoped.filter(task => !task.assignees.length).length,
+      restricted: scoped.some(task => task.detail?.result === 'restricted'),
     },
-    daily,
-    groupsSummary,
   }
-}
-
-function pad(n) {
-  return n < 10 ? '0' + n : String(n)
-}
-
-function dayText(ms) {
-  const d = new Date(ms)
-  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')
-}
-
-function taskRow(task) {
-  return {
-    id: task.id,
-    title: task.title,
-    link: task.link,
-    description: task.description,
-    done: task.done,
-    due: task.due,
-    dueText: task.due ? dayText(task.due) : '',
-    completed: task.completed,
-    completedText: task.completed ? dayText(task.completed) : '',
-    created: task.created,
-    createdText: task.created ? dayText(task.created) : '',
-    kind: task.kind,
-    overdue: task.overdue,
-    lateDone: task.lateDone,
-    overdueTodo: task.overdueTodo,
-    daysOverdue: task.overdueTodo && task.deadline ? Math.max(1, Math.ceil((Date.now() - task.deadline) / DAY)) : 0,
-    assignees: task.assignees,
-    mode: task.mode,
-    finishers: task.finishers,
-  }
-}
-
-/* ---------------------------------------------------------------- routing */
-
-function json(res, status, payload) {
-  const body = JSON.stringify(payload)
-  res.writeHead(status, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
-    'Content-Length': Buffer.byteLength(body),
-  })
-  res.end(body)
-}
-
-async function handleOverview(req, res, url) {
-  const from = dayStart(url.searchParams.get('from'))
-  const to = dayEnd(url.searchParams.get('to'))
-  const personId = url.searchParams.get('person') || ''
-  const group = url.searchParams.get('group') || ''
-  const force = url.searchParams.get('fresh') === '1'
-  const source = await loadTasks(force)
-  const overview = buildOverview(source.tasks, { from, to, personId, group })
-  return json(res, 200, {
-    ok: true,
-    source: {
-      tableName: source.tableName || '任务明细',
-      recordCount: source.tasks.length,
-      lastSyncedAt: source.lastSyncedAt || 0,
-      readAt: source.at,
-    },
-    ...overview,
-  })
-}
-
-const byDeadline = (a, b) => (a.deadline || Number.MAX_SAFE_INTEGER) - (b.deadline || Number.MAX_SAFE_INTEGER)
-const byCompleted = (a, b) => (b.completed || 0) - (a.completed || 0)
-
-async function handlePerson(req, res, url) {
-  const id = url.searchParams.get('id') || ''
-  const from = dayStart(url.searchParams.get('from'))
-  const to = dayEnd(url.searchParams.get('to'))
-  const source = await loadTasks(false)
-  const group = url.searchParams.get('group') || ''
-  const scoped = source.tasks.filter((task) => inWindow(task, from, to) && (!group || task.group === group))
-  // overview 里「未指派」的伪 id 是 unassigned；它对应的是没有负责人的任务。
-  const mine =
-    id === 'unassigned'
-      ? scoped.filter((task) => task.assignees.length === 0)
-      : scoped.filter((task) => task.assignees.some((person) => (person.id || '') === id))
-  // 四象限：任务逾期/未逾期 × 我已完成/我未完成。抽屉按这四组展示。
-  const overdueDone = mine.filter((task) => task.overdue && selfDone(task, id)).sort(byDeadline)
-  const overdueOpen = mine.filter((task) => task.overdue && !selfDone(task, id)).sort(byDeadline)
-  const onTimeDone = mine.filter((task) => !task.overdue && selfDone(task, id)).sort(byCompleted)
-  const onTimeOpen = mine.filter((task) => !task.overdue && !selfDone(task, id)).sort(byDeadline)
-  const bucket = emptyBucket()
-  for (const task of mine) {
-    addToBucket(bucket, task)
-    if (selfDone(task, id)) {
-      bucket.ownDone += 1
-      if (task.lateDone) bucket.ownLate += 1
-      else if (task.overdue) bucket.ownBlocked += 1
-      else bucket.ownOnTime += 1
-    } else if (task.overdue) {
-      bucket.ownOverdue += 1
-    }
-  }
-  const owner = mine.flatMap((task) => task.assignees).find((person) => (person.id || '') === id)
-  const person = { id, name: (owner && owner.name) || '未指派', ...withRates(bucket) }
-  return json(res, 200, {
-    ok: true,
-    person,
-    totals: {
-      total: mine.length,
-      ownDone: bucket.ownDone,
-      ownLate: bucket.ownLate,
-      myOverdue: overdueOpen.length,
-      myOpen: onTimeOpen.length,
-      taskOverdue: bucket.overdue,
-      taskDone: bucket.done,
-    },
-    groups: {
-      overdueDone: overdueDone.map(taskRow),
-      overdueOpen: overdueOpen.map(taskRow),
-      onTimeDone: onTimeDone.map(taskRow),
-      onTimeOpen: onTimeOpen.map(taskRow),
-    },
-    // 兼容旧调用方
-    overdue: overdueOpen.map(taskRow),
-    overdueOthers: overdueDone.map(taskRow),
-    open: onTimeOpen.map(taskRow),
-    done: onTimeDone.map(taskRow),
-  })
 }
 
 export async function taskStats(action, params, snapshot) {
-  if (snapshot) cache = { ...snapshot, atKey: credentials().appToken + '/' + credentials().tableId }
-  const url = new URL('https://open.feishu.cn/')
-  for (const [key, value] of Object.entries(params)) {
-    if (value !== undefined && value !== null) url.searchParams.set(key, String(value))
+  const appId = process.env.FEISHU_APP_ID || ''
+  const secret = process.env.FEISHU_APP_SECRET || ''
+  const appToken = process.env.FEISHU_TASKSTATS_APP_TOKEN || process.env.BITABLE_APP_TOKEN || ''
+  const tableId = process.env.FEISHU_TASKSTATS_TABLE_ID || ''
+  if (!appId || !secret || !appToken || !tableId) {
+    throw new SourceError('任务统计的应用或表格尚未配置', 'credentials')
   }
-  let body
-  const capture = { writeHead() {}, end(result) { body = JSON.parse(result) } }
-  if (action === 'task-overview') await handleOverview(null, capture, url)
-  else await handlePerson(null, capture, url)
-  const { at, tasks, tableName, lastSyncedAt } = cache
-  return { body, snapshot: { at, tasks, tableName, lastSyncedAt } }
+  const expires = Date.now() + 20_000
+  let token
+  const current = Boolean(snapshot?.at && Array.isArray(snapshot.tasks))
+  const scope = parseScope(params)
+  const matchingDetail = action === 'task-person' && current && snapshot.scopeKey === scope.key
+  const reload = !current || params.fresh === '1' || (!matchingDetail && Date.now() - snapshot.at >= SOURCE_TTL)
+  let source = snapshot
+  if (reload) {
+    token = await tenantToken(appId, secret)
+    const path = '/bitable/v1/apps/' + encodeURIComponent(appToken) + '/tables/' + encodeURIComponent(tableId)
+    source = await readLedger(token, path, expires, current ? snapshot : null)
+  }
+  const scopeChanged = source.scopeKey !== scope.key
+  if (scopeChanged || reload) {
+    const tasks = scopedTasks(source.tasks, scope)
+    if (tasks.some(task => shouldFetchDetail(task, Date.now()))) {
+      token ||= await tenantToken(appId, secret)
+      await enrichTasks(tasks, token, expires)
+    }
+    source.scopeKey = scope.key
+  }
+  const now = Date.now()
+  const requestedAt = toMs(params.as_of)
+  const sameReading = matchingDetail && toMs(params.read_at) === source.at
+  const asOf = sameReading && requestedAt >= source.at && requestedAt <= now ? requestedAt : now
+  const body = buildTaskReport(source.tasks, action === 'task-person' ? params : { ...params, id: '' }, asOf)
+  body.source = {
+    tableName: '任务明细',
+    recordCount: source.tasks.length,
+    lastSyncedAt: source.tasks.reduce((max, task) => Math.max(max, task.updatedAt), 0),
+    readAt: source.at,
+    asOf,
+  }
+  return { body, snapshot: source, changed: reload || scopeChanged }
 }

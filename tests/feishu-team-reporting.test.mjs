@@ -1,0 +1,255 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { test } from 'node:test'
+import { runInNewContext } from 'node:vm'
+import { buildMatrix, pullAttendance } from '../backend/apps/erp/feishu_node/attendance.mjs'
+import { beijingDay, calendarDays } from '../backend/apps/erp/feishu_node/report_dates.mjs'
+import { buildTaskReport, memberOutcome, normalizeTask, taskStats } from '../backend/apps/erp/feishu_node/tasks.mjs'
+
+const at = (day, time = '00:00:00') => Date.parse(`${day}T${time}+08:00`)
+const first = { id: 'ou_sample_first', name: '成员甲' }
+const second = { id: 'ou_sample_second', name: '成员乙' }
+const due = at('2026-12-06', '17:00:00')
+const before = at('2026-12-06', '16:00:00')
+const after = at('2026-12-06', '18:30:00')
+const asOf = at('2026-12-07', '10:00:00')
+const taskGuid = '00000000-0000-4000-8000-000000000001'
+
+function taskRecord(id, fields = {}) {
+  return {
+    record_id: id,
+    fields: {
+      '任务标题': id,
+      '任务完成方式': '会签',
+      '自定义分组': '部门任务',
+      '创建时间': at('2026-11-30'),
+      '截止时间': due,
+      '任务完成状态': false,
+      '负责人': [first, second],
+      ...fields,
+    },
+  }
+}
+
+test('team lateness and personal delivery use separate evidence within the deadline range', () => {
+  const late = normalizeTask(taskRecord('会签逾期完成', { '任务完成状态': true, '完成时间': after }), asOf)
+  late.detail = { memberTimes: { [first.id]: before, [second.id]: after } }
+  const open = normalizeTask(taskRecord('会签仍未完成', {
+    '任务已完成人员': [{ ...first, completed_at: before }],
+  }), asOf)
+  const unverified = normalizeTask(taskRecord('历史缺个人完工时刻', { '任务完成状态': true, '完成时间': after }), asOf)
+  const future = normalizeTask(taskRecord('下一期任务', { '截止时间': at('2026-12-08') }), asOf)
+  const noDue = normalizeTask(taskRecord('无截止事项', {
+    '创建时间': asOf, '截止时间': null, '任务完成状态': true, '完成时间': asOf, '负责人': [first],
+  }), asOf)
+  const scope = { from: '2026-12-01', to: '2026-12-07', group: '部门任务' }
+  const all = [late, open, unverified, future, noDue]
+  const report = buildTaskReport(all, scope, asOf)
+  assert.equal(report.company.total, 4)
+  assert.equal(report.company.lateDone, 2)
+  assert.deepEqual(report.overdueMissing.tasks[0].missing, [{ id: second.id, name: second.name }])
+  const a = report.people.find(person => person.id === first.id)
+  const b = report.people.find(person => person.id === second.id)
+  assert.deepEqual([a.onTime, a.lateDone, a.overdueOpen, a.other, a.overdueRate], [2, 0, 0, 2, 0])
+  assert.deepEqual([b.onTime, b.lateDone, b.overdueOpen, b.other, b.overdueRate], [0, 1, 1, 1, 100])
+  const person = buildTaskReport(all, { ...scope, id: second.id }, asOf)
+  assert.deepEqual(person.person, b)
+  assert.equal(person.groups.lateDone[0].title, '会签逾期完成')
+  assert.equal(person.groups.lateDone[0].deadline, due)
+  assert.equal(person.groups.lateDone[0].completedAt, after)
+  assert.equal(person.groups.lateDone[0].delayMs, 90 * 60000)
+  assert.equal(person.groups.overdueOpen[0].completedAt, 0)
+  assert.equal(person.groups.unverified[0].completedAt, 0)
+  assert.equal(person.groups.lateDone[0].missing, undefined)
+  assert.equal(person.groups.lateDone[0].assignees, undefined)
+  assert.equal(report.daily.find(day => day.date === '2026-12-06').due, 3)
+
+  const teamStillOpen = { ...open, detail: { memberTimes: { [first.id]: after } } }
+  const simultaneous = buildTaskReport([teamStillOpen], scope, asOf)
+  assert.equal(simultaneous.company.overdueOpen, 1)
+  assert.equal(simultaneous.people.find(person => person.id === first.id).lateDone, 1)
+  assert.equal(simultaneous.people.find(person => person.id === second.id).overdueOpen, 1)
+  assert.equal(simultaneous.people.find(person => person.id === first.id).overdue, 1)
+})
+
+test('all-day deadlines use Beijing day end and or-sign candidates do not inherit someone else’s result', () => {
+  assert.equal(beijingDay(Date.parse('2026-12-06T16:00:00Z')), '2026-12-07')
+  assert.deepEqual(calendarDays('2026-12-05', '2026-12-07'), ['2026-12-05', '2026-12-06', '2026-12-07'])
+  const allDay = normalizeTask(taskRecord('全天', {
+    '截止时间': Date.parse('2026-12-06T00:00:00Z'),
+    '是否全天': true,
+    '任务完成状态': true,
+    '完成时间': at('2026-12-06', '23:59:59'),
+    '负责人': [first],
+  }), asOf)
+  assert.equal(memberOutcome(allDay, first.id, asOf).status, 'onTime')
+  assert.equal(memberOutcome({ ...allDay, completedAt: at('2026-12-07') }, first.id, asOf).status, 'lateDone')
+  assert.equal(memberOutcome({ ...allDay, allDay: false }, first.id, asOf).status, 'lateDone')
+
+  const shared = normalizeTask(taskRecord('或签', { '任务完成方式': '或签' }), asOf)
+  assert.equal(memberOutcome(shared, first.id, asOf).status, 'sharedOpen')
+  assert.equal(buildTaskReport([shared], {}, asOf).company.overdueOpen, 1)
+  const closed = { ...shared, done: true, completedAt: after, finishers: [second] }
+  assert.equal(memberOutcome(closed, first.id, asOf).status, 'sharedDone')
+  assert.equal(memberOutcome(closed, second.id, asOf).status, 'lateDone')
+  assert.equal(memberOutcome({ ...closed, finishers: [] }, second.id, asOf).status, 'unverified')
+})
+
+function withSyntheticEnv(t, names) {
+  const previous = Object.fromEntries(names.map(name => [name, process.env[name]]))
+  for (const name of names) process.env[name] = 'fixture-only'
+  t.after(() => {
+    for (const name of names) {
+      if (previous[name] === undefined) delete process.env[name]
+      else process.env[name] = previous[name]
+    }
+  })
+}
+
+test('force refresh imports Feishu member timestamps and details reuse the displayed reading', async t => {
+  withSyntheticEnv(t, ['FEISHU_APP_ID', 'FEISHU_APP_SECRET', 'FEISHU_TASKSTATS_APP_TOKEN', 'FEISHU_TASKSTATS_TABLE_ID'])
+  const stamp = Date.now()
+  t.mock.method(Date, 'now', () => stamp)
+  const justDue = stamp + 2000
+  const deniedGuid = taskGuid.replace(/1$/, '2')
+  const completed = taskRecord('完成于不同时间', {
+    '任务 ID': taskGuid, '任务完成状态': true, '完成时间': after,
+  })
+  const restricted = taskRecord('无权读取个人完工证据', {
+    '任务 ID': deniedGuid, '任务完成状态': true, '完成时间': after,
+  })
+  const notYetDue = taskRecord('即将到期', { '截止时间': justDue, '负责人': [second] })
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async (value) => {
+    const url = new URL(value)
+    requests.push(url.pathname)
+    if (url.pathname.includes('/auth/')) return Response.json({ code: 0, tenant_access_token: 'fixture' })
+    if (url.pathname.endsWith('/records')) {
+      assert.equal(url.searchParams.get('user_id_type'), 'open_id')
+      return Response.json({ code: 0, data: { items: [completed, restricted, notYetDue] } })
+    }
+    if (url.pathname.endsWith('/' + deniedGuid)) return Response.json({ code: 1470403 }, { status: 403 })
+    assert.ok(url.pathname.endsWith('/task/v2/tasks/' + taskGuid))
+    assert.equal(url.searchParams.get('user_id_type'), 'open_id')
+    return Response.json({ code: 0, data: { task: {
+      due: { timestamp: String(due), is_all_day: false }, completed_at: String(after), mode: 1,
+      assignee_related: [
+        { id: first.id, completed_at: String(before) }, { id: second.id, completed_at: String(after) },
+        { id: 'unrelated-fixture', completed_at: String(after) },
+      ],
+    } } })
+  })
+  const result = await taskStats('task-overview', { fresh: '1' })
+  assert.equal(result.body.people.find(person => person.id === second.id).lateDone, 1)
+  assert.equal(result.body.evidence.unverified, 2)
+  assert.equal(result.snapshot.tasks[0].detail.memberTimes['unrelated-fixture'], undefined)
+  assert.equal(result.body.people.find(person => person.id === second.id).open, 1)
+  const count = requests.length
+  Date.now.mock.mockImplementation(() => stamp + 3000)
+  const { asOf: sentAt, readAt } = result.body.source
+  const detail = await taskStats('task-person', { id: second.id, as_of: sentAt, read_at: readAt }, result.snapshot)
+  assert.equal(requests.length, count)
+  assert.equal(detail.body.groups.open.length, 1)
+  assert.equal(detail.body.groups.lateDone.length, 1)
+  assert.equal(detail.body.groups.unverified.length, 1)
+  const updated = await taskStats('task-overview', {}, result.snapshot)
+  assert.equal(updated.body.people.find(person => person.id === second.id).overdueOpen, 1)
+  assert.equal(requests.length, count)
+})
+
+const people = new Map([['fixture', { name: '示例员工', department: '示例部门' }]])
+const seconds = (date, time) => at(date, time + ':00') / 1000
+function shift(date, start, end, { outDate = date, checkIn = 'Normal', checkOut = 'Normal', punches = true } = {}) {
+  return {
+    check_in_shift_time: seconds(date, start), check_out_shift_time: seconds(outDate, end),
+    check_in_result: checkIn, check_out_result: checkOut,
+    ...(punches ? {
+      check_in_record: { check_time: seconds(date, start) }, check_out_record: { check_time: seconds(outDate, end) },
+    } : {}),
+  }
+}
+const taskDay = (date, records) => ({ day: Number(date.replaceAll('-', '')), user_id: 'fixture', records })
+const frontend = readFileSync(new URL('../feishu-team-attendance.js', import.meta.url), 'utf8')
+
+function attendanceModel(built, ruleOverrides = {}) {
+  const scope = { window: { DongboFeishuTeam: { beijingCalendarDate: () => new Date(2026, 11, 7) } } }
+  runInNewContext(frontend, scope)
+  return scope.__attendanceBoard.buildModel(built.matrix, {
+    today: '2026-12-07', pulledAt: new Date(asOf).toISOString(), liveFacts: built.facts, ...ruleOverrides,
+  })
+}
+
+test('attendance shows the requested days when Feishu only returns through the 5th', () => {
+  const built = buildMatrix([
+    taskDay('2026-12-04', [shift('2026-12-04', '09:00', '12:00'), shift('2026-12-04', '14:00', '18:00')]),
+    taskDay('2026-12-05', [{ check_in_result: 'NoNeedCheck', check_out_result: 'NoNeedCheck' }]),
+    taskDay('2026-12-06', [{ check_in_result: 'None', check_out_result: 'None' }]),
+  ], { people, from: '2026-12-04', to: '2026-12-07' })
+  assert.equal(built.meta.lastReturnedDay, '2026-12-05')
+  assert.deepEqual(built.meta.missingResultDays, ['2026-12-06', '2026-12-07'])
+  const model = attendanceModel(built)
+  const person = model.people[0]
+  assert.equal(person.actualHours, 7)
+  assert.equal(person.absenceDays, 0)
+  assert.equal(person.accountableDays, 1)
+  assert.equal(person.rate, 1)
+  assert.deepEqual(Array.from(person.days, day => [day.date, day.coverage]), [
+    ['2026-12-04', 'reported'], ['2026-12-05', 'reported'], ['2026-12-06', 'unreported'], ['2026-12-07', 'pending'],
+  ])
+})
+
+test('attendance accounts for cross-night shifts and deduplicates overlapping multi-day approvals', () => {
+  const leave = { id: 'fixture-leave', name: '年假', start: '2026-12-02 17:00:00', end: '2026-12-04 12:00:00' }
+  const trip = { id: 'fixture-trip', start: '2026-12-04 13:00:00', end: '2026-12-05 23:00:00' }
+  const weekday = '2026-12-04'
+  const built = buildMatrix([
+    taskDay('2026-12-03', [shift('2026-12-03', '09:00', '18:00', { checkIn: 'Lack', checkOut: 'Lack', punches: false })]),
+    taskDay(weekday, [shift(weekday, '09:00', '12:00', { checkIn: 'Lack', checkOut: 'Lack', punches: false }),
+      shift(weekday, '14:00', '18:00')]),
+    taskDay('2026-12-05', [shift('2026-12-05', '18:00', '01:30', { outDate: '2026-12-06' })]),
+  ], {
+    people, from: '2026-12-03', to: '2026-12-05',
+    approvals: new Map([['fixture|20261203', { leaves: [leave] }], ['fixture|20261204', { leaves: [leave], trips: [trip] }]]),
+  })
+  const person = attendanceModel(built).people[0]
+  assert.equal(person.days[0].leaveDays, 1)
+  assert.equal(person.days[0].kind, 'leave')
+  assert.equal(person.days[1].leaveDays, 3 / 7)
+  assert.equal(person.days[1].hours, 4)
+  assert.equal(person.days[2].hours, 7)
+  assert.equal(person.days[2].crossDay, true)
+  assert.equal(person.days[2].accountableDays, 0)
+  assert.equal(person.actualHours, 11)
+  assert.equal(person.rate, 1)
+})
+
+test('attendance asks Feishu through today and excludes unauthorized response users', async t => {
+  withSyntheticEnv(t, ['FEISHU_APP_ID', 'FEISHU_APP_SECRET'])
+  const payloads = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const path = new URL(url).pathname
+    if (path.includes('/auth/')) return Response.json({ code: 0, tenant_access_token: 'fixture' })
+    let data = {}
+    if (path.endsWith('/scopes')) data = { user_ids: ['ou_fixture', 'ou_outside'], has_more: false }
+    if (path.endsWith('/users/batch')) data = { items: [
+      { open_id: 'ou_fixture', user_id: 'fixture', name: '示例员工' },
+      { open_id: 'ou_outside', user_id: 'outside', name: '无考勤权限' },
+    ] }
+    if (path.includes('/attendance/')) {
+      const body = JSON.parse(options.body)
+      payloads.push({ path, ...body })
+      if (path.includes('/user_tasks/')) data = {
+        unauthorized_user_ids: ['outside'],
+        user_task_results: [taskDay('2026-12-05', [{ check_in_result: 'NoNeedCheck' }])],
+      }
+    }
+    return Response.json({ code: 0, data })
+  })
+  const result = await pullAttendance('2026-12-05', '2026-12-07')
+  assert.equal(payloads[0].check_date_to, 20261207)
+  assert.equal(payloads.find(item => item.path.includes('/user_approvals/')).check_date_to, 20261207)
+  assert.ok(payloads.slice(1).every(item => item.user_ids.join() === 'fixture'))
+  assert.equal(result.meta.lastReturnedDay, '2026-12-05')
+  assert.equal(result.meta.unavailablePeople, 1)
+  assert.equal(result.meta.to, '2026-12-07')
+})

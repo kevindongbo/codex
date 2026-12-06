@@ -24,26 +24,51 @@ try {
   const errors = [];
   page.setDefaultTimeout(8000);
   page.on('pageerror', error => errors.push(error.message));
-  await page.addInitScript(() => { window.DONGBO_CONFIG = { mode: 'team', apiBase: '/api' }; });
+  const serverNow = Date.parse('2026-12-06T18:00:00Z');
+  await page.clock.install({ time: new Date(serverNow) });
+  await page.addInitScript(() => {
+    window.DONGBO_CONFIG = { mode: 'team', apiBase: '/api' };
+    localStorage.setItem('dsh.attendance.lastSync', JSON.stringify({ from: '2026-11-30', to: '2026-12-05' }));
+  });
   let allowPublish = false;
   let failTasks = true;
   const uploadCalls = [];
-  const {matrix} = buildMatrix([{day:20241104,user_id:'fixture',employee_name:'考勤样例',records:[{
-    check_in_result:'Normal', check_out_result:'Normal', check_in_shift_time:Date.parse('2024-11-04T09:00:00+08:00') / 1000,
-    check_out_shift_time:Date.parse('2024-11-04T18:00:00+08:00') / 1000,
-    check_in_record:{check_time:Date.parse('2024-11-04T09:00:00+08:00') / 1000},
-    check_out_record:{check_time:Date.parse('2024-11-04T18:00:00+08:00') / 1000},
-  }]}]);
+  const attendanceCalls = [];
+  const person = { id: 'fixture', name: '任务样例员工', total: 2, onTime: 1, lateDone: 1, overdueOpen: 0, overdueRate: 50 };
+  const deadline = Date.parse('2026-12-06T17:00:00+08:00');
+  const completed = {
+    id: 'late-fixture', title: '示例逾期任务', deadline, completedAt: deadline + 90 * 60000, delayMs: 90 * 60000, status: 'lateDone',
+  };
+  const punches = [{ day: 20261204, user_id: 'fixture', employee_name: '考勤样例', records: [{
+    check_in_result: 'Normal', check_out_result: 'Normal',
+    check_in_shift_time: Date.parse('2026-12-04T09:00:00+08:00') / 1000,
+    check_out_shift_time: Date.parse('2026-12-04T18:00:00+08:00') / 1000,
+    check_in_record: { check_time: Date.parse('2026-12-04T09:00:00+08:00') / 1000 },
+    check_out_record: { check_time: Date.parse('2026-12-04T18:00:00+08:00') / 1000 },
+  }] }, { day: 20261205, user_id: 'fixture', records: [{ check_in_result: 'NoNeedCheck', check_out_result: 'NoNeedCheck' }] }];
+  const source = { recordCount: 2, readAt: serverNow - 1000, asOf: serverNow };
   await page.route('**/api/**', async route => {
-    const path = new URL(route.request().url()).pathname;
+    const url = new URL(route.request().url());
+    const path = url.pathname;
     if (path === '/api/feishu-team/tasks/' && failTasks) {
       return route.fulfill({ status: 502, json: { detail: '测试：无法连接飞书' } });
     }
+    if (path === '/api/feishu-team/attendance/') {
+      const range = Object.fromEntries(url.searchParams);
+      attendanceCalls.push(range);
+      const data = buildMatrix(punches, range);
+      return route.fulfill({ json: { ok: true, ...data, meta: { ...data.meta, pulledAt: new Date(serverNow).toISOString() } } });
+    }
+    if (path === '/api/feishu-team/tasks/person/') {
+      assert.equal(url.searchParams.get('from'), '2026-12-01');
+      assert.equal(url.searchParams.get('to'), '2026-12-07');
+      assert.equal(url.searchParams.get('as_of'), String(serverNow));
+      return route.fulfill({ json: { ok: true, person, source, groups: { lateDone: [completed] } } });
+    }
     const entries = {
-      '/api/feishu-team/status/': { importExport: allowPublish, publish: allowPublish },
-      '/api/feishu-team/tasks/': { ok:true, source:{tableName:'任务样例',recordCount:1}, company:{total:1}, people:[] },
-      '/api/feishu-team/attendance/': { ok:true, matrix, meta:{from:'2024-11-04',to:'2024-11-04',pulledAt:'2024-11-05T02:00:00.000Z'} },
-      '/api/feishu-team/attendance/publish-preview/': { title:'发布样例表',from:'2024-11-04',to:'2024-11-04',count:1,previous_count:2,confirmation:'fixture' },
+      '/api/feishu-team/status/': { importExport: allowPublish, publish: allowPublish, serverNow },
+      '/api/feishu-team/tasks/': { ok: true, source, company: { total: 2, onTime: 1, lateDone: 1 }, people: [person] },
+      '/api/feishu-team/attendance/publish-preview/': { title:'发布样例表',from:'2026-12-01',to:'2026-12-06',count:1,previous_count:2,confirmation:'fixture' },
       '/api/feishu-team/attendance/publish/': { ok:true,count:1 },
     };
     if (path.includes('/publish')) uploadCalls.push({path,body:route.request().postDataJSON()});
@@ -66,14 +91,26 @@ try {
   assert.equal(await menu.evaluate(button => getComputedStyle(button).whiteSpace), 'nowrap');
   failTasks = false;
   await tasks.getByRole('button', { name: '重试', exact: true }).click();
-  await tasks.locator('.dsh-ts-kpis').first().waitFor();
+  await tasks.getByRole('button', { name: '任务样例员工 逾期完成 1' }).click();
+  const drawer = tasks.getByRole('dialog', { name: '任务样例员工 · 个人交付' });
+  await drawer.getByRole('heading', { name: '示例逾期任务' }).waitFor();
+  assert.match(await drawer.innerText(), /截止\s+2026\/12\/06\s+17:00/);
+  assert.match(await drawer.innerText(), /本人完成\s+2026\/12\/06\s+18:30/);
+  assert.match(await drawer.innerText(), /逾期 1小时30分钟/);
+  assert.doesNotMatch(await drawer.innerText(), /任务逾期.*我已完成/);
+  await drawer.getByRole('button', { name: '关闭' }).click();
   await page.locator('[data-feishu-tab="attendance"]').click();
   const workspace = page.locator('#feishuTeamRoot');
   await workspace.getByRole('heading',{name:'考勤统计',exact:true}).waitFor().catch(async error => {
     throw new Error('考勤未显示 ' + JSON.stringify({ errors, hash:new URL(page.url()).hash, text:await workspace.innerText() }), {cause:error});
   });
-  await workspace.getByRole('button',{name:/同步飞书|飞书同步|从飞书同步/}).first().click();
   await workspace.getByText('考勤样例',{exact:true}).waitFor();
+  assert.equal(await workspace.getByLabel('考勤结束日期').inputValue(), '2026-12-07');
+  assert.deepEqual(attendanceCalls[0], { from: '2026-12-01', to: '2026-12-07', fresh: '0' });
+  await workspace.getByText('飞书最近返回记录日 2026-12-05').waitFor();
+  await workspace.getByRole('button', { name: /考勤样例$/ }).click();
+  const pendingDay = workspace.locator('.dsh-ab-day').filter({ hasText: /12-07/ });
+  await pendingDay.getByText('待结算', { exact: true }).waitFor();
   assert.equal(await workspace.getByRole('button',{name:'发布到飞书'}).count(),0);
   allowPublish = true;
   await page.evaluate(() => { teamGateway.user = {id:'owner',is_owner:true}; setRoute('feishu-team','attendance'); });
@@ -88,8 +125,20 @@ try {
   ]);
   assert.equal(uploadCalls.length,2);
   assert.equal(uploadCalls[1].body.confirmation,'fixture');
+  assert.equal(uploadCalls[1].body.to, '2026-12-06');
+  const rollover = page.waitForResponse(response => response.url().includes('/attendance/?') && response.url().includes('to=2026-12-08'));
+  await page.clock.setSystemTime(new Date('2026-12-07T18:00:00Z'));
+  await page.clock.fastForward(31_000);
+  await rollover;
+  await page.waitForFunction(() => document.querySelector('[aria-label="考勤结束日期"]').value === '2026-12-08');
+  assert.ok(attendanceCalls.some(call => call.to === '2026-12-08'));
+  await workspace.getByLabel('考勤结束日期').fill('2026-12-05');
+  await workspace.getByText('固定区间', { exact: true }).waitFor();
+  await page.clock.setSystemTime(new Date('2026-12-08T18:00:00Z'));
+  await page.clock.fastForward(31_000);
+  assert.equal(await workspace.getByLabel('考勤结束日期').inputValue(), '2026-12-05');
   assert.deepEqual(errors,[]);
-  console.log('PASS Feishu task/attendance navigation, role visibility and publish confirmation');
+  console.log('PASS Feishu delivery drill-down, Beijing rollover, fixed attendance range and publish confirmation');
 } finally {
   await browser.close();
   await new Promise(resolve => server.close(resolve));

@@ -4,6 +4,7 @@
   let gateway;
   let root;
   let currentKey = '';
+  let clockOffset = 0;
   const h = React.createElement;
   const Tasks = __taskStats();
   const Attendance = __attendanceBoard.createPage();
@@ -15,9 +16,53 @@
   function beijingCalendarDate() {
     const parts = new Intl.DateTimeFormat('en-CA', {
       timeZone: 'Asia/Shanghai', year: 'numeric', month: 'numeric', day: 'numeric'
-    }).formatToParts(new Date());
+    }).formatToParts(new Date(Date.now() + clockOffset));
     const read = name => Number(parts.find(item => item.type === name).value);
     return new Date(read('year'), read('month') - 1, read('day'));
+  }
+
+  function isoDate(date) {
+    const pad = value => String(value).padStart(2, '0');
+    return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate());
+  }
+
+  function useDateRange() {
+    const [today, setToday] = React.useState(() => isoDate(beijingCalendarDate()));
+    const [preset, setPreset] = React.useState('thisMonth');
+    const [custom, setCustom] = React.useState(null);
+    useVisibleRefresh(() => setToday(isoDate(beijingCalendarDate())), true, 30_000);
+    const [year, month] = today.split('-').map(Number);
+    const range = preset === 'custom' ? custom : preset === 'all' ? { from: '', to: '' }
+      : preset === 'lastMonth' ? { from: isoDate(new Date(year, month - 2, 1)), to: isoDate(new Date(year, month - 1, 0)) }
+      : { from: today.slice(0, 7) + '-01', to: today };
+    function change(key, value) {
+      setCustom({ ...range, [key]: value });
+      setPreset('custom');
+    }
+    return { range, today, preset, setPreset, change };
+  }
+
+  function useVisibleRefresh(callback, enabled, interval = 300_000) {
+    const latest = React.useRef(callback);
+    latest.current = callback;
+    React.useEffect(() => {
+      if (!enabled) return undefined;
+      let last = 0;
+      function update() {
+        const now = Date.now();
+        if (document.hidden || now - last < Math.min(interval, 15_000)) return;
+        last = now;
+        latest.current();
+      }
+      window.addEventListener('focus', update);
+      document.addEventListener('visibilitychange', update);
+      const timer = window.setInterval(update, interval);
+      return () => {
+        window.clearInterval(timer);
+        window.removeEventListener('focus', update);
+        document.removeEventListener('visibilitychange', update);
+      };
+    }, [enabled, interval]);
   }
 
   function Module({ tab }) {
@@ -27,7 +72,10 @@
       let mounted = true;
       setState({ pending: true });
       request('status/').then(permissions => {
-        if (mounted) setState({ permissions });
+        if (mounted) {
+          if (Number.isFinite(permissions.serverNow)) clockOffset = permissions.serverNow - Date.now();
+          setState({ permissions });
+        }
       }, error => {
         if (mounted) setState({ error: error.message });
       });
@@ -62,5 +110,5 @@
     root.render(h(Module, { tab, key }));
   }
 
-  window.DongboFeishuTeam = { mount, request, beijingCalendarDate };
+  window.DongboFeishuTeam = { mount, request, beijingCalendarDate, useDateRange, useVisibleRefresh };
 })();
