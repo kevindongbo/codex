@@ -159,7 +159,9 @@ if [[ "${1:-}" == rollback ]]; then
 fi
 
 preflight=0
+configure_feishu=0
 if [[ ${1:-} == check ]]; then preflight=1; shift; fi
+if [[ ${1:-} == feishu ]]; then configure_feishu=1; shift; fi
 target=${1:-}
 [[ "$target" =~ ^[0-9a-f]{40}$ ]] || fail 'Pass the full reviewed commit SHA.'
 if [[ -n "$source_bundle" ]]; then
@@ -186,7 +188,16 @@ if ((preflight)); then
   printf 'Preflight verified. Current: %s\nTarget: %s\n' "$old" "$target"
   exit 0
 fi
-if [[ "$old" == "$target" ]]; then
+if ((configure_feishu)); then
+  config_helper=$(mktemp)
+  if ! git_app show "$target:backend/apps/erp/feishu_settings.py" > "$config_helper" ||
+     ! "$python" "$config_helper" configure --service "$service"; then
+    rm -f -- "$config_helper"
+    fail 'Feishu configuration was not verified. The ERP release was not switched.'
+  fi
+  rm -f -- "$config_helper"
+fi
+if [[ "$old" == "$target" ]] && ((!configure_feishu)); then
   verify_assets "$target"
   printf 'ERP release already active: %s\n' "$target"
   exit 0
@@ -212,6 +223,9 @@ manage_as "$service_user" "$python" manage.py check
 manage_as "$service_user" "$python" manage.py makemigrations --check --dry-run
 manage_as "$service_user" "$python" manage.py migrate --check
 start_services "$target"
+if ((configure_feishu)); then
+  "$python" "$app/backend/apps/erp/feishu_settings.py" check-service --service "$service"
+fi
 trap - ERR INT TERM
 printf 'Verified ERP release %s\nBackup: %s\n' "$target" "$backup"
 printf 'Rollback: sudo bash %q rollback %q\n' "$backup/rollback.sh" "$backup"

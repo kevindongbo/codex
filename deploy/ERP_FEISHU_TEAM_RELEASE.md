@@ -4,7 +4,7 @@
 
 ## 发布前配置
 
-阿里云沿用 `dongbo-erp.service` 当前加载的环境文件。用服务器上原有的安全配置方式确认这些变量；只填写缺失的项，并保持 ERP 原有数据库连接和应用密钥。无需将飞书凭据复制到 GitHub、终端历史或聊天。
+飞书配置优先取 systemd 加载的专用凭据，并兼容 `dongbo-erp.service` 已有的环境变量。使用下面的 `feishu` 模式时，脚本会复用已配置的值，在 ECS 终端隐藏输入缺失项。请使用原插件所用的飞书自建应用。任务来源可以粘贴带 `/base/` 和 `table=` 的「任务明细」直链，也可以分别填写两个标识。原 ERP `.env` 不需要改动。
 
 | 环境变量 | 用途 |
 | --- | --- |
@@ -16,7 +16,13 @@
 
 发布前界面会列出目标表、区间、人数和旧记录条数，确认后再次验证目标及待发布内容。服务器先写入新记录，收齐飞书确认后再删除已预览的旧记录。任一步结果不明确时，界面会说明需要核对的阶段。ERP 回滚只切回 ERP 代码，飞书端已经完成的发布仍需在飞书端核对。
 
+飞书应用鉴权通过后，安装程序才会将同步所需配置写入 `/etc/dongbo-erp/feishu-team.json`，文件权限为 `0600`，由 systemd 的 `LoadCredential=` 交付给 ERP 服务。需要更换原凭据或任务来源时，在已部署版本上运行 `sudo /opt/dongbo/venv/bin/python /opt/dongbo/app/backend/apps/erp/feishu_settings.py reconfigure`，根据终端提示输入，再通过发布脚本重启并验收。考勤发布配置继续沿用原服务环境。
+
 ## 阿里云部署
+
+从 GitHub 发布分支取已审核的完整提交号和 `deploy/jacstar-wms-release.sh`。在阿里云交互终端执行 `sudo bash "$release" feishu "$sha"`。该模式先做原发布预检，再补齐飞书配置并验证应用鉴权，然后备份、切换和重启。部署后检查运行中的 ERP 服务是否加载到配置。成功会打印 `Verified ERP release` 和回滚命令。应用鉴权不会读取任务、考勤或通讯录内容，数据可见范围仍需在授权 ERP 页面分别验收。
+
+## 旧离线包
 
 使用交付的 `deploy-feishu-team.sh` 和 `dongbo-erp-feishu-team.bundle`。它们应放在同一个 ECS 目录。在 ECS 上先运行下列命令。实时健康检查、Git 基线、静态构建依赖与数据库迁移状态都通过后会显示 `Preflight verified`。这一步不会切换 ERP 版本。
 

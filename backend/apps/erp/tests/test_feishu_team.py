@@ -1,4 +1,7 @@
 import os
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from django.conf import settings
@@ -29,6 +32,25 @@ class FeishuTeamTest(TestCase):
         self.assertEqual(result.status_code, 200)
         self.assertEqual(result.data['source']['recordCount'], 2)
         self.assertIsNone(bridge.call_args.kwargs['snapshot'])
+
+    @patch('apps.erp.feishu_team.subprocess.run')
+    def test_reports_use_server_credential_without_reading_provider_in_test(self, node):
+        node.return_value.stdout = json.dumps({'ok': True, 'result': {'body': {'ok': True}, 'snapshot': {}}})
+        with TemporaryDirectory() as directory:
+            Path(directory, 'feishu-team.json').write_text(json.dumps({
+                'FEISHU_APP_ID': 'test-app',
+                'FEISHU_APP_SECRET': 'test-only',
+                'FEISHU_TASKSTATS_APP_TOKEN': 'test-base',
+                'FEISHU_TASKSTATS_TABLE_ID': 'tblFixture',
+            }), encoding='utf-8')
+            with patch.dict(os.environ, {'CREDENTIALS_DIRECTORY': directory}):
+                result = self.client.get('/api/feishu-team/tasks/?fresh=1')
+        self.assertEqual(result.status_code, 200, result.data)
+        environment = node.call_args.kwargs['env']
+        self.assertEqual(environment['FEISHU_APP_ID'], 'test-app')
+        self.assertEqual(environment['FEISHU_TASKSTATS_TABLE_ID'], 'tblFixture')
+        self.assertNotIn('CREDENTIALS_DIRECTORY', environment)
+        self.assertNotIn('test-only', json.dumps(result.data))
 
     def test_members_can_read_team_reports_but_need_a_separate_publish_grant(self):
         with patch('apps.erp.feishu_team.bridge', return_value={'body': {'ok': True}, 'snapshot': {}}) as fake:

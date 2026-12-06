@@ -16,6 +16,7 @@ from rest_framework.exceptions import APIException, PermissionDenied, Validation
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from .feishu_settings import FEISHU_ENV, FeishuConfigError, load_feishu_config, require_app, require_task_table
 from .models import Organization
 from .permissions import is_owner, request_organization, user_has_capability
 from .single_tenant import active_internal_membership
@@ -25,11 +26,6 @@ BRIDGE = Path(__file__).with_name('feishu_node') / 'main.mjs'
 CONFIRMATION_SALT = 'erp.feishu-team.publish'
 BEIJING = ZoneInfo('Asia/Shanghai')
 logger = logging.getLogger(__name__)
-FEISHU_ENV = (
-    'FEISHU_APP_ID', 'FEISHU_APP_SECRET', 'FEISHU_TASKSTATS_APP_TOKEN',
-    'FEISHU_TASKSTATS_TABLE_ID', 'BITABLE_APP_TOKEN',
-    'FEISHU_ATTENDANCE_BITABLE_APP_TOKEN', 'FEISHU_ATTENDANCE_TABLE_ID',
-)
 
 
 class FeishuServiceError(APIException):
@@ -51,8 +47,23 @@ def write_cache(key, value):
         logger.warning('Feishu report cache could not be written')
 
 
+def runtime_config():
+    try:
+        return load_feishu_config()
+    except FeishuConfigError as error:
+        raise ValidationError(str(error)) from error
+
+
 def bridge(action, **payload):
-    env = {name: os.environ[name] for name in (*FEISHU_ENV, 'PATH', 'SystemRoot') if name in os.environ}
+    config = runtime_config()
+    try:
+        require_app(config)
+        if action in {'task-overview', 'task-person'}:
+            require_task_table(config)
+    except FeishuConfigError as error:
+        raise ValidationError(str(error)) from error
+    env = {name: os.environ[name] for name in ('PATH', 'SystemRoot') if name in os.environ}
+    env.update(config)
     env['TZ'] = 'Asia/Shanghai'
     try:
         output = subprocess.run(
@@ -120,7 +131,8 @@ class TeamView(APIView):
         return response
 
     def cache_key(self, purpose):
-        values = [str(self.organization.pk), purpose, *(os.environ.get(name, '') for name in FEISHU_ENV)]
+        config = runtime_config()
+        values = [str(self.organization.pk), purpose, *(config.get(name, '') for name in FEISHU_ENV)]
         return 'feishu-team:' + hashlib.sha256(json.dumps(values).encode()).hexdigest()
 
 
