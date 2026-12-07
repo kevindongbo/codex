@@ -170,6 +170,7 @@ test('task overview and filters load before native detail requests and share the
       assert.equal(url.searchParams.get('user_id_type'), 'open_id')
       return Response.json({ code: 0, data: { items: [completed, restricted, notYetDue] } })
     }
+    if (url.pathname.endsWith('/task/v2/tasklists')) return Response.json({ code: 0, data: { items: [] } })
     if (url.pathname.endsWith('/' + deniedGuid)) return Response.json({ code: 1470403 }, { status: 403 })
     assert.ok(url.pathname.endsWith('/task/v2/tasks/' + taskGuid))
     assert.equal(url.searchParams.get('user_id_type'), 'open_id')
@@ -182,12 +183,12 @@ test('task overview and filters load before native detail requests and share the
     } } })
   })
   const initial = await taskStats('task-overview', { fresh: '1' })
-  assert.equal(requests.length, 2)
+  assert.equal(requests.length, 3)
   assert.equal(initial.body.people.find(person => person.id === second.id).completed, 2)
   assert.equal(initial.body.evidence.more, true)
   const filtered = await taskStats('task-overview', { group: '部门任务' }, initial.snapshot)
   assert.equal(filtered.body.company.total, 3)
-  assert.equal(requests.length, 2)
+  assert.equal(requests.length, 3)
   const result = await taskStats('task-overview', { evidence: '1' }, initial.snapshot)
   assert.equal(result.body.people.find(person => person.id === second.id).lateDone, 1)
   assert.equal(result.body.people.find(person => person.id === second.id).done, 2)
@@ -214,6 +215,7 @@ test('a newer authorized native record reconciles member clicks while the copied
     if (path.endsWith('/records')) return Response.json({ code: 0, data: { items: [taskRecord('镜像未更新', {
       '任务 GUID': taskGuid, '更新时间': before, '任务已完成人员': [first],
     })] } })
+    if (path.endsWith('/task/v2/tasklists')) return Response.json({ code: 1470403 }, { status: 403 })
     assert.ok(path.endsWith('/' + taskGuid))
     return Response.json({ code: 0, data: { task: {
       guid: taskGuid, mode: 1, due: { timestamp: String(due), is_all_day: false },
@@ -230,6 +232,105 @@ test('a newer authorized native record reconciles member clicks while the copied
   const latePerson = await taskStats('task-person', { id: second.id }, synced.snapshot)
   assert.equal(latePerson.body.person.overdue, 1)
   assert.equal(latePerson.body.groups.lateDone[0].completedAt, after)
+})
+
+const listGuid = 'abcdef00-0000-4000-8000-000000000001'
+const nativeDeadline = at('2026-12-08', '01:00:00')
+const nativeTitle = '新建的双人测试任务'
+const nativeMembers = [first, second].map(person => ({ ...person, type: 'user', role: 'assignee' }))
+const openNativeTask = {
+  guid: taskGuid, summary: nativeTitle, completed_at: '0',
+  due: { timestamp: String(nativeDeadline), is_all_day: false },
+  members: [...nativeMembers, { id: 'cli_fixture', type: 'app', role: 'assignee' }],
+}
+const feishuPage = data => Response.json({ code: 0, data })
+
+test('manual refresh finds a new native task before the Base row exists and deduplicates it when the row arrives', async t => {
+  withSyntheticEnv(t, ['FEISHU_APP_ID', 'FEISHU_APP_SECRET', 'FEISHU_TASKSTATS_APP_TOKEN', 'FEISHU_TASKSTATS_TABLE_ID'])
+  t.mock.method(Date, 'now', () => at('2026-12-08', '00:24:00'))
+  let inList = false
+  let inLedger = false
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async input => {
+    const url = new URL(input)
+    const path = url.pathname
+    requests.push(path)
+    if (path.includes('/auth/')) return Response.json({ code: 0, tenant_access_token: 'fixture' })
+    if (path.endsWith('/records')) return feishuPage({ items: inLedger ? [taskRecord('旧行标识', {
+      '任务 GUID': taskGuid.toUpperCase(), '任务标题': nativeTitle, '截止时间': nativeDeadline,
+      '更新时间': at('2026-12-08', '00:22:00'), '自定义分组': '单个成员任务',
+    })] : [] })
+    if (path.endsWith('/tasklists')) return feishuPage(url.searchParams.get('page_token') === 'next-list'
+      ? { items: [{ guid: listGuid, name: '项目工作清单' }] }
+      : { items: [], has_more: true, page_token: 'next-list' })
+    if (path.endsWith('/' + listGuid + '/tasks')) return feishuPage(url.searchParams.get('page_token') === 'next-task'
+      ? { items: inList ? [openNativeTask] : [] }
+      : { items: [], has_more: true, page_token: 'next-task' })
+    assert.ok(path.endsWith('/task/v2/tasks/' + taskGuid))
+    return feishuPage({ task: { ...openNativeTask, created_at: String(at('2026-12-08', '00:19:00')), mode: 1 } })
+  })
+  const range = { from: '2026-12-01', to: '2026-12-08' }
+  const empty = await taskStats('task-overview', range)
+  assert.equal(empty.body.company.total, 0)
+  assert.equal(empty.body.source.native.state, 'ready')
+  inList = true
+  // A fresh report must ask the worklist again even if the old snapshot is only milliseconds old.
+  const fresh = await taskStats('task-overview', { ...range, fresh: '1' }, empty.snapshot)
+  assert.equal(fresh.body.company.total, 1)
+  assert.equal(fresh.body.source.lastSyncedAt, 0)
+  assert.deepEqual(fresh.body.taskGroups, ['项目工作清单'])
+  assert.deepEqual(fresh.body.people.map(person => person.incomplete), [1, 1])
+  assert.equal(fresh.body.daily.at(-1).date, '2026-12-08')
+  assert.equal(fresh.body.daily.at(-1).due, 1)
+  const callsBeforeDetails = requests.length
+  for (const person of [first, second]) {
+    const detail = await taskStats('task-person', {
+      ...range, id: person.id, read_at: fresh.body.source.readAt, as_of: fresh.body.source.asOf,
+    }, fresh.snapshot)
+    const item = detail.body.groups.open[0]
+    assert.equal(item.title, nativeTitle)
+    assert.equal(item.deadline, nativeDeadline)
+    assert.equal(item.allDay, false)
+    assert.match(item.link, /\?guid=/)
+  }
+  assert.equal(requests.length, callsBeforeDetails)
+  const enriched = await taskStats('task-person', { ...range, id: first.id, evidence: '1' }, fresh.snapshot)
+  assert.equal(enriched.body.groups.open[0].mode, '会签')
+  inLedger = true
+  const caughtUp = await taskStats('task-overview', { ...range, fresh: '1' }, enriched.snapshot)
+  assert.equal(caughtUp.body.company.total, 1)
+  assert.deepEqual(caughtUp.body.people.map(person => person.total), [1, 1])
+  assert.deepEqual(caughtUp.body.taskGroups, ['单个成员任务'])
+})
+
+test('temporary native-list failure can reuse a recent read, while lost permission drops native-only data', async t => {
+  withSyntheticEnv(t, ['FEISHU_APP_ID', 'FEISHU_APP_SECRET', 'FEISHU_TASKSTATS_APP_TOKEN', 'FEISHU_TASKSTATS_TABLE_ID'])
+  let reportTime = at('2026-12-08', '00:50:00')
+  t.mock.method(Date, 'now', () => reportTime)
+  let state = 'ok'
+  t.mock.method(globalThis, 'fetch', async input => {
+    const path = new URL(input).pathname
+    if (path.includes('/auth/')) return Response.json({ code: 0, tenant_access_token: 'fixture' })
+    if (path.endsWith('/records')) return feishuPage({ items: [] })
+    if (path.endsWith('/tasklists')) return feishuPage({ items: [{ guid: listGuid }] })
+    assert.ok(path.endsWith('/' + listGuid + '/tasks'))
+    if (state === 'temporary') return Response.json({ code: 1470500 }, { status: 500 })
+    if (state === 'revoked') return Response.json({ code: 1470403 }, { status: 403 })
+    return feishuPage({ items: [openNativeTask] })
+  })
+  const range = { from: '2026-12-08', to: '2026-12-08', fresh: '1' }
+  const ready = await taskStats('task-overview', range)
+  assert.equal(ready.body.company.total, 1)
+  state = 'temporary'
+  reportTime += 1000
+  const stale = await taskStats('task-overview', range, ready.snapshot)
+  assert.equal(stale.body.source.native.cached, 1)
+  assert.equal(stale.body.source.native.readAt, ready.body.source.native.readAt)
+  assert.equal(stale.body.company.total, 1)
+  state = 'revoked'
+  const blocked = await taskStats('task-overview', range, stale.snapshot)
+  assert.equal(blocked.body.source.native.state, 'restricted')
+  assert.equal(blocked.body.company.total, 0)
 })
 
 const people = new Map([['fixture', { name: '示例员工', department: '示例部门' }]])

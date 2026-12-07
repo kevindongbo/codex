@@ -1,4 +1,4 @@
-// Feishu Bitable defines the report roster and task scope. Task v2 supplies member completion evidence.
+// Combine historical Bitable records with the work tasklists readable by the ERP app.
 import { setTimeout as wait } from 'node:timers/promises'
 import { tenantToken } from './attendance.mjs'
 import { beijingDay, beijingDayStart, calendarDays, DAY_MS } from './report_dates.mjs'
@@ -8,6 +8,8 @@ const SOURCE_TTL = 60_000
 const DETAIL_TTL = 5 * 60_000
 const MAX_RECORDS = 5000
 const MAX_DETAILS_PER_READ = 12
+const TASKLISTS = '/task/v2/tasklists'
+const NATIVE_FALLBACK_AGE = 15 * 60_000
 const GUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
 
 const statusKeys = [
@@ -186,6 +188,144 @@ async function readLedger(token, path, expires, previous) {
   return { at: Date.now(), tasks: [...tasks.values()], detailPausedUntil: previous?.detailPausedUntil || 0 }
 }
 
+function taskKey(task) {
+  return task.guid ? task.guid.toLowerCase() : task.id
+}
+
+function assigneeMembers(members) {
+  return (Array.isArray(members) ? members : []).filter(member => member?.role === 'assignee' && member.type !== 'app')
+}
+
+function taskFromList(item, group, observedAt) {
+  const guid = typeof item.guid === 'string' && GUID.test(item.guid) ? item.guid.toLowerCase() : ''
+  if (!guid) throw new SourceError('原生清单返回了无效的任务标识', 'incomplete')
+  const assignees = peopleOf(assigneeMembers(item.members))
+  const completedAt = toMs(item.completed_at)
+  return {
+    native: true, id: guid, guid, group, observedAt, title: textOf(item.summary).trim() || '未命名任务',
+    link: 'https://applink.feishu.cn/client/todo/detail?guid=' + guid + '&mode=app',
+    due: toMs(item.due?.timestamp), allDay: item.due?.is_all_day === true,
+    explicitAllDay: typeof item.due?.is_all_day === 'boolean',
+    mode: [1, 2].includes(Number(item.mode)) ? String(item.mode) : '',
+    createdAt: toMs(item.created_at), updatedAt: toMs(item.updated_at), completedAt, done: Boolean(completedAt),
+    assignees, finishers: [], ledgerTimes: completionRecords(item.assignee_related, assignees),
+  }
+}
+
+async function nativePages(token, path, expires, maxItems) {
+  const items = []
+  const pages = new Set()
+  let page = ''
+  for (;;) {
+    const data = await get(token, path, {
+      page_size: 100, user_id_type: 'open_id', ...(page ? { page_token: page } : {}),
+    }, expires, '读取原生任务清单')
+    if (data.items != null && !Array.isArray(data.items)) throw new SourceError('原生清单数据格式无效', 'incomplete')
+    items.push(...(data.items || []))
+    if (items.length > maxItems) throw new SourceError('原生清单超过单次同步容量', 'incomplete')
+    if (!data.has_more) return items
+    page = data.page_token
+    if (typeof page !== 'string' || !page || pages.has(page) || pages.size >= 100) {
+      throw new SourceError('原生清单分页不完整', 'incomplete')
+    }
+    pages.add(page)
+  }
+}
+
+function nativeRestricted(error) {
+  return error.denied || [401, 403, 404].includes(error.httpStatus) || [1470403, 1470404].includes(Number(error.code))
+}
+
+async function readNativeTasklists(token, expires, previous) {
+  const old = new Map((previous?.lists || [])
+    .filter(list => Date.now() - list.at <= NATIVE_FALLBACK_AGE)
+    .map(list => [list.guid, { ...list, stale: true }]))
+  let discovered
+  try {
+    const lists = await nativePages(token, TASKLISTS, expires, 100)
+    if (lists.some(list => typeof list.guid !== 'string' || !GUID.test(list.guid))) {
+      throw new SourceError('飞书清单标识无效', 'incomplete')
+    }
+    discovered = [...new Map(lists.map(list => [list.guid.toLowerCase(), list])).values()]
+  } catch (error) {
+    const blocked = nativeRestricted(error)
+    return { lists: blocked ? [] : [...old.values()], state: blocked ? 'restricted' : 'unavailable',
+      listCount: previous?.listCount || 0 }
+  }
+  if (!discovered.length) return { lists: [], state: 'empty', listCount: 0 }
+  const lists = []
+  let failures = 0
+  let restricted = 0
+  for (let offset = 0; offset < discovered.length; offset += 4) {
+    const results = await Promise.allSettled(discovered.slice(offset, offset + 4).map(async list => {
+      const guid = list.guid.toLowerCase()
+      const items = await nativePages(token, TASKLISTS + '/' + guid + '/tasks', expires, MAX_RECORDS)
+      const at = Date.now()
+      return { guid, at, tasks: items.map(item => taskFromList(item, textOf(list.name).trim(), at)) }
+    }))
+    for (const [index, result] of results.entries()) {
+      if (result.status === 'fulfilled') {
+        lists.push(result.value)
+        continue
+      }
+      failures++
+      if (nativeRestricted(result.reason)) restricted++
+      else {
+        const cached = old.get(discovered[offset + index].guid.toLowerCase())
+        if (cached) lists.push(cached)
+      }
+    }
+  }
+  const state = !failures ? 'ready' : restricted === discovered.length ? 'restricted' : lists.length ? 'partial' : 'unavailable'
+  return { lists, state, listCount: discovered.length, failures }
+}
+
+function mergeTaskSources(ledger, native, previous) {
+  const merged = new Map()
+  for (const task of ledger) {
+    const key = taskKey(task)
+    if (!merged.has(key) || merged.get(key).updatedAt < task.updatedAt) merged.set(key, task)
+  }
+  const seen = new Set()
+  const old = new Map((previous?.tasks || []).map(task => [taskKey(task), task]))
+  // Use a current copy before a cached copy of a task shared into more than one list.
+  const lists = [...native.lists].sort((a, b) => Number(Boolean(a.stale)) - Number(Boolean(b.stale)) || b.at - a.at)
+  for (const list of lists) {
+    for (const item of list.tasks) {
+      if (seen.has(item.guid)) continue
+      seen.add(item.guid)
+      const saved = merged.get(item.guid)
+      if (saved && (list.stale || (item.updatedAt && item.updatedAt < saved.updatedAt))) continue
+      const names = new Map((saved?.assignees || []).map(person => [person.id, person.name]))
+      const assignees = item.assignees.map(person => ({ ...person,
+        name: person.name !== person.id ? person.name : names.get(person.id) || person.name }))
+      const ids = new Set(assignees.map(person => person.id))
+      const sameCompletion = saved && item.done === saved.done &&
+        Math.floor(item.completedAt / 1000) === Math.floor(saved.completedAt / 1000)
+      const task = {
+        ...item, assignees, id: saved?.id || item.id, group: saved?.group || item.group,
+        createdAt: item.createdAt || saved?.createdAt || 0, mode: item.mode || saved?.mode || '',
+        finishers: sameCompletion ? saved.finishers.filter(person => ids.has(person.id)) : [],
+        ledgerTimes: {
+          ...Object.fromEntries(Object.entries(sameCompletion ? saved.ledgerTimes : {}).filter(([id]) => ids.has(id))),
+          ...item.ledgerTimes,
+        },
+      }
+      const prior = old.get(item.guid) || saved
+      if (prior && sameLedgerEntry(task, prior)) {
+        task.observedAt = prior.observedAt || task.observedAt
+        const detail = prior.detail
+        if (detail?.result !== 'read' || (detail.done ?? task.done) === task.done &&
+            (detail.completedAt ?? task.completedAt) === task.completedAt && (detail.due ?? task.due) === task.due) {
+          task.detail = detail
+        }
+      }
+      merged.set(item.guid, task)
+    }
+  }
+  return [...merged.values()]
+}
+
 function datePrecision(task) {
   return typeof task.detail?.allDay === 'boolean' ? task.detail.allDay : task.allDay
 }
@@ -197,7 +337,7 @@ function deadline(task) {
 }
 
 function scopeAnchor(task) {
-  return deadline(task) || task.createdAt
+  return deadline(task) || task.detail?.createdAt || task.createdAt
 }
 
 function parseScope(params) {
@@ -220,6 +360,7 @@ function isAny(task) {
 
 function modeLabel(task) {
   if (task.assignees.length === 1) return '单人'
+  if (task.native && !task.detail?.mode && !task.mode) return '多人'
   return isAny(task) ? '或签' : '会签'
 }
 
@@ -233,7 +374,12 @@ function knownMemberTime(task, id) {
 }
 
 function needsDetails(task, now) {
-  if (!task.guid || !task.due) return false
+  if (!task.guid) return false
+  if (task.native) {
+    if (!scopeAnchor(task)) return true
+    if (task.assignees.length > 1 && (!taskDone(task) || (!task.detail?.mode && !task.mode))) return true
+  }
+  if (!task.due) return false
   // A midnight-UTC timestamp may be an all-day date or a specific 08:00 deadline.
   if (!task.explicitAllDay && task.due % DAY_MS === 0) return true
   if (task.done && !(task.detail?.completedAt || task.completedAt)) return true
@@ -258,8 +404,7 @@ function nativeTaskDetail(task, native, checkedAt) {
   const sameDue = due === task.due || (due && task.due && native.due?.is_all_day && beijingDay(due) === beijingDay(task.due))
   const sameCompletion = !knownCompletion || (Boolean(completedAt) === task.done &&
     (!task.completedAt || Math.floor(completedAt / 1000) === Math.floor(task.completedAt / 1000)))
-  const roster = new Set(Array.isArray(native.members)
-    ? native.members.filter(member => member.role === 'assignee').map(member => member.id) : [])
+  const roster = new Set(assigneeMembers(native.members).map(member => member.id))
   const sameRoster = !Array.isArray(native.members) ||
     (roster.size === task.assignees.length && task.assignees.every(person => roster.has(person.id)))
   const current = sameRoster && ((sameDue && sameCompletion) || (updatedAt && updatedAt >= task.updatedAt))
@@ -269,7 +414,8 @@ function nativeTaskDetail(task, native, checkedAt) {
     result: 'read',
     due,
     allDay: typeof native.due?.is_all_day === 'boolean' ? native.due.is_all_day : undefined,
-    mode: [1, 2].includes(native.mode) ? native.mode : undefined,
+    mode: [1, 2].includes(Number(native.mode)) ? Number(native.mode) : undefined,
+    createdAt: toMs(native.created_at),
     completedAt: knownCompletion ? completedAt : undefined,
     done: knownCompletion ? Boolean(completedAt) : undefined,
     memberTimes: completionRecords(native.assignee_related, task.assignees),
@@ -487,15 +633,27 @@ export async function taskStats(action, params, snapshot) {
   if (reload) {
     token = await tenantToken(appId, secret)
     const path = '/bitable/v1/apps/' + encodeURIComponent(appToken) + '/tables/' + encodeURIComponent(tableId)
-    source = await readLedger(token, path, expires, current ? snapshot : null)
+    const [ledger, native] = await Promise.all([
+      readLedger(token, path, expires, current ? snapshot : null),
+      readNativeTasklists(token, Math.min(expires, Date.now() + 9000), snapshot?.native),
+    ])
+    source = { ...ledger, at: Date.now(), native,
+      ledgerUpdatedAt: ledger.tasks.reduce((max, task) => Math.max(max, task.updatedAt), 0),
+      tasks: mergeTaskSources(ledger.tasks, native, snapshot),
+    }
     if (params.fresh === '1') {
       source.detailPausedUntil = 0
       for (const task of source.tasks) {
         if (task.detail?.result === 'restricted') delete task.detail
+        else if (task.native && !taskDone(task) && task.detail) task.detail.checkedAt = 0
       }
     }
   }
-  const tasks = scopedTasks(source.tasks, scope).filter(task =>
+  const candidates = [
+    ...scopedTasks(source.tasks, scope),
+    ...source.tasks.filter(task => task.native && scope.to && !scopeAnchor(task) && (!scope.group || task.group === scope.group)),
+  ]
+  const tasks = candidates.filter(task =>
     action !== 'task-person' || task.assignees.some(person => person.id === params.id))
   const hasDetails = () => !((source.detailPausedUntil || 0) > Date.now()) &&
     tasks.some(task => shouldFetchDetail(task, Date.now()))
@@ -512,9 +670,19 @@ export async function taskStats(action, params, snapshot) {
   body.source = {
     tableName: '任务明细',
     recordCount: source.tasks.length,
-    lastSyncedAt: source.tasks.reduce((max, task) => Math.max(max, task.updatedAt), 0),
+    lastSyncedAt: source.ledgerUpdatedAt ?? source.tasks.reduce((max, task) => Math.max(max, task.updatedAt), 0),
     readAt: source.at,
     asOf,
+  }
+  if (source.native) {
+    body.source.native = {
+      state: source.native.state, listCount: source.native.listCount, failures: source.native.failures || 0,
+      readAt: Math.max(0, ...source.native.lists.map(list => list.at)),
+      cached: source.native.lists.filter(list => list.stale).length,
+    }
+  }
+  if (action === 'task-overview') {
+    body.taskGroups = [...new Set(source.tasks.map(task => task.group).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-Hans-CN'))
   }
   body.evidence = { ...body.evidence, more: hasDetails() }
   const changed = reload || collected

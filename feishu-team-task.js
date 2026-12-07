@@ -637,6 +637,19 @@ function __taskStats() {
       h('button', { type: 'button', onClick: onRetry }, '重试'));
   }
 
+  function NativeSyncNotice({ source }) {
+    const native = source?.native;
+    if (!native || native.state === 'ready') return null;
+    const messages = {
+      empty: '目前按任务明细台账统计。将工作任务加入 ERP 应用可读取的飞书任务清单后，新任务可直接同步。',
+      restricted: '飞书任务清单读取受限。请给 ERP 自建应用开通「查看任务清单」，并将应用加入工作清单作为可阅读协作者。',
+      partial: '部分飞书任务清单本次未更新。',
+      unavailable: '本次未能读取飞书任务清单。',
+    };
+    const suffix = native.cached ? ' ' + native.cached + ' 个清单暂用上次成功读取的数据。' : '';
+    return h('p', { className: 'dsh-ts-muted-panel', role: 'status' }, messages[native.state], suffix);
+  }
+
   function PersonPage({ entry, name, onBack }) {
     const [tab, setTab] = useState(entry.tab);
     const [allHistory, setAllHistory] = useState(false);
@@ -690,7 +703,8 @@ function __taskStats() {
           h('button', { type: 'button', className: 'dsh-ts-refresh', disabled: loading, onClick: () => setRetry(n => n + 1) }, '刷新'))),
       loading ? h('p', { role: 'status' }, '正在读取个人任务…') : null,
       error ? h(ErrorNotice, { message: error, onRetry: () => setRetry(n => n + 1) }) : null,
-      data && !member ? h('p', { className: 'dsh-ts-empty muted' }, '任务台账暂时找不到该成员。') : null,
+      data ? h(NativeSyncNotice, { source: data.source }) : null,
+      data && !member ? h('p', { className: 'dsh-ts-empty muted' }, '当前区间暂无该成员的任务。') : null,
       member ? h(React.Fragment, null,
         h('div', { className: 'dsh-ts-kpis', 'aria-label': '个人任务汇总' },
           [['total', '负责事项'], ['done', '已完成'], ['onTime', '按时完成'], ['overdue', '逾期完成'], ['incomplete', '未完成']].map(([key, label]) =>
@@ -841,7 +855,7 @@ function __taskStats() {
     const valid = preset === 'all' || (range.from && range.to && range.from <= range.to);
     report.useVisibleRefresh(() => {
       if (!busy.current) setRefresh(n => n + 1);
-    }, Boolean(valid && !inPerson));
+    }, Boolean(valid && !inPerson), 60_000);
     useEffect(() => {
       if (!valid || inPerson) return undefined;
       let active = true;
@@ -863,7 +877,7 @@ function __taskStats() {
           }, 250);
         }
       }).catch(failure => {
-        if (active) setError(failure.message || '读取任务台账失败');
+        if (active) setError(failure.message || '读取飞书任务失败');
       }).finally(() => {
         if (active) {
           setLoading(false);
@@ -886,6 +900,7 @@ function __taskStats() {
 
     const data = result?.scopeKey === scopeKey ? result.data : null;
     const { company = {}, people = [], daily, evidence = {}, source = {} } = data || {};
+    const groupOptions = [...new Set(['', '公司任务', '部门任务', '单个成员任务', ...(result?.data?.taskGroups || []), group])];
     const displayedRange = data?.window || range;
     useEffect(() => {
       if (data && person && !people.some(row => row.id === person)) setPerson('');
@@ -922,7 +937,8 @@ function __taskStats() {
           h('span', { className: 'dsh-ts-mark', 'aria-hidden': true }, h('i'), h('i'), h('i')),
           h('div', null, h('h1', null, '任务统计'), h('p', null, '团队交付与个人完成度'))),
         h('div', { className: 'dsh-ts-meta', role: 'status' },
-          loading && data ? '正在同步任务台账…' : source.readAt ? '最近读取 ' + inputDate(source.readAt) : '',
+          loading && data ? '正在同步飞书任务…' : source.readAt ? '最近读取 ' + inputDate(source.readAt) : '',
+          source.native?.state === 'ready' ? ' · 原生清单 ' + source.native.listCount + ' 个' : '',
           source.lastSyncedAt ? ' · 台账最近更新 ' + inputDate(source.lastSyncedAt) : '')),
       h('div', { className: 'dsh-ts-toolbar' },
         h('div', { className: 'dsh-ts-range' },
@@ -932,13 +948,14 @@ function __taskStats() {
           h('label', null, '开始', h('input', { type: 'date', value: displayedRange.from, max: displayedRange.to || undefined, onChange: event => change('from', event.target.value, displayedRange) })),
           h('label', null, '结束', h('input', { type: 'date', value: displayedRange.to, min: displayedRange.from || undefined, onChange: event => change('to', event.target.value, displayedRange) })),
           h('label', null, '类型', h('select', { 'aria-label': '类型', value: group, onChange: event => { setPerson(''); setGroup(event.target.value); } },
-            ['', '公司任务', '部门任务', '单个成员任务'].map(value => h('option', { value, key: value }, value || '全部类型')))),
+            groupOptions.map(value => h('option', { value, key: value }, value || '全部类型')))),
           h('label', null, '人员', h('select', { 'aria-label': '人员', value: person, onChange: event => setPerson(event.target.value) },
             h('option', { value: '' }, '全部人员'),
             people.map(row => h('option', { value: row.id, key: row.id }, row.name))))),
         h('button', { className: 'dsh-ts-refresh', type: 'button', disabled: loading || !valid, onClick: refreshNow }, '刷新')),
       !valid ? h('div', { className: 'dsh-ts-muted-panel', role: 'status' }, '请选择完整且有效的起止日期。') : null,
       error && valid ? h(ErrorNotice, { message: error + (data ? '。当前显示上次读取的数据。' : ''), onRetry: refreshNow }) : null,
+      data && valid ? h(NativeSyncNotice, { source }) : null,
       valid && !data && !error ? h('p', { className: 'dsh-ts-muted-panel', role: 'status' }, '正在读取所选区间的任务…') : null,
       data && valid ? h(React.Fragment, null,
         company.total === 0 ? h('p', { className: 'dsh-ts-muted-panel', role: 'status' },

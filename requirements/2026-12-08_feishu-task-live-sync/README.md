@@ -15,3 +15,10 @@ ERP 刷新会重读多维表格「任务明细」。飞书原生任务详情只�
 验证在台账尚无记录时，原生清单中新建的两负责人任务在北京时间当天进入两人的「未完成」明细。台账写入后仍只计一次。验证翻页、权限受限、短暂上游失败和回滚。
 
 接口见 [飞书清单任务列表](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/task-v2/tasklist/tasks) 与 [任务访问权限](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/task-v2/task/overview)。
+
+## 首次连接工作清单
+
+1. 在飞书开放平台的 ERP 自建应用开通应用身份的「查看任务清单」`task:tasklist:read`，发布权限变更。补查会签模式及个人完成时间使用已有的 `task:task:read`。
+2. 由清单所有者在飞书任务中建工作清单，将要同步的任务加入。清单分享链接的 `guid=` 后是清单标识。
+3. 清单所有者使用飞书开放平台的 [添加清单成员](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/task-v2/tasklist/add_members) 调试接口，用用户身份将 ERP 应用加为可阅读协作者。请求体是 `{"members":[{"id":"填ERP自建应用App ID","type":"app","role":"viewer"}]}`。本步骤由有清单管理权限的人完成。给应用加入清单的示例见 [飞书任务常见问题](https://feishu.fate.red/task-v2/faq)。
+4. ERP 任务统计点「刷新」，页头显示原生清单个数。在「全部类型」或该清单对应类型下核对团队总览和负责人「未完成」明细。每个任务按 GUID 统计一次。手动刷新会重读两个来源，打开团队概览时约每分钟检查一次。

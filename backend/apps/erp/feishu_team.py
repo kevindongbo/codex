@@ -198,7 +198,7 @@ class TaskView(TeamView):
             params['fresh'] = '1'
         if request.query_params.get('evidence') == '1':
             params['evidence'] = '1'
-        key = self.cache_key('tasks:ledger-v4')
+        key = self.cache_key('tasks:ledger-and-native-v1')
         snapshot = read_cache(key)
         result = bridge('task-person' if self.person_detail else 'task-overview', params=params, snapshot=snapshot)
         if result.get('changed', snapshot is None):

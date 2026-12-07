@@ -39,6 +39,7 @@ try {
   });
   let allowPublish = false;
   let failTasks = true;
+  let newNativeTaskAvailable = false;
   const uploadCalls = [];
   const attendanceCalls = [];
   const previousMonthRequests = [];
@@ -64,6 +65,8 @@ try {
   const stillOpen = { id: 'open-fixture', title: '示例仍未完成任务', deadline, delayMs: 120 * 60000, status: 'overdueOpen', mode: '会签' };
   const untimed = { id: 'untimed-fixture', title: '已完成但无记录时间', deadline, status: 'completed' };
   const onTime = { id: 'ontime-fixture', title: '示例按时任务', deadline, completedAt: deadline, status: 'onTime' };
+  const newOpen = { id:'native-open-fixture', title:'新建的飞书工作任务',
+    deadline:Date.parse('2026-12-07T03:00:00+08:00'), status:'open', mode:'会签' };
   const punches = [{ day: 20261204, user_id: 'fixture', employee_name: '考勤样例', records: [{
     check_in_result: 'Normal', check_out_result: 'Normal',
     check_in_shift_time: Date.parse('2026-12-04T09:00:00+08:00') / 1000,
@@ -119,12 +122,14 @@ try {
         assert.equal(url.searchParams.get('from'), '2026-12-01');
         assert.equal(url.searchParams.get('to'), '2026-12-07');
         assert.equal(url.searchParams.get('group'), '部门任务');
-        assert.equal(url.searchParams.get('as_of'), String(serverNow));
+        assert.equal(url.searchParams.get('as_of'), url.searchParams.get('fresh') === '1' ? '' : String(serverNow));
       }
       return route.fulfill({ json: {
-        ok: true, person, source, today, serverNow: currentServerTime,
+        ok: true, person: newNativeTaskAvailable ? { ...person, total: 5, incomplete: 2 } : person,
+        source: { ...source, native: newNativeTaskAvailable ? { state:'ready', listCount:1 } : { state:'empty' } }, today, serverNow: currentServerTime,
         window: all ? { from: '', to: '' } : { from: '2026-12-01', to: today },
-        groups: { lateDone: [completed], onTime: [onTime], completed: [untimed], overdueOpen: [stillOpen] },
+        groups: { lateDone: [completed], onTime: [onTime], completed: [untimed], overdueOpen: [stillOpen],
+          open: newNativeTaskAvailable ? [newOpen] : [] },
       } });
     }
     const entries = {
@@ -176,6 +181,15 @@ try {
   await tasks.getByText('逾期完成 · 仍未完成', { exact: true }).waitFor();
   await tasks.getByRole('button', { name: '已完成 3', exact: true }).last().click();
   await tasks.getByRole('heading', { name: untimed.title }).waitFor();
+  await tasks.getByText('目前按任务明细台账统计。', { exact: false }).waitFor();
+  newNativeTaskAvailable = true;
+  await Promise.all([
+    page.waitForResponse(response => response.url().includes('/tasks/person/?') && response.url().includes('fresh=1')),
+    tasks.getByRole('button', { name: '刷新', exact: true }).click(),
+  ]);
+  await tasks.getByRole('navigation', { name:'按个人结果筛选' }).getByRole('button', { name:'未完成 2', exact:true }).click();
+  await tasks.getByRole('heading', { name: newOpen.title, exact:true }).waitFor();
+  assert.match(await tasks.locator('.dsh-ts-task').filter({ hasText:newOpen.title }).innerText(), /2026\/12\/07\s+03:00/);
   await tasks.getByRole('button', { name: '查看全部历史' }).click();
   await tasks.getByText('全部日期 · 北京时间', { exact: true }).waitFor();
   await tasks.getByRole('button', { name: '返回团队统计' }).click();
