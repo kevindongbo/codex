@@ -5,15 +5,17 @@ function __taskStats() {
   const { useEffect, useRef, useState } = React;
   const STYLE = `
     .dsh-ts-root {
-      --ts-border: #e1e8ec;
-      --ts-muted: #526475;
-      --ts-brand: #126b71;
-      --ts-warn: #96601c;
+      --ts-border: var(--feishu-report-border);
+      --ts-muted: var(--feishu-report-muted);
+      --ts-brand: var(--teal-dark);
+      --ts-warn: var(--feishu-report-warn);
       --ts-bad: #a13c3c;
       --ts-good: #23774e;
-      color: #162b40;
-      padding: clamp(14px,1.9vw,29px);
+      color: var(--navy-strong);
+      max-width: var(--feishu-report-width);
+      margin: 0 auto;
       min-width: 0;
+      font-size: 13px;
     }
 
     .dsh-ts-root :where(h1,h2,h3,p) {
@@ -33,27 +35,34 @@ function __taskStats() {
     }
 
     .dsh-ts-head {
-      margin-bottom: 17px;
+      margin-bottom: var(--feishu-report-gap);
     }
 
     .dsh-ts-head h1 {
-      font-size: 24px;
+      font-size: 22px;
+      font-weight: 650;
+      line-height: 1.3;
+    }
+
+    .dsh-ts-head .dsh-ts-meta {
+      font-variant-numeric: tabular-nums;
     }
 
     .dsh-ts-head p,.dsh-ts-meta,.dsh-ts-section-head p,.dsh-ts-note {
-      font-size: 13px;
+      font-size: 12px;
       color: var(--ts-muted);
       line-height: 1.55;
     }
 
     .dsh-ts-section-head h2 {
-      font-size: 17px;
+      font-size: 15px;
+      font-weight: 650;
     }
 
     .dsh-ts-toolbar {
       justify-content: flex-start;
-      padding: 12px;
-      margin-bottom: 14px;
+      padding: 9px 12px;
+      margin-bottom: var(--feishu-report-gap);
     }
 
     .dsh-ts-range,.dsh-ts-filter,.dsh-ts-tabs,.dsh-ts-key {
@@ -63,58 +72,99 @@ function __taskStats() {
       flex-wrap: wrap;
     }
 
+    .dsh-ts-range {
+      padding: 2px;
+      gap: 2px;
+      border-radius: 8px;
+      background: var(--feishu-report-table-head);
+    }
+
+    .dsh-ts-root .dsh-ts-range button {
+      min-height: 28px;
+      border-color: transparent;
+      background: transparent;
+    }
+
+    .dsh-ts-root .dsh-ts-range button[aria-pressed=true] {
+      border-color: var(--ts-border);
+      background: var(--paper);
+      font-weight: 600;
+    }
+
     .dsh-ts-filter label {
       display: flex;
       align-items: center;
       gap: 6px;
-      font-size: 13px;
+      font-size: 12px;
       color: var(--ts-muted);
     }
 
     .dsh-ts-card,.dsh-ts-toolbar,.dsh-ts-kpi {
       border: 1px solid var(--ts-border);
-      background: white;
-      border-radius: 12px;
+      background: var(--paper);
+      border-radius: var(--feishu-report-radius);
     }
 
     .dsh-ts-card {
-      margin-top: 14px;
-      overflow: hidden;
+      margin-top: var(--feishu-report-gap);
+      overflow: clip;
     }
 
     .dsh-ts-section-head {
-      padding: 15px 16px;
+      padding: 12px 15px;
     }
 
     .dsh-ts-kpis {
       display: grid;
-      grid-template-columns: repeat(auto-fit,minmax(142px,1fr));
+      grid-template-columns: repeat(auto-fit,minmax(128px,1fr));
       gap: 10px;
-      margin-bottom: 14px;
+      margin-bottom: var(--feishu-report-gap);
     }
 
     .dsh-ts-kpi {
-      padding: 15px 16px;
+      --kpi-tone: var(--navy-strong);
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      min-height: 76px;
+      padding: 11px 14px;
     }
 
     .dsh-ts-kpi b {
-      font-size: 26px;
+      color: var(--kpi-tone);
+      font-size: 22px;
       display: block;
-      margin-top: 4px;
+      margin-top: 5px;
+      line-height: 1.15;
+      font-weight: 650;
       font-variant-numeric: tabular-nums;
     }
 
     .dsh-ts-kpi span {
       color: var(--ts-muted);
-      font-size: 13px;
+      font-size: 12px;
+    }
+
+    .dsh-ts-kpi span::before {
+      content: "";
+      display: inline-block;
+      margin-right: 6px;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--kpi-tone);
+      vertical-align: 1px;
+      opacity: .78;
     }
 
     .dsh-ts-root button,.dsh-ts-filter :where(input,select) {
       border: 1px solid var(--ts-border);
       border-radius: 8px;
-      padding: 7px 10px;
-      background: #f6f8f9;
-      color: #162b40;
+      min-height: 32px;
+      padding: 5px 9px;
+      background: var(--paper);
+      color: var(--navy-strong);
+      font-size: 12px;
     }
 
     .dsh-ts-root button {
@@ -126,19 +176,34 @@ function __taskStats() {
       opacity: .65;
     }
 
-    .dsh-ts-root button[aria-pressed=true],.dsh-ts-root button.dsh-ts-refresh {
+    .dsh-ts-root button[aria-pressed=true] {
       color: var(--ts-brand);
-      background: #e5f2f2;
+      background: var(--teal-soft);
       border-color: #bbdade;
     }
 
-    .dsh-ts-root button:focus-visible,.dsh-ts-root a:focus-visible {
+    .dsh-ts-root button.dsh-ts-refresh {
+      background: var(--ts-brand);
+      color: var(--paper);
+      border-color: var(--ts-brand);
+    }
+
+    .dsh-ts-root button:where(:hover):not(:disabled) {
+      border-color: #a8c5ce;
+    }
+
+    .dsh-ts-root :where(button,a,input,select,summary,[tabindex]):focus-visible {
       outline: 2px solid var(--ts-brand);
-      outline-offset: 2px;
+      outline-offset: 1px;
     }
 
     .dsh-ts-scroll {
-      overflow: auto;
+      overflow-x: auto;
+      scrollbar-width: thin;
+    }
+
+    .dsh-ts-scroll:focus-visible {
+      outline-offset: -2px;
     }
 
     .dsh-ts-table {
@@ -149,22 +214,27 @@ function __taskStats() {
     }
 
     .dsh-ts-table :where(th,td) {
-      padding: 9px 13px;
+      padding: 6px 12px;
       border-bottom: 1px solid #edf1f3;
       text-align: left;
     }
 
     .dsh-ts-table th {
-      background: #f2f6f8;
+      background: var(--feishu-report-table-head);
       color: var(--ts-muted);
       font-weight: 600;
     }
 
     .dsh-ts-table th button {
-      padding: 0!important;
-      border: 0!important;
-      background: transparent!important;
-      color: inherit!important;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      color: inherit;
+      font-weight: 600;
+    }
+
+    .dsh-ts-ranking th[aria-sort=ascending],.dsh-ts-ranking th[aria-sort=descending] {
+      color: var(--ts-brand);
     }
 
     .dsh-ts-table .num {
@@ -174,16 +244,15 @@ function __taskStats() {
 
     .dsh-ts-ranking {
       table-layout: fixed;
-      min-width: 740px;
+      min-width: 672px;
     }
 
-    .dsh-ts-ranking col:first-child { width: 23%; }
-    .dsh-ts-ranking col:last-child { width: 13%; }
-    .dsh-ts-ranking th { font-size: 13px; }
-    .dsh-ts-ranking td.num { font-size: 16px; font-weight: 650; }
+    .dsh-ts-ranking col:first-child { width: 19%; }
+    .dsh-ts-ranking col:last-child { width: max(112px, 13%); }
+    .dsh-ts-ranking th,.dsh-ts-ranking td { font-size: 12px; }
 
     .dsh-ts-table tbody tr:hover {
-      background: #f4f9f9;
+      background: #f4f9fa;
     }
 
     .dsh-ts-table tbody tr:last-child td {
@@ -212,7 +281,7 @@ function __taskStats() {
     }
 
     .dsh-ts-note,.dsh-ts-empty {
-      padding: 12px 16px;
+      padding: 10px 14px;
     }
 
     .dsh-ts-error {
@@ -238,7 +307,8 @@ function __taskStats() {
     }
 
     .dsh-ts-key span {
-      font-size: 12px;
+      color: var(--ts-muted);
+      font-size: 11.5px;
     }
 
     .dsh-ts-key i {
@@ -263,16 +333,20 @@ function __taskStats() {
 
     .dsh-ts-root details summary {
       cursor: pointer;
-      padding: 13px 16px;
+      padding: 11px 15px;
       font-weight: 600;
+    }
+
+    .dsh-ts-root details summary::marker {
+      color: var(--ts-brand);
     }
 
     .dsh-ts-owner {
       display: inline-block;
       border-radius: 12px;
       padding: 1px 6px;
-      background: #f8e8e5;
-      color: #943c33;
+      background: #fbefed;
+      color: var(--ts-bad);
       margin-right: 4px;
     }
 
@@ -283,21 +357,28 @@ function __taskStats() {
       gap: 10px;
     }
 
-    .dsh-ts-person-list { padding: 0 16px 12px; }
-    .dsh-ts-person-list .dsh-ts-tabs { margin-bottom: 12px; }
-    .dsh-ts-person-list .dsh-ts-task { padding: 13px 15px; }
+    .dsh-ts-person-list { padding: 0 15px 12px; }
+    .dsh-ts-person-list .dsh-ts-tabs { margin-bottom: 10px; }
 
     .dsh-ts-task {
       border: 1px solid var(--ts-border);
-      background: white;
-      border-radius: 10px;
-      padding: 12px;
-      margin-bottom: 8px;
+      border-radius: 9px;
+      padding: 10px 12px;
+      margin-top: 7px;
+    }
+
+    .dsh-ts-task-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 4px 12px;
+      flex-wrap: wrap;
+      margin-bottom: 4px;
     }
 
     .dsh-ts-task h3 {
-      font-size: 15px;
-      margin-bottom: 7px;
+      font-size: 13px;
+      font-weight: 600;
       overflow-wrap: anywhere;
     }
 
@@ -307,9 +388,9 @@ function __taskStats() {
 
     .dsh-ts-facts {
       display: flex;
-      gap: 6px 16px;
+      gap: 3px 14px;
       flex-wrap: wrap;
-      font-size: 13px;
+      font-size: 12px;
       color: var(--ts-muted);
     }
 
@@ -319,8 +400,8 @@ function __taskStats() {
     }
 
     .dsh-ts-state {
-      font-size: 12px;
-      margin-top: 7px;
+      font-size: 11.5px;
+      font-weight: 550;
     }
 
     .dsh-ts-brand, .dsh-ts-person, .dsh-ts-rank-rate {
@@ -339,12 +420,12 @@ function __taskStats() {
     }
 
     .dsh-ts-mark {
-      width: 43px;
-      height: 43px;
-      border-radius: 12px;
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
       gap: 3px;
       align-items: end;
-      padding-bottom: 13px;
+      padding-bottom: 11px;
     }
 
     .dsh-ts-mark i {
@@ -357,23 +438,23 @@ function __taskStats() {
     .dsh-ts-mark i:nth-child(2) { height: 16px; }
     .dsh-ts-mark i:nth-child(3) { height: 12px; }
 
-    .dsh-ts-kpi { border-top: 3px solid #8a9fb0; }
-    .dsh-ts-kpi.good { border-top-color: #6ba887; }
-    .dsh-ts-kpi.warn { border-top-color: #d8a250; }
-    .dsh-ts-kpi.bad { border-top-color: #c57d75; }
-    .dsh-ts-kpi small { color: var(--ts-muted); font-size: 12px; }
-    .dsh-ts-root button.dsh-ts-kpi { min-height: 100px; padding: 14px; text-align: left; }
+    .dsh-ts-kpi.good { --kpi-tone: var(--ts-good); }
+    .dsh-ts-kpi.warn { --kpi-tone: var(--ts-warn); }
+    .dsh-ts-kpi.bad { --kpi-tone: var(--ts-bad); }
+    .dsh-ts-kpi small { color: var(--ts-muted); font-size: 11.5px; }
+    .dsh-ts-root button.dsh-ts-kpi { min-height: 76px; padding: 11px 14px; text-align: left; border-radius: var(--feishu-report-radius); }
 
     .dsh-ts-chart {
       overflow-x: auto;
-      padding: 0 10px 8px;
+      scrollbar-width: thin;
+      padding: 0 12px 5px;
     }
 
     .dsh-ts-chart svg {
       display: block;
       width: 100%;
       min-width: 480px;
-      height: 245px;
+      height: clamp(176px, 20vw, 223px);
     }
 
     .dsh-ts-chart svg text { font-size: 11px; fill: var(--ts-muted); }
@@ -390,41 +471,57 @@ function __taskStats() {
     .dsh-ts-root button.dsh-ts-person, .dsh-ts-root button.dsh-ts-count {
       border: 0;
       background: transparent;
-      padding: 2px;
       color: inherit;
       text-decoration: none;
     }
 
+    .dsh-ts-root button.dsh-ts-person {
+      width: fit-content;
+      max-width: 100%;
+      padding: 0 2px;
+      text-align: left;
+      color: var(--navy-strong);
+      font-weight: 550;
+    }
+
+    .dsh-ts-person .dsh-ts-name {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
     .dsh-ts-avatar {
       border-radius: 50%;
-      width: 25px;
-      height: 25px;
-      font-size: 12px;
-      font-weight: 650;
+      width: 23px;
+      height: 23px;
+      font-size: 11px;
+      font-weight: 600;
     }
+
+    .dsh-ts-head .dsh-ts-avatar { width: 38px; height: 38px; font-size: 15px; }
 
     .dsh-ts-root button.dsh-ts-count {
       display: inline-grid;
       place-items: center;
-      min-width: 46px;
-      min-height: 30px;
-      padding: 3px 8px;
-      font-size: 16px;
-      font-weight: 650;
+      min-width: 32px;
+      min-height: 26px;
+      padding: 2px 5px;
+      font-size: 13px;
+      font-weight: 600;
       line-height: 1.2;
       font-variant-numeric: tabular-nums;
-      background: #edf3f5;
     }
 
-    .dsh-ts-root button.dsh-ts-count.good { background: #e9f4ed; color: var(--ts-good); }
-    .dsh-ts-root button.dsh-ts-count.warn { background: #fff3e2; color: var(--ts-warn); }
-    .dsh-ts-root button.dsh-ts-count.bad { background: #f9e9e6; color: var(--ts-bad); }
+    .dsh-ts-root button.dsh-ts-count.good { color: var(--ts-good); }
+    .dsh-ts-root button.dsh-ts-count.warn { background: #fcf4e8; color: var(--ts-warn); }
+    .dsh-ts-root button.dsh-ts-count.bad { background: #fbefed; color: var(--ts-bad); }
+    .dsh-ts-root button.dsh-ts-count.is-zero { color: var(--ts-muted); font-weight: 400; }
     .dsh-ts-root button.dsh-ts-person:hover, .dsh-ts-root button.dsh-ts-count:hover { text-decoration: underline; }
-    .dsh-ts-rank-rate { justify-content: center; font-size: 14px; }
-    .dsh-ts-rank-rate .rate-label { width: 48px; text-align: right; }
+    .dsh-ts-rank-rate { justify-content: center; font-size: 12px; gap: 7px; }
+    .dsh-ts-rank-rate .rate-label { min-width: 38px; text-align: right; }
 
     .dsh-ts-rank-rate .track {
-      width: 50px;
+      width: clamp(24px, 3vw, 48px);
       height: 5px;
       border-radius: 3px;
       overflow: hidden;
@@ -433,14 +530,10 @@ function __taskStats() {
 
     .dsh-ts-rank-rate i { display: block; height: 100%; background: #bf8351; }
 
-    .dsh-ts-task h3 { font-weight: 650; }
     .dsh-ts-task a { text-decoration: none; }
     .dsh-ts-task a:hover { text-decoration: underline; }
 
     @media(max-width:640px) {
-      .dsh-ts-root {
-        padding: 12px;
-      }
       .dsh-ts-toolbar {
         align-items: flex-start;
       }
@@ -448,7 +541,7 @@ function __taskStats() {
         gap: 10px;
       }
       .dsh-ts-head h1 {
-        font-size: 21px;
+        font-size: 20px;
       }
       .dsh-ts-kpis {
         grid-template-columns: repeat(2,minmax(0,1fr));
@@ -479,7 +572,7 @@ function __taskStats() {
   });
   const number = value => value ?? 0;
   const inputDate = value => value ? chinaTime.format(value) : '—';
-  const percent = value => value == null ? '—' : value + '%';
+  const percent = value => Number.isFinite(value) ? Math.round(value * 10) / 10 + '%' : '—';
 
   function request(path, params) {
     return window.DongboFeishuTeam.request(path + '/?' + new URLSearchParams(params));
@@ -607,15 +700,16 @@ function __taskStats() {
               key, type: 'button', 'aria-pressed': tab === key, onClick: () => setTab(key),
             }, statuses[key] + ' ' + list(key).length))),
             items.length ? items.map(task => h('article', { className: 'dsh-ts-task', key: task.id },
-              h('h3', null, taskTitle(task)),
+              h('div', { className: 'dsh-ts-task-head' },
+                h('h3', null, taskTitle(task)),
+                h('span', { className: 'dsh-ts-state ' + (tones[task.status] || 'muted') },
+                  task.status === 'overdueOpen' ? '逾期完成 · 仍未完成' : statuses[task.status])),
               h('div', { className: 'dsh-ts-facts' },
                 h('span', null, task.mode),
                 h('span', null, '截止 ', h('b', null, dueLabel(task))),
                 ['completed', 'onTime', 'lateDone'].includes(task.status)
                   ? h('span', null, task.evidence === 'shared' ? '整项完成 ' : '本人完成 ', h('b', null, completionLabel(task))) : null,
-                task.delayMs > 0 ? h('span', { className: 'bad' }, '逾期 ' + delayLabel(task.delayMs)) : null),
-              h('div', { className: 'dsh-ts-state ' + (tones[task.status] || 'muted') },
-                task.status === 'overdueOpen' ? '逾期完成 · 仍未完成' : statuses[task.status])))
+                task.delayMs > 0 ? h('span', { className: 'bad' }, '逾期 ' + delayLabel(task.delayMs)) : null)))
               : h('p', { className: 'dsh-ts-empty muted' }, '此类任务没有记录。'))),
         member.missingTime ? h('p', { className: 'dsh-ts-note' },
           member.missingTime + ' 件已完成事项缺少个人时间。' +
@@ -689,7 +783,8 @@ function __taskStats() {
       if (key === 'name') return h('td', { key },
         h('button', { type: 'button', className: 'dsh-ts-person', 'aria-label': '查看 ' + row.name + ' 的个人任务',
           onClick: () => detail(row, 'all') },
-          h('span', { className: 'dsh-ts-avatar', 'aria-hidden': true }, row.name.trim().slice(0, 1)), row.name));
+          h('span', { className: 'dsh-ts-avatar', 'aria-hidden': true }, row.name.trim().slice(0, 1)),
+          h('span', { className: 'dsh-ts-name', title: row.name }, row.name)));
       if (key === 'overdueRate') return h('td', { key, className: 'num' },
         h('div', { className: 'dsh-ts-rank-rate' },
           h('span', { className: 'track', 'aria-hidden': true },
@@ -697,7 +792,7 @@ function __taskStats() {
           h('span', { className: 'rate-label' }, percent(row.overdueRate))));
       const value = number(row[key]);
       return h('td', { key, className: 'num' }, h('button', {
-        type: 'button', className: 'dsh-ts-count ' + (tones[key] || ''),
+        type: 'button', className: 'dsh-ts-count ' + (value === 0 ? 'is-zero' : tones[key] || ''),
         'aria-label': row.name + ' ' + label + ' ' + value,
         onClick: () => detail(row, key === 'total' ? 'all' : key),
       }, value));
@@ -706,7 +801,7 @@ function __taskStats() {
       h('header', { className: 'dsh-ts-section-head' }, h('div', null,
         h('h2', { id: 'feishu-people-heading' }, '人员完成度排行'),
         h('p', null, '逾期完成含仍未完成的逾期任务。'))),
-      rows.length ? h('div', { className: 'dsh-ts-scroll' },
+      rows.length ? h('div', { className: 'dsh-ts-scroll', role: 'region', tabIndex: 0, 'aria-label': '人员任务统计表' },
         h('table', { className: 'dsh-ts-table dsh-ts-ranking' },
           h('colgroup', null, columns.map(([key]) => h('col', { key }))),
           h('thead', null, h('tr', null, columns.map(([key, label]) => h('th', {

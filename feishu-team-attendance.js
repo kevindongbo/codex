@@ -16,8 +16,7 @@ var __attendanceBoard = (function () {
 
   var ZH = {
     'panel.title': '考勤统计',
-    'panel.eyebrow': '团队考勤',
-    'panel.subtitle': '从飞书同步或导入报表，按人汇总出勤、缺卡、请假与工时。',
+    'panel.subtitle': '按人员查看出勤、缺卡、请假和工时。',
     'overview.present': '工作日出勤',
     'trend.title': '每日出勤',
     'trend.sub': '当天出勤人数 / 应出勤人数',
@@ -82,6 +81,7 @@ var __attendanceBoard = (function () {
     'col.outing': '外出',
     'col.abnormal': '异常天数',
     'col.detail': '每日明细',
+    'table.label': '人员考勤表',
     'table.empty': '没有符合条件的记录',
     'table.emptyHint': '换个关键词，或关闭“只看有异常的人”。',
     'table.noDaily': '这张报表只有汇总列，没有按日期记录的明细。',
@@ -138,8 +138,7 @@ var __attendanceBoard = (function () {
 
   var EN = {
     'panel.title': 'Attendance Board',
-    'panel.eyebrow': 'TEAM ATTENDANCE',
-    'panel.subtitle': 'Sync from Feishu or import a report to total attendance, missing punches, leave and hours per person.',
+    'panel.subtitle': 'View attendance, missing punches, leave and hours per person.',
     'overview.present': 'Workdays present',
     'trend.title': 'Daily attendance',
     'trend.sub': 'Present / expected per day',
@@ -204,6 +203,7 @@ var __attendanceBoard = (function () {
     'col.outing': 'Outings',
     'col.abnormal': 'Issue days',
     'col.detail': 'Daily detail',
+    'table.label': 'Personnel attendance table',
     'table.empty': 'No matching records',
     'table.emptyHint': 'Try another keyword, or turn off “Only people with issues”.',
     'table.noDaily': 'This report only has summary columns, without per-day detail.',
@@ -1500,26 +1500,26 @@ var __attendanceBoard = (function () {
   /* ------------------------------------------------------------- styling */
 
   var CSS = [
-    '.' + PREFIX + '-root{height:100%;min-height:100%;overflow:auto;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font-size:13px;line-height:1.55;}',
-    '.' + PREFIX + '-page{max-width:1180px;margin:0 auto;padding:26px 32px 64px;box-sizing:border-box;display:flex;flex-direction:column;gap:16px;}',
-    '.' + PREFIX + '-head{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;flex-wrap:wrap;}',
-    '.' + PREFIX + '-head-main{display:flex;align-items:flex-start;gap:12px;min-width:0;}',
-    '.' + PREFIX + '-brand{width:38px;height:38px;border-radius:11px;flex:none;display:flex;align-items:center;justify-content:center;background:color-mix(in srgb,var(--dsw-alias-brand-primary) 12%,transparent);color:var(--dsw-alias-brand-primary);}',
+    '.' + PREFIX + '-root{color:var(--dsw-alias-label-primary);font-size:13px;line-height:1.55;}',
+    '.' + PREFIX + '-page{max-width:var(--feishu-report-width);margin:0 auto;}',
+    '.' + PREFIX + '-page,.' + PREFIX + '-report{display:flex;flex-direction:column;gap:var(--feishu-report-gap);min-width:0;}',
+    '.' + PREFIX + '-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;}',
+    '.' + PREFIX + '-head-main{display:flex;align-items:center;gap:9px;min-width:0;}',
+    '.' + PREFIX + '-brand{width:38px;height:38px;border-radius:10px;flex:none;display:grid;place-items:center;background:var(--teal-soft);color:var(--dsw-alias-brand-primary);}',
     '.' + PREFIX + '-brand svg{width:20px;height:20px;}',
-    '.' + PREFIX + '-title{font-size:19px;font-weight:600;letter-spacing:-0.01em;margin:0;line-height:1.3;}',
-    '.' + PREFIX + '-subtitle{margin:3px 0 0;font-size:12.5px;line-height:1.5;color:var(--dsw-alias-label-secondary);max-width:58ch;}',
+    '.' + PREFIX + '-title{font-size:22px;font-weight:650;margin:0;line-height:1.3;color:var(--navy-strong);}',
+    '.' + PREFIX + '-subtitle{margin:0;font-size:12px;line-height:1.55;color:var(--dsw-alias-label-secondary);max-width:58ch;}',
     '.' + PREFIX + '-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}',
-    '.' + PREFIX + '-btn{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:12.5px;cursor:pointer;transition:background .12s ease,border-color .12s ease,color .12s ease;}',
+    '.' + PREFIX + '-btn{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;cursor:pointer;transition:background .12s ease,border-color .12s ease,color .12s ease;}',
     '.' + PREFIX + '-btn:hover:not(:disabled){background:var(--dsw-alias-bg-layer-2);border-color:var(--dsw-alias-border-l2);}',
     '.' + PREFIX + '-btn:focus-visible{outline:2px solid color-mix(in srgb,var(--dsw-alias-brand-primary) 55%,transparent);outline-offset:1px;}',
     '.' + PREFIX + '-btn:disabled{opacity:.55;cursor:default;}',
     '.' + PREFIX + '-btn svg{flex:none;}',
-    '.' + PREFIX + '-btn-primary{color:var(--dsw-alias-brand-primary);border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 42%,var(--dsw-alias-border-l1));background:color-mix(in srgb,var(--dsw-alias-brand-primary) 9%,var(--dsw-alias-bg-layer-1));}',
-    '.' + PREFIX + '-btn-primary:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-brand-primary) 15%,var(--dsw-alias-bg-layer-1));border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 55%,var(--dsw-alias-border-l1));}',
-    '.' + PREFIX + '-meta{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:12px;color:var(--dsw-alias-label-secondary);padding:0 2px;min-height:18px;}',
-    '.' + PREFIX + '-meta-item{display:inline-flex;align-items:center;gap:5px;}',
+    '.' + PREFIX + '-btn-primary{color:var(--paper);border-color:var(--dsw-alias-brand-primary);background:var(--dsw-alias-brand-primary);}',
+    '.' + PREFIX + '-btn-primary:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-brand-primary) 86%,var(--navy-strong));border-color:var(--dsw-alias-brand-primary);}',
+    '.' + PREFIX + '-meta{display:flex;align-items:center;gap:5px 12px;flex-wrap:wrap;color:var(--dsw-alias-label-secondary);padding:0 2px;font-variant-numeric:tabular-nums;}',
+    '.' + PREFIX + '-meta-item{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;}',
     '.' + PREFIX + '-meta b{font-weight:500;color:var(--dsw-alias-label-primary);}',
-    '.' + PREFIX + '-meta-sep{width:1px;height:11px;background:var(--dsw-alias-border-l2);}',
     '.' + PREFIX + '-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 14px;border-radius:10px;font-size:12.5px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);}',
     '.' + PREFIX + '-banner.is-ok{border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary) 38%,var(--dsw-alias-border-l1));background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 8%,var(--dsw-alias-bg-layer-1));}',
     '.' + PREFIX + '-banner.is-bad{border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 40%,var(--dsw-alias-border-l1));background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 8%,var(--dsw-alias-bg-layer-1));}',
@@ -1533,8 +1533,8 @@ var __attendanceBoard = (function () {
     '.' + PREFIX + '-drop-actions{display:flex;align-items:center;gap:10px;margin-top:8px;}',
     '.' + PREFIX + '-formats{display:flex;gap:6px;margin-top:2px;}',
     '.' + PREFIX + '-chip{display:inline-flex;align-items:center;height:21px;padding:0 8px;border-radius:999px;border:1px solid var(--dsw-alias-border-l1);font-size:11px;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-2);}',
-    '.' + PREFIX + '-note{font-size:11.5px;color:var(--dsw-alias-label-secondary);display:flex;align-items:center;gap:6px;justify-content:center;text-align:center;}',
-    '.' + PREFIX + '-card{border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);border-radius:12px;}',
+    '.' + PREFIX + '-note{margin:0;padding:0 2px;font-size:11.5px;color:var(--dsw-alias-label-secondary);}',
+    '.' + PREFIX + '-card{border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);border-radius:var(--feishu-report-radius);}',
     '.' + PREFIX + '-stats{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;}',
     '@media (max-width:1120px){.' + PREFIX + '-stats{grid-template-columns:repeat(3,minmax(0,1fr));}}',
     '@media (max-width:620px){.' + PREFIX + '-stats{grid-template-columns:repeat(2,minmax(0,1fr));}}',
@@ -1545,20 +1545,19 @@ var __attendanceBoard = (function () {
     '.' + PREFIX + '-stat-value.is-good{color:var(--dsw-alias-state-success-primary);}',
     '.' + PREFIX + '-stat-value.is-bad{color:var(--dsw-alias-state-error-primary);}',
     '.' + PREFIX + '-stat-unit{font-size:11px;font-weight:400;color:var(--dsw-alias-label-secondary);margin-left:3px;}',
-    '.' + PREFIX + '-toolbar{overflow:hidden;}',
+    '.' + PREFIX + '-toolbar{padding:9px 12px;}',
     '.' + PREFIX + '-toolbar-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;}',
     '.' + PREFIX + '-toolbar-row + .' + PREFIX + '-toolbar-row{border-top:1px solid var(--dsw-alias-border-l1);}',
-    '.' + PREFIX + '-toolbar-group{display:flex;align-items:center;gap:8px;min-width:0;}',
-    '.' + PREFIX + '-spacer{flex:1 1 auto;}',
+    '.' + PREFIX + '-toolbar-group{display:flex;align-items:center;gap:7px;min-width:0;flex-wrap:wrap;}',
     '.' + PREFIX + '-divider{width:1px;height:16px;background:var(--dsw-alias-border-l1);flex:none;}',
     '.' + PREFIX + '-label{font-size:12px;color:var(--dsw-alias-label-secondary);white-space:nowrap;}',
-    '.' + PREFIX + '-hint{font-size:11px;color:var(--dsw-alias-label-secondary);opacity:.85;white-space:nowrap;}',
+    '.' + PREFIX + '-hint{font-size:11.5px;color:var(--dsw-alias-label-secondary);}',
     '.' + PREFIX + '-hint.is-live{color:var(--dsw-alias-brand-primary);opacity:1;}',
-    '.' + PREFIX + '-linkbtn{height:24px;padding:0 7px;border:none;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11.5px;cursor:pointer;}',
+    '.' + PREFIX + '-linkbtn{min-height:28px;padding:0 8px;border:none;border-radius:7px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;cursor:pointer;white-space:nowrap;}',
     '.' + PREFIX + '-linkbtn:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary) 7%,transparent);color:var(--dsw-alias-label-primary);}',
     '.' + PREFIX + '-linkbtn[aria-pressed=true]{background:color-mix(in srgb,var(--dsw-alias-brand-primary) 13%,transparent);color:var(--dsw-alias-brand-primary);font-weight:600;}',
     '.' + PREFIX + '-linkbtn:focus-visible{outline:2px solid color-mix(in srgb,var(--dsw-alias-brand-primary) 55%,transparent);outline-offset:1px;}',
-    '.' + PREFIX + '-input{height:30px;padding:0 9px;border-radius:7px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:12.5px;min-width:0;box-sizing:border-box;}',
+    '.' + PREFIX + '-input{height:32px;padding:0 9px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;min-width:0;box-sizing:border-box;}',
     '.' + PREFIX + '-input:hover{border-color:var(--dsw-alias-border-l2);}',
     '.' + PREFIX + '-input:focus-visible{outline:2px solid color-mix(in srgb,var(--dsw-alias-brand-primary) 45%,transparent);outline-offset:0;border-color:var(--dsw-alias-brand-primary);}',
     '.' + PREFIX + '-input[type=search]{width:170px;}',
@@ -1572,33 +1571,30 @@ var __attendanceBoard = (function () {
     '.' + PREFIX + '-switch[aria-checked=true]::after{transform:translateX(14px);}',
     '.' + PREFIX + '-switch:focus-visible{outline:2px solid color-mix(in srgb,var(--dsw-alias-brand-primary) 55%,transparent);outline-offset:2px;}',
     '.' + PREFIX + '-switchwrap{display:flex;align-items:center;gap:8px;cursor:pointer;user-select:none;}',
-    '.' + PREFIX + '-tablecard{overflow:hidden;}',
-    '.' + PREFIX + '-tablewrap{overflow-x:auto;}',
-    '.' + PREFIX + '-table{width:100%;border-collapse:separate;border-spacing:0;font-size:12.5px;min-width:1020px;}',
-    '.' + PREFIX + '-table th{text-align:left;font-weight:500;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-2);padding:0;white-space:nowrap;border-bottom:1px solid var(--dsw-alias-border-l1);}',
-    '.' + PREFIX + '-table th:first-child{border-top-left-radius:11px;}',
-    '.' + PREFIX + '-table th:last-child{border-top-right-radius:11px;}',
-    '.' + PREFIX + '-table td{height:46px;padding:0 12px;border-top:1px solid var(--dsw-alias-border-l1);white-space:nowrap;vertical-align:middle;}',
-    '.' + PREFIX + '-table td:first-child{padding-left:14px;}',
-    '.' + PREFIX + '-table td:last-child{padding-right:16px;}',
-    '.' + PREFIX + '-table tbody tr:first-child td{border-top:none;}',
-    '.' + PREFIX + '-table tbody tr:nth-child(even) td{background:color-mix(in srgb,var(--dsw-alias-label-primary) 1.8%,transparent);}',
-    '.' + PREFIX + '-table tbody tr:hover td{background:color-mix(in srgb,var(--dsw-alias-label-primary) 3.5%,transparent);}',
-    '.' + PREFIX + '-sort{display:inline-flex;align-items:center;gap:4px;height:44px;padding:0 12px;background:none;border:none;color:inherit;font:inherit;cursor:pointer;white-space:nowrap;}',
+    '.' + PREFIX + '-tablewrap{overflow-x:auto;scrollbar-width:thin;}',
+    '.' + PREFIX + '-tablewrap:focus-visible{outline-offset:-2px;}',
+    '.' + PREFIX + '-table{width:100%;border-collapse:separate;border-spacing:0;min-width:640px;}',
+    '.' + PREFIX + '-table th{text-align:left;font-size:12px;font-weight:600;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-2);padding:0;white-space:nowrap;border-bottom:1px solid var(--dsw-alias-border-l1);}',
+    '.' + PREFIX + '-table td{height:40px;padding:3px 10px;border-bottom:1px solid #edf1f4;white-space:nowrap;vertical-align:middle;text-align:left;font-size:12px;color:var(--dsw-alias-label-primary);}',
+    '.' + PREFIX + '-table td:first-child{padding-left:12px;}',
+    '.' + PREFIX + '-table tbody tr:last-child td{border-bottom:0;}',
+    '.' + PREFIX + '-row:hover td,.' + PREFIX + '-row.is-open td{background:#f4f9fa;}',
+    '.' + PREFIX + '-sort{display:inline-flex;align-items:center;gap:4px;min-height:36px;padding:0 10px;background:none;border:none;color:inherit;font:inherit;cursor:pointer;white-space:nowrap;}',
+    '.' + PREFIX + '-table th[aria-sort=ascending],.' + PREFIX + '-table th[aria-sort=descending]{color:var(--dsw-alias-brand-primary);}',
     '.' + PREFIX + '-sort:hover{color:var(--dsw-alias-label-primary);}',
     '.' + PREFIX + '-sort:focus-visible{outline:2px solid color-mix(in srgb,var(--dsw-alias-brand-primary) 55%,transparent);outline-offset:-2px;border-radius:6px;}',
     '.' + PREFIX + '-sort-mark{font-size:9px;color:var(--dsw-alias-brand-primary);}',
-    '.' + PREFIX + '-num{text-align:right;font-variant-numeric:tabular-nums;}',
-    '.' + PREFIX + '-table th.' + PREFIX + '-num .' + PREFIX + '-sort{width:100%;justify-content:flex-end;}',
+    '.' + PREFIX + '-table td.' + PREFIX + '-num{text-align:center;font-variant-numeric:tabular-nums;}',
+    '.' + PREFIX + '-table th.' + PREFIX + '-num .' + PREFIX + '-sort{width:100%;justify-content:center;}',
     '.' + PREFIX + '-namecell{display:flex;align-items:center;gap:6px;}',
-    '.' + PREFIX + '-caret{display:flex;align-items:center;gap:8px;text-align:left;width:100%;min-height:34px;padding:3px 6px;border:none;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;font:inherit;}',
+    '.' + PREFIX + '-caret{display:flex;align-items:center;gap:7px;text-align:left;width:100%;min-height:32px;padding:3px 6px;border:none;border-radius:6px;background:transparent;color:var(--dsw-alias-label-primary);cursor:pointer;font:inherit;}',
     '.' + PREFIX + '-caret:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary) 8%,transparent);color:var(--dsw-alias-label-primary);}',
     '.' + PREFIX + '-caret svg{flex:none;transition:transform .15s ease;}',
     '.' + PREFIX + '-caret.is-open svg{transform:rotate(90deg);}',
     '.' + PREFIX + '-caret:focus-visible{outline:2px solid color-mix(in srgb,var(--dsw-alias-brand-primary) 55%,transparent);outline-offset:1px;}',
-    '.' + PREFIX + '-person{font-weight:500;max-width:132px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-block;vertical-align:middle;}',
-    '.' + PREFIX + '-rate{display:flex;align-items:center;gap:8px;justify-content:flex-end;}',
-    '.' + PREFIX + '-bar{position:relative;width:56px;height:6px;border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-label-secondary) 20%,transparent);overflow:hidden;flex:none;}',
+    '.' + PREFIX + '-person{font-weight:550;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
+    '.' + PREFIX + '-rate{display:flex;align-items:center;gap:7px;justify-content:center;}',
+    '.' + PREFIX + '-bar{position:relative;width:clamp(25px,3.5vw,56px);height:5px;border-radius:999px;background:#e5edf1;overflow:hidden;flex:none;}',
     '.' + PREFIX + '-bar-fill{position:absolute;top:0;bottom:0;left:0;border-radius:999px;background:var(--dsw-alias-brand-primary);}',
     '.' + PREFIX + '-bar-fill.is-good{background:var(--dsw-alias-state-success-primary);}',
     '.' + PREFIX + '-bar-fill.is-mid{background:var(--dsw-alias-state-warn-primary);}',
@@ -1607,11 +1603,10 @@ var __attendanceBoard = (function () {
     '.' + PREFIX + '-hours{color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums;}',
     '.' + PREFIX + '-hours b{color:var(--dsw-alias-label-primary);font-weight:500;}',
     '.' + PREFIX + '-est{margin-left:4px;font-size:10.5px;color:var(--dsw-alias-label-secondary);border:1px solid var(--dsw-alias-border-l1);border-radius:4px;padding:0 3px;vertical-align:1px;}',
-    '.' + PREFIX + '-badge{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:20px;padding:0 7px;border-radius:6px;font-size:11.5px;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary);background:color-mix(in srgb,var(--dsw-alias-label-secondary) 11%,transparent);}',
-    '.' + PREFIX + '-badge.is-issue{color:var(--dsw-alias-state-warn-primary);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 14%,transparent);}',
-    '.' + PREFIX + '-badge.is-zero{background:transparent;opacity:.45;}',
-    '.' + PREFIX + '-detailcell{padding:0 !important;height:auto !important;background:color-mix(in srgb,var(--dsw-alias-label-primary) 2.2%,transparent);}',
-    '.' + PREFIX + '-detailbox{padding:12px 14px 14px;border-top:1px solid var(--dsw-alias-border-l1);}',
+    '.' + PREFIX + '-badge{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:20px;padding:0 5px;border-radius:5px;font-size:11.5px;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary);}',
+    '.' + PREFIX + '-badge.is-issue{color:var(--feishu-report-warn);background:#fcf4e8;}',
+    '.' + PREFIX + '-table td.' + PREFIX + '-detailcell{padding:0;height:auto;background:var(--dsw-alias-bg-layer-2);white-space:normal;}',
+    '.' + PREFIX + '-detailbox{padding:10px 14px 13px;}',
     '.' + PREFIX + '-detailhead{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:9px;font-size:11.5px;color:var(--dsw-alias-label-secondary);}',
     '.' + PREFIX + '-days{display:grid;grid-template-columns:repeat(auto-fill,minmax(136px,1fr));gap:8px;}',
     '.' + PREFIX + '-day{border:1px solid var(--dsw-alias-border-l1);border-radius:9px;padding:8px 9px;background:var(--dsw-alias-bg-layer-1);display:flex;flex-direction:column;gap:5px;}',
@@ -1639,39 +1634,28 @@ var __attendanceBoard = (function () {
     '.' + PREFIX + '-error svg{color:var(--dsw-alias-state-error-primary);flex:none;margin-top:1px;}',
     '.' + PREFIX + '-error-title{font-weight:600;margin-bottom:2px;}',
     '.' + PREFIX + '-error-detail{font-size:12px;color:var(--dsw-alias-label-secondary);word-break:break-word;}',
-    '@media (max-width:760px){.' + PREFIX + '-page{padding:18px 16px 40px;}.' + PREFIX + '-input[type=search]{width:118px;}.' + PREFIX + '-input[type=date]{width:122px;}}',
-
-    /* ---------------------------------------------------------- layout v2 */
-    '.' + PREFIX + '-page{max-width:1240px;padding:26px 34px 72px;gap:18px;}',
-    '.' + PREFIX + '-eyebrow{display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:600;letter-spacing:.1em;color:var(--dsw-alias-brand-primary);margin-bottom:3px;}',
-    '.' + PREFIX + '-title{font-size:22px;}',
-    '.' + PREFIX + '-subtitle{font-size:13px;max-width:64ch;}',
-    '.' + PREFIX + '-meta{gap:8px;min-height:22px;}',
-    '.' + PREFIX + '-meta-item{padding:3px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:999px;background:var(--dsw-alias-bg-layer-1);font-size:11.5px;}',
-    '.' + PREFIX + '-meta-sep{display:none;}',
-    '.' + PREFIX + '-overview{display:grid;grid-template-columns:minmax(220px,262px) minmax(0,1fr);gap:12px;align-items:stretch;}',
-    '@media (max-width:900px){.' + PREFIX + '-overview{grid-template-columns:1fr;}}',
-    '.' + PREFIX + '-hero{position:relative;display:flex;align-items:center;gap:16px;padding:18px 18px 16px;border-radius:14px;border:1px solid color-mix(in srgb,var(--dsw-alias-brand-primary) 18%,var(--dsw-alias-border-l1));background:color-mix(in srgb,var(--dsw-alias-brand-primary) 7%,var(--dsw-alias-bg-layer-1));overflow:hidden;}',
+    '.' + PREFIX + '-overview{display:grid;grid-template-columns:minmax(188px,1.13fr) minmax(0,4fr);gap:10px;align-items:stretch;}',
+    '.' + PREFIX + '-hero{display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:var(--feishu-report-radius);border:1px solid #d2e5e7;background:#edf7f7;}',
     '.' + PREFIX + '-hero-main{display:flex;flex-direction:column;gap:3px;min-width:0;}',
     '.' + PREFIX + '-hero-label{font-size:11.5px;color:var(--dsw-alias-label-secondary);}',
-    '.' + PREFIX + '-hero-value{font-size:30px;font-weight:600;letter-spacing:-.03em;line-height:1.1;font-variant-numeric:tabular-nums;}',
+    '.' + PREFIX + '-hero-value{font-size:25px;font-weight:650;line-height:1.1;font-variant-numeric:tabular-nums;color:var(--navy-strong);}',
     '.' + PREFIX + '-hero-sub{font-size:11.5px;color:var(--dsw-alias-label-secondary);}',
-    '.' + PREFIX + '-donut{flex:none;}',
-    '.' + PREFIX + '-mini-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:10px;}',
-    '.' + PREFIX + '-mini{padding:12px 14px;display:flex;flex-direction:column;gap:7px;min-width:0;border-radius:12px;}',
-    '.' + PREFIX + '-mini-top{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--dsw-alias-label-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
+    '.' + PREFIX + '-donut{width:56px;height:56px;flex:none;}',
+    '.' + PREFIX + '-mini-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(106px,1fr));gap:10px;}',
+    '.' + PREFIX + '-mini{padding:11px 12px;display:flex;flex-direction:column;justify-content:center;gap:4px;min-height:66px;min-width:0;}',
+    '.' + PREFIX + '-mini-top{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--dsw-alias-label-secondary);}',
     '.' + PREFIX + '-mini-dot{width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-label-secondary);opacity:.5;flex:none;}',
     '.' + PREFIX + '-mini-value{font-size:20px;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums;line-height:1.2;}',
     '.' + PREFIX + '-mini.is-warn .' + PREFIX + '-mini-dot{background:var(--dsw-alias-state-warn-primary);opacity:1;}',
-    '.' + PREFIX + '-mini.is-warn .' + PREFIX + '-mini-value{color:var(--dsw-alias-state-warn-primary);}',
+    '.' + PREFIX + '-mini.is-warn .' + PREFIX + '-mini-value{color:var(--feishu-report-warn);}',
     '.' + PREFIX + '-mini.is-bad .' + PREFIX + '-mini-dot{background:var(--dsw-alias-state-error-primary);opacity:1;}',
     '.' + PREFIX + '-mini.is-bad .' + PREFIX + '-mini-value{color:var(--dsw-alias-state-error-primary);}',
     '.' + PREFIX + '-mini.is-good .' + PREFIX + '-mini-dot{background:var(--dsw-alias-state-success-primary);opacity:1;}',
-    '.' + PREFIX + '-trend{padding:12px 14px 10px;}',
-    '.' + PREFIX + '-trend-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:10px;}',
-    '.' + PREFIX + '-trend-title{font-size:12px;font-weight:600;}',
-    '.' + PREFIX + '-trend-sub{font-size:11px;color:var(--dsw-alias-label-secondary);}',
-    '.' + PREFIX + '-trend-bars{display:flex;align-items:flex-end;gap:6px;min-height:84px;padding-top:4px;}',
+    '.' + PREFIX + '-trend{padding:12px 15px;}',
+    '.' + PREFIX + '-trend-head{display:flex;align-items:baseline;justify-content:space-between;gap:4px 10px;flex-wrap:wrap;margin-bottom:9px;}',
+    '.' + PREFIX + '-trend-title{margin:0;font-size:15px;font-weight:650;color:var(--navy-strong);}',
+    '.' + PREFIX + '-trend-sub{font-size:12px;color:var(--dsw-alias-label-secondary);}',
+    '.' + PREFIX + '-trend-bars{display:flex;align-items:flex-end;gap:6px;padding-top:4px;}',
     '.' + PREFIX + '-trend-col{position:relative;}',
     '.' + PREFIX + '-trend-col:hover{ z-index:4;}',
     '.' + PREFIX + '-trend-tip{position:absolute;left:50%;bottom:100%;transform:translate(-50%,-2px);display:flex;flex-direction:column;gap:1px;padding:6px 9px;border-radius:8px;background:color-mix(in srgb,var(--dsw-alias-label-primary) 92%,transparent);color:var(--dsw-alias-bg-layer-1);font-size:11px;line-height:1.35;white-space:nowrap;opacity:0;pointer-events:none;transition:opacity .12s ease,transform .12s ease;box-shadow:0 8px 20px rgba(0,0,0,.18);z-index:5;}',
@@ -1683,33 +1667,28 @@ var __attendanceBoard = (function () {
     '.' + PREFIX + '-trend-col:first-child:hover .' + PREFIX + '-trend-tip{transform:translate(0,-8px);}',
     '.' + PREFIX + '-trend-col:last-child .' + PREFIX + '-trend-tip{left:auto;right:0;transform:translate(0,-2px);}',
     '.' + PREFIX + '-trend-col:last-child:hover .' + PREFIX + '-trend-tip{transform:translate(0,-8px);}',
-    '.' + PREFIX + '-trend-col{flex:1 1 0;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:6px;height:100%;}',
-    '.' + PREFIX + '-trend-track{width:100%;max-width:30px;flex:0 0 44px;display:flex;align-items:flex-end;border-radius:6px;background:color-mix(in srgb,var(--dsw-alias-label-secondary) 10%,transparent);overflow:hidden;}',
-    '.' + PREFIX + '-trend-bar{width:100%;border-radius:6px 6px 0 0;background:var(--dsw-alias-brand-primary);min-height:3px;}',
+    '.' + PREFIX + '-trend-col{flex:1 1 0;min-width:0;display:flex;flex-direction:column;align-items:center;gap:4px;}',
+    '.' + PREFIX + '-trend-track{width:100%;max-width:28px;flex:0 0 38px;display:flex;align-items:flex-end;border-radius:5px;background:#edf2f5;overflow:hidden;}',
+    '.' + PREFIX + '-trend-bar{width:100%;border-radius:5px 5px 0 0;background:var(--dsw-alias-brand-primary);min-height:3px;}',
     '.' + PREFIX + '-trend-bar.is-good{background:var(--dsw-alias-state-success-primary);}',
     '.' + PREFIX + '-trend-bar.is-mid{background:var(--dsw-alias-state-warn-primary);}',
     '.' + PREFIX + '-trend-bar.is-low{background:var(--dsw-alias-state-error-primary);}',
-    '.' + PREFIX + '-trend-label{font-size:10px;color:var(--dsw-alias-label-secondary);white-space:nowrap;font-variant-numeric:tabular-nums;max-width:100%;overflow:hidden;}',
-    '.' + PREFIX + '-panel{overflow:hidden;}',
-    '.' + PREFIX + '-panel-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:11px 14px;border-bottom:1px solid var(--dsw-alias-border-l1);}',
-    '.' + PREFIX + '-panel-title{font-size:12.5px;font-weight:600;margin-right:2px;}',
-    '.' + PREFIX + '-rules-toggle{margin-left:auto;}',
+    '.' + PREFIX + '-trend-label{font-size:11px;line-height:1.35;color:var(--dsw-alias-label-secondary);text-align:center;font-variant-numeric:tabular-nums;max-width:100%;}',
+    '.' + PREFIX + '-panel{overflow:clip;}',
+    '.' + PREFIX + '-panel-head{display:flex;align-items:center;justify-content:space-between;gap:8px 12px;flex-wrap:wrap;padding:10px 14px;border-bottom:1px solid var(--dsw-alias-border-l1);}',
+    '.' + PREFIX + '-panel-title{margin:0;font-size:15px;font-weight:650;color:var(--navy-strong);}',
     '.' + PREFIX + '-rules-box{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:11px 14px;border-bottom:1px solid var(--dsw-alias-border-l1);background:color-mix(in srgb,var(--dsw-alias-label-primary) 2%,var(--dsw-alias-bg-layer-1));}',
-    '.' + PREFIX + '-tablewrap{max-height:calc(100vh - 350px);}',
-    '.' + PREFIX + '-table{min-width:0;}',
     '.' + PREFIX + '-table.is-wide{min-width:1040px;}',
     '.' + PREFIX + '-table th:nth-child(1){width:19%;}',
     '.' + PREFIX + '-table th:nth-child(2){width:13%;}',
     '.' + PREFIX + '-table th:nth-child(3){width:11%;}',
     '.' + PREFIX + '-table th:nth-child(4){width:11%;}',
     '.' + PREFIX + '-table th:nth-child(5){width:17%;}',
-    '.' + PREFIX + '-table th{position:sticky;top:0;z-index:2;}',
     '.' + PREFIX + '-table th:first-child .' + PREFIX + '-sort{padding-left:14px;}',
-    '.' + PREFIX + '-table td{height:48px;}',
-    '.' + PREFIX + '-row.is-issue td:first-child{box-shadow:inset 3px 0 0 color-mix(in srgb,var(--dsw-alias-state-warn-primary) 75%,transparent);}',
-    '.' + PREFIX + '-row.is-bad td:first-child{box-shadow:inset 3px 0 0 color-mix(in srgb,var(--dsw-alias-state-error-primary) 75%,transparent);}',
-    '.' + PREFIX + '-namecell .' + PREFIX + '-person{max-width:150px;}',
-    '.' + PREFIX + '-note{margin-top:2px;}',
+    '.' + PREFIX + '-row.is-issue td:first-child{box-shadow:inset 2px 0 0 #d29c59;}',
+    '.' + PREFIX + '-row.is-bad td:first-child{box-shadow:inset 2px 0 0 #c67168;}',
+    '@media (max-width:900px){.' + PREFIX + '-overview{grid-template-columns:1fr;}}',
+    '@media (max-width:640px){.' + PREFIX + '-title{font-size:20px;}.' + PREFIX + '-input[type=search]{width:122px;}.' + PREFIX + '-input[type=date]{width:122px;}.' + PREFIX + '-trend-bars{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));align-items:start;gap:9px 4px;}}',
   ].join('\n');
 
   /* --------------------------------------------------------------- icons */
@@ -2147,7 +2126,7 @@ var __attendanceBoard = (function () {
       function badgeCell(value, issue) {
         var numeric = typeof value === 'number' ? value : 0;
         var text = typeof value === 'number' ? String(Math.round(value * 10) / 10) : String(value);
-        var className = PREFIX + '-badge' + (issue && numeric > 0 ? ' is-issue' : '') + (numeric === 0 ? ' is-zero' : '');
+        var className = PREFIX + '-badge' + (issue && numeric > 0 ? ' is-issue' : '');
         return React.createElement('td', { className: PREFIX + '-num' },
           React.createElement('span', { className: className }, text));
       }
@@ -2185,7 +2164,7 @@ var __attendanceBoard = (function () {
                 title: isOpen ? '收起每日明细' : '展开每日明细',
                 onClick: function () { toggleRow(person.rowKey); },
               }, React.createElement(ChevronIcon),
-                React.createElement('span', { className: PREFIX + '-person' }, person.name)))),
+                React.createElement('span', { className: PREFIX + '-person', title: person.name }, person.name)))),
           React.createElement('td', null,
             React.createElement('span', { className: PREFIX + '-dept' }, person.department || '—')),
           React.createElement('td', { className: PREFIX + '-num' }, noSettledDays ? '—' : presentText(person)),
@@ -2212,7 +2191,7 @@ var __attendanceBoard = (function () {
         }
         cells.push(badgeCell(noSettledDays ? '—' : person.abnormalDays, true));
         var row = React.createElement.apply(null,
-          ['tr', { key: person.rowKey, className: PREFIX + '-row' + rowTone }].concat(cells));
+          ['tr', { key: person.rowKey, className: PREFIX + '-row' + rowTone + (isOpen ? ' is-open' : '') }].concat(cells));
 
         if (!isOpen) return React.createElement(React.Fragment, { key: person.rowKey + '-wrap' }, row);
 
@@ -2279,11 +2258,10 @@ var __attendanceBoard = (function () {
           onClick: function () { downloadCsv(buildCsv(analysis, t), t('export.fileName')); },
         }, React.createElement(DownloadIcon), t('action.export')) : null);
 
-      var head = React.createElement('div', { className: PREFIX + '-head' },
+      var head = React.createElement('header', { className: PREFIX + '-head' },
         React.createElement('div', { className: PREFIX + '-head-main' },
           React.createElement('div', { className: PREFIX + '-brand' }, React.createElement(CalendarCheckIcon, { size: 20 })),
           React.createElement('div', null,
-            React.createElement('span', { className: PREFIX + '-eyebrow' }, t('panel.eyebrow')),
             React.createElement('h1', { className: PREFIX + '-title' }, t('panel.title')),
             React.createElement('p', { className: PREFIX + '-subtitle' }, t('panel.subtitle')))),
         headerButtons);
@@ -2317,7 +2295,7 @@ var __attendanceBoard = (function () {
           t('meta.source') + '：', React.createElement('b', null, isSyncSource ? t('sync.source') : report.name)));
         if (isSyncSource && report.pulledAt) {
           metaItems.push(React.createElement('span', { key: 'pulled', className: PREFIX + '-meta-item' },
-            '同步时间：' + new Date(report.pulledAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })));
+            '同步时间 ' + new Date(report.pulledAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })));
         }
         if (isSyncSource && Array.isArray(coverage.coveredDays)) {
           metaItems.push(React.createElement('span', { key: 'coverage', className: PREFIX + '-meta-item' },
@@ -2328,25 +2306,18 @@ var __attendanceBoard = (function () {
             '考勤范围：飞书应用直接授权的成员'));
         }
         if (!isSyncSource && report.sheetName) {
-          metaItems.push(React.createElement('span', { key: 'sheet-sep', className: PREFIX + '-meta-sep' }));
           metaItems.push(React.createElement('span', { key: 'sheet', className: PREFIX + '-meta-item' },
             t('meta.sheet') + '：', React.createElement('b', null, report.sheetName)));
         }
-        metaItems.push(React.createElement('span', { key: 'range-sep', className: PREFIX + '-meta-sep' }));
         metaItems.push(React.createElement('span', { key: 'range', className: PREFIX + '-meta-item' },
           t('meta.range') + '：', React.createElement('b', null, rangeText)));
-        metaItems.push(React.createElement('span', { key: 'people-sep', className: PREFIX + '-meta-sep' }));
-        metaItems.push(React.createElement('span', { key: 'people', className: PREFIX + '-meta-item' },
-          t('stat.people') + '：', React.createElement('b', null, String(analysis ? analysis.stats.people : '—'))));
         if (analysis && (analysis.stats.remedies || analysis.stats.outing || analysis.stats.leaveDays)) {
-          metaItems.push(React.createElement('span', { key: 'applied-sep', className: PREFIX + '-meta-sep' }));
           metaItems.push(React.createElement('span', { key: 'applied', className: PREFIX + '-meta-item' },
             t('meta.remedies') + ' ' + analysis.stats.remedies + ' · ' +
             t('meta.outings') + ' ' + analysis.stats.outing + ' · ' +
             t('meta.leaves') + ' ' + formatDays(analysis.stats.leaveDays)));
         }
         if (report.size) {
-          metaItems.push(React.createElement('span', { key: 'size-sep', className: PREFIX + '-meta-sep' }));
           metaItems.push(React.createElement('span', { key: 'size', className: PREFIX + '-meta-item' }, formatSize(report.size)));
         }
       }
@@ -2381,7 +2352,7 @@ var __attendanceBoard = (function () {
         React.createElement('div', { className: PREFIX + '-formats' },
           React.createElement('span', { className: PREFIX + '-chip' }, 'xlsx'),
           React.createElement('span', { className: PREFIX + '-chip' }, 'csv')),
-        React.createElement('div', { className: PREFIX + '-note' }, t('note.local')));
+        permissions.importExport ? React.createElement('div', { className: PREFIX + '-note' }, t('note.local')) : null);
       } else if (layoutError) {
         body = React.createElement('div', { className: PREFIX + '-error' },
           React.createElement(AlertIcon),
@@ -2389,7 +2360,7 @@ var __attendanceBoard = (function () {
             React.createElement('div', { className: PREFIX + '-error-title' }, t('error.title')),
             React.createElement('div', { className: PREFIX + '-error-detail' }, errorText(layoutError))));
       } else {
-        body = React.createElement('div', { style: { display: 'flex', flexDirection: 'column', gap: '18px' } },
+        body = React.createElement('div', { className: PREFIX + '-report' },
           share ? React.createElement('div', {
             className: PREFIX + '-banner ' + (share.ok ? 'is-ok' : 'is-bad'), role: 'status',
           },
@@ -2441,7 +2412,7 @@ var __attendanceBoard = (function () {
             if (trendDays.length <= 1) return null;
             return React.createElement('div', { className: PREFIX + '-card ' + PREFIX + '-trend' },
               React.createElement('div', { className: PREFIX + '-trend-head' },
-                React.createElement('span', { className: PREFIX + '-trend-title' }, t('trend.title')),
+                React.createElement('h2', { className: PREFIX + '-trend-title' }, t('trend.title')),
                 React.createElement('span', { className: PREFIX + '-trend-sub' }, t('trend.sub'))),
               React.createElement('div', { className: PREFIX + '-trend-bars' },
                 trendDays.map(function (day) {
@@ -2469,10 +2440,9 @@ var __attendanceBoard = (function () {
                   React.createElement('small', { className: PREFIX + '-trend-label' }, note || '\u00a0'));
                 })));
           })(),
-          React.createElement('div', { className: PREFIX + '-toolbar ' + PREFIX + '-card' },
+          React.createElement('section', { className: PREFIX + '-card ' + PREFIX + '-panel', 'aria-labelledby': 'feishu-attendance-people' },
             React.createElement('div', { className: PREFIX + '-panel-head' },
-              React.createElement('span', { className: PREFIX + '-panel-title' }, t('section.people')),
-              React.createElement('span', { className: PREFIX + '-spacer' }),
+              React.createElement('h2', { id: 'feishu-attendance-people', className: PREFIX + '-panel-title' }, t('section.people')),
               React.createElement('div', { className: PREFIX + '-toolbar-group' },
                 React.createElement('input', {
                   type: 'search', className: PREFIX + '-input', value: query,
@@ -2491,7 +2461,7 @@ var __attendanceBoard = (function () {
                   React.createElement('span', { className: PREFIX + '-label' }, t('filter.abnormal'))),
                 React.createElement('button', {
                   type: 'button',
-                  className: PREFIX + '-linkbtn ' + PREFIX + '-rules-toggle',
+                  className: PREFIX + '-linkbtn',
                   'aria-expanded': rulesOpen ? 'true' : 'false',
                   onClick: function () { setRulesOpen(!rulesOpen); },
                 }, t('rules.title') + (rulesOpen ? ' ▴' : ' ▾')),
@@ -2549,9 +2519,8 @@ var __attendanceBoard = (function () {
                     'aria-label': t('rules.derive'),
                     onClick: function () { setRules(Object.assign({}, rules, { deriveLate: !rules.deriveLate })); },
                   }),
-                  React.createElement('span', { className: PREFIX + '-label' }, t('rules.derive'))))) : null),
-          React.createElement('div', { className: PREFIX + '-card ' + PREFIX + '-tablecard' },
-            React.createElement('div', { className: PREFIX + '-tablewrap' },
+                  React.createElement('span', { className: PREFIX + '-label' }, t('rules.derive'))))) : null,
+            React.createElement('div', { className: PREFIX + '-tablewrap', role: 'region', tabIndex: 0, 'aria-label': t('table.label') },
             React.createElement('table', { className: PREFIX + '-table' + (moreColumns ? ' is-wide' : '') },
               React.createElement('thead', null, React.createElement('tr', null,
                 React.createElement.apply(null, [React.Fragment, null,
@@ -2574,9 +2543,8 @@ var __attendanceBoard = (function () {
                   React.createElement('td', { colSpan: moreColumns ? 11 : 7 },
                     React.createElement('div', null, t('table.empty')),
                     React.createElement('small', null, t('table.emptyHint')))))))),
-          React.createElement('div', { className: PREFIX + '-note' }, isFeishu ?
-            '出勤率按可核算的工作日加权，扣除审批请假；周末只计工时。今日和飞书未返回的日期单独显示。' : t('note.rate')),
-          React.createElement('div', { className: PREFIX + '-note' }, t('note.local')));
+          React.createElement('p', { className: PREFIX + '-note' }, isFeishu ?
+            '出勤率按可核算的工作日加权，扣除审批请假。周末只计工时。今日和飞书未返回的日期单独显示。' : t('note.rate')));
       }
 
       return React.createElement('div', { className: PREFIX + '-root' },

@@ -27,14 +27,21 @@
 
 #feishuTeamRoot {
   min-width: 0;
+  --feishu-report-width: 1440px;
+  --feishu-report-gap: 14px;
+  --feishu-report-radius: 12px;
+  --feishu-report-border: #e1e8ee;
+  --feishu-report-table-head: #f4f7fa;
+  --feishu-report-muted: #556b7e;
+  --feishu-report-warn: #895a20;
   --dsw-alias-bg-base: var(--canvas);
   --dsw-alias-bg-layer-1: var(--paper);
-  --dsw-alias-bg-layer-2: var(--navy-soft);
-  --dsw-alias-border-l1: var(--line);
+  --dsw-alias-bg-layer-2: var(--feishu-report-table-head);
+  --dsw-alias-border-l1: var(--feishu-report-border);
   --dsw-alias-border-l2: var(--line);
-  --dsw-alias-brand-primary: var(--teal);
+  --dsw-alias-brand-primary: var(--teal-dark);
   --dsw-alias-label-primary: var(--ink);
-  --dsw-alias-label-secondary: var(--muted);
+  --dsw-alias-label-secondary: var(--feishu-report-muted);
   --dsw-alias-state-error-primary: var(--red);
   --dsw-alias-state-idle-primary: var(--muted);
   --dsw-alias-state-success-primary: var(--green);
