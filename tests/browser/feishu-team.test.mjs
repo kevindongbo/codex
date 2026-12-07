@@ -37,13 +37,14 @@ try {
   const uploadCalls = [];
   const attendanceCalls = [];
   const person = {
-    id: 'fixture', name: '任务样例员工', total: 3, done: 3, onTime: 1, lateDone: 1,
-    completed: 1, incomplete: 0, overdueOpen: 0, overdueRate: 50,
+    id: 'fixture', name: '任务样例员工', total: 4, done: 3, onTime: 1, lateDone: 1,
+    completed: 1, incomplete: 1, overdue: 2, overdueOpen: 1, overdueRate: 66.7,
   };
   const deadline = Date.parse('2026-12-06T17:00:00+08:00');
   const completed = {
-    id: 'late-fixture', title: '示例逾期任务', deadline, completedAt: deadline + 90 * 60000, delayMs: 90 * 60000, status: 'lateDone',
+    id: 'late-fixture', title: '示例逾期任务', deadline, completedAt: deadline + 90 * 60000, delayMs: 90 * 60000, status: 'lateDone', mode: '会签',
   };
+  const stillOpen = { id: 'open-fixture', title: '示例仍未完成任务', deadline, delayMs: 120 * 60000, status: 'overdueOpen', mode: '会签' };
   const untimed = { id: 'untimed-fixture', title: '已完成但无记录时间', deadline, status: 'completed' };
   const onTime = { id: 'ontime-fixture', title: '示例按时任务', deadline, completedAt: deadline, status: 'onTime' };
   const punches = [{ day: 20261204, user_id: 'fixture', employee_name: '考勤样例', records: [{
@@ -77,11 +78,18 @@ try {
         meta: { ...data.meta, pulledAt: new Date(currentServerTime).toISOString() } } });
     }
     if (path === '/api/feishu-team/tasks/person/') {
-      assert.equal(url.searchParams.get('from'), '2026-12-01');
-      assert.equal(url.searchParams.get('to'), '2026-12-07');
-      assert.equal(url.searchParams.get('as_of'), String(serverNow));
-      return route.fulfill({ json: { ok: true, person, source,
-        groups: { lateDone: [completed], onTime: [onTime], completed: [untimed] } } });
+      const all = url.searchParams.get('preset') === 'all';
+      if (!all) {
+        assert.equal(url.searchParams.get('from'), '2026-12-01');
+        assert.equal(url.searchParams.get('to'), '2026-12-07');
+        assert.equal(url.searchParams.get('group'), '部门任务');
+        assert.equal(url.searchParams.get('as_of'), String(serverNow));
+      }
+      return route.fulfill({ json: {
+        ok: true, person, source, today, serverNow: currentServerTime,
+        window: all ? { from: '', to: '' } : { from: '2026-12-01', to: today },
+        groups: { lateDone: [completed], onTime: [onTime], completed: [untimed], overdueOpen: [stillOpen] },
+      } });
     }
     const entries = {
       '/api/feishu-team/status/': { importExport: allowPublish, publish: allowPublish, serverNow: serverNow - 86400000 },
@@ -112,22 +120,30 @@ try {
   assert.equal(await tasks.getByLabel('结束', { exact: true }).inputValue(), '2026-12-06');
   failTasks = false;
   await tasks.getByRole('button', { name: '重试', exact: true }).click();
-  await tasks.getByRole('button', { name: '任务样例员工 逾期完成 1' }).click();
+  const lateCount = tasks.getByRole('button', { name: '任务样例员工 逾期完成 2' });
+  await lateCount.waitFor();
   assert.equal(await tasks.getByLabel('结束', { exact: true }).inputValue(), '2026-12-07');
+  await tasks.getByLabel('类型', { exact: true }).selectOption('部门任务');
   await tasks.getByRole('img', { name: '七天任务到期数量和按时率' }).waitFor();
-  const drawer = tasks.getByRole('complementary', { name: '任务样例员工 · 个人交付' });
-  await drawer.getByRole('heading', { name: '示例逾期任务' }).waitFor();
-  const mainBounds = await tasks.locator('.dsh-ts-main').boundingBox();
-  const railBounds = await drawer.boundingBox();
-  assert.ok(railBounds.x >= mainBounds.x + mainBounds.width);
-  assert.match(await drawer.innerText(), /截止\s+2026\/12\/06\s+17:00/);
-  assert.match(await drawer.innerText(), /本人完成\s+2026\/12\/06\s+18:30/);
-  assert.match(await drawer.innerText(), /逾期 1小时30分钟/);
-  assert.doesNotMatch(await drawer.innerText(), /任务逾期.*我已完成/);
-  await drawer.getByRole('button', { name: '已完成 3', exact: true }).click();
-  await drawer.getByRole('heading', { name: untimed.title }).waitFor();
-  assert.doesNotMatch(await drawer.innerText(), /待核对|其他记录/);
-  await drawer.getByRole('button', { name: '关闭' }).click();
+  const widths = await tasks.locator('.dsh-ts-ranking tbody tr').first().locator('.dsh-ts-count').evaluateAll(buttons =>
+    buttons.map(button => [button.offsetWidth, getComputedStyle(button).fontSize]));
+  assert.ok(widths.every(([width, font]) => width === widths[0][0] && font === '16px'));
+  await lateCount.click();
+  await page.waitForURL(/#feishu-team\/tasks\/person\/fixture\?/);
+  await tasks.getByRole('heading', { name: '任务样例员工 · 个人任务统计' }).waitFor();
+  await tasks.getByRole('heading', { name: completed.title }).waitFor();
+  assert.equal(await tasks.getByRole('heading', { name: '人员完成度排行' }).count(), 0);
+  assert.match(await tasks.innerText(), /截止\s+2026\/12\/06\s+17:00/);
+  assert.match(await tasks.innerText(), /本人完成\s+2026\/12\/06\s+18:30/);
+  assert.match(await tasks.innerText(), /逾期 1小时30分钟/);
+  await tasks.getByText('逾期完成 · 仍未完成', { exact: true }).waitFor();
+  await tasks.getByRole('button', { name: '已完成 3', exact: true }).last().click();
+  await tasks.getByRole('heading', { name: untimed.title }).waitFor();
+  await tasks.getByRole('button', { name: '查看全部历史' }).click();
+  await tasks.getByText('全部日期 · 北京时间', { exact: true }).waitFor();
+  await tasks.getByRole('button', { name: '返回团队统计' }).click();
+  await tasks.getByRole('heading', { name: '人员完成度排行' }).waitFor();
+  assert.equal(await tasks.getByLabel('类型', { exact: true }).inputValue(), '部门任务');
   await page.locator('[data-feishu-tab="attendance"]').click();
   const workspace = page.locator('#feishuTeamRoot');
   await workspace.getByRole('heading',{name:'考勤统计',exact:true}).waitFor().catch(async error => {
@@ -137,11 +153,24 @@ try {
   assert.equal(await workspace.getByLabel('考勤结束日期').inputValue(), '2026-12-07');
   assert.deepEqual(attendanceCalls[0], { from: '2026-12-01', to: '2026-12-07', preset: 'thisMonth', fresh: '0' });
   await workspace.getByText('飞书最近返回记录日 2026-12-07').waitFor();
-  await workspace.getByRole('button', { name: /考勤样例$/ }).click();
+  const attendanceRow = workspace.getByRole('button', { name: /考勤样例$/ });
+  await attendanceRow.getByText('考勤样例').click();
   const previousDay = workspace.locator('.dsh-ab-day').filter({ hasText: /12-06/ });
   assert.match(await previousDay.innerText(), /14:18.*23:18.*9.0h/);
   const todayCard = workspace.locator('.dsh-ab-day').filter({ hasText: /12-07/ });
   assert.match(await todayCard.innerText(), /01:00/);
+  await attendanceRow.getByText('考勤样例').click();
+  assert.equal(await attendanceRow.getAttribute('aria-expanded'), 'false');
+  assert.equal(await todayCard.count(), 0);
+  await attendanceRow.press('Enter');
+  await todayCard.waitFor();
+  await Promise.all([
+    page.waitForResponse(response => response.url().includes('/attendance/?') && response.url().includes('fresh=1')),
+    workspace.getByRole('button', { name: '从飞书同步' }).click(),
+  ]);
+  assert.equal(await attendanceRow.getAttribute('aria-expanded'), 'true');
+  await attendanceRow.click();
+  assert.equal(await attendanceRow.getAttribute('aria-expanded'), 'false');
   assert.doesNotMatch(await workspace.innerText(), /待结算/);
   assert.equal(await workspace.getByRole('button',{name:'发布到飞书'}).count(),0);
   allowPublish = true;
@@ -174,7 +203,7 @@ try {
   await page.clock.fastForward(31_000);
   assert.equal(await workspace.getByLabel('考勤结束日期').inputValue(), '2026-12-05');
   assert.deepEqual(errors,[]);
-  console.log('PASS Feishu delivery drill-down, Beijing rollover, fixed attendance range and publish confirmation');
+  console.log('PASS Feishu member page, confirmed overdue display, attendance toggle, Beijing rollover and publish confirmation');
 } finally {
   await browser.close();
   await new Promise(resolve => server.close(resolve));

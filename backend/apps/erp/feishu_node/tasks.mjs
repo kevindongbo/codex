@@ -37,7 +37,9 @@ async function get(token, path, query, expires, stage) {
   if (!body || typeof body.code !== 'number') {
     throw Object.assign(new SourceError('飞书返回了无效响应', 'http', stage), { httpStatus: response.status })
   }
-  if (body.code !== 0) throw new SourceError('读取飞书失败', String(body.code), stage)
+  if (body.code !== 0) {
+    throw Object.assign(new SourceError('读取飞书失败', String(body.code), stage), { httpStatus: response.status })
+  }
   return body.data || {}
 }
 
@@ -51,12 +53,13 @@ function textOf(value) {
 function taskLink(value) {
   const links = Array.isArray(value) ? value : [value]
   for (const item of links) {
-    if (!item?.link) continue
+    const url = typeof item === 'string' ? item : item?.link
+    if (!url) continue
     try {
-      const link = new URL(item.link)
+      const link = new URL(url)
       const host = link.hostname.toLowerCase()
       if (link.protocol === 'https:' && !link.username && !link.password &&
-          ['feishu.cn', 'larksuite.com'].some(base => host === base || host.endsWith('.' + base))) return link.href
+          ['feishu.cn', 'larksuite.com', 'larkoffice.com'].some(base => host === base || host.endsWith('.' + base))) return link.href
     } catch { /* Skip malformed source links. */ }
   }
   return ''
@@ -77,20 +80,48 @@ function peopleOf(value) {
   return [...people.values()]
 }
 
+function completionRecords(value, assignees) {
+  const allowed = new Set(assignees.map(person => person.id))
+  const times = Object.create(null)
+  const conflicts = new Set()
+  for (const entry of Array.isArray(value) ? value : []) {
+    const id = entry?.id || entry?.open_id
+    if (!allowed.has(id)) continue
+    const time = toMs(entry.completed_at)
+    if (!time && entry.completed_at !== 0 && entry.completed_at !== '0') continue
+    if (Object.hasOwn(times, id) && times[id] !== time) conflicts.add(id)
+    times[id] = time
+  }
+  for (const id of conflicts) delete times[id]
+  return times
+}
+
+function ledgerCompletionRecords(value, assignees) {
+  const json = textOf(value).trim()
+  if (!json || json.length > 40_000) return {}
+  try {
+    return completionRecords(JSON.parse(json), assignees)
+  } catch {
+    return {}
+  }
+}
+
 export function normalizeTask(record, observedAt) {
   const fields = record.fields || {}
   const sourceId = textOf(fields['任务 ID']).trim()
-  const link = taskLink(fields['任务标题'])
+  const link = taskLink(fields['任务链接']) || taskLink(fields['任务标题'])
   const linkParams = link ? new URL(link).searchParams : null
-  const linkedGuid = linkParams?.get('guid') || linkParams?.get('task_guid') || ''
+  const guid = [textOf(fields['任务 GUID']).trim(), sourceId, linkParams?.get('guid'), linkParams?.get('task_guid')]
+    .find(value => value && GUID.test(value)) || ''
   const due = toMs(fields['截止时间'])
   const allDay = typeof fields['是否全天'] === 'boolean'
     ? fields['是否全天']
     : due > 0 && due % DAY_MS === 0
   const observed = toMs(observedAt)
+  const assignees = peopleOf(fields['负责人'])
   return {
-    id: sourceId || record.record_id,
-    guid: GUID.test(sourceId) ? sourceId : GUID.test(linkedGuid || '') ? linkedGuid : '',
+    id: sourceId || guid || record.record_id,
+    guid,
     title: textOf(fields['任务标题']) || '未命名任务',
     link,
     mode: textOf(fields['任务完成方式']).trim(),
@@ -103,8 +134,9 @@ export function normalizeTask(record, observedAt) {
     updatedAt: toMs(fields['更新时间']),
     observedAt: observed,
     done: fields['任务完成状态'] === true,
-    assignees: peopleOf(fields['负责人']),
+    assignees,
     finishers: peopleOf(fields['任务已完成人员']),
+    ledgerTimes: ledgerCompletionRecords(fields['个人完成记录'], assignees),
   }
 }
 
@@ -113,6 +145,7 @@ function sameLedgerEntry(current, previous) {
     current.updatedAt === previous.updatedAt && current.done === previous.done &&
     current.completedAt === previous.completedAt && current.mode === previous.mode &&
     current.allDay === previous.allDay && current.explicitAllDay === previous.explicitAllDay &&
+    JSON.stringify(current.ledgerTimes) === JSON.stringify(previous.ledgerTimes) &&
     current.assignees.map(person => person.id).join(',') === previous.assignees.map(person => person.id).join(',') &&
     current.finishers.map(person => `${person.id}:${person.completedAt}`).join(',') ===
       previous.finishers.map(person => `${person.id}:${person.completedAt}`).join(',')
@@ -158,12 +191,13 @@ function datePrecision(task) {
 }
 
 function deadline(task) {
-  if (!task.due || !datePrecision(task)) return task.due
-  return beijingDayStart(beijingDay(task.due)) + DAY_MS - 1
+  const due = task.detail?.due ?? task.due
+  if (!due || !datePrecision(task)) return due
+  return beijingDayStart(beijingDay(due)) + DAY_MS - 1
 }
 
 function scopeAnchor(task) {
-  return task.due || task.createdAt
+  return deadline(task) || task.createdAt
 }
 
 function parseScope(params) {
@@ -184,30 +218,72 @@ function isAny(task) {
   return task.detail?.mode ? task.detail.mode === 2 : task.mode === '2' || task.mode.startsWith('或签')
 }
 
-function isAll(task) {
-  return task.detail?.mode ? task.detail.mode === 1 : task.mode === '1' || task.mode.startsWith('会签')
+function modeLabel(task) {
+  if (task.assignees.length === 1) return '单人'
+  return isAny(task) ? '或签' : '会签'
+}
+
+function taskDone(task) {
+  return task.detail?.done ?? task.done
+}
+
+function knownMemberTime(task, id) {
+  const native = task.detail?.memberTimes?.[id]
+  return native ?? task.ledgerTimes?.[id] ?? (task.finishers.find(person => person.id === id)?.completedAt || undefined)
 }
 
 function needsDetails(task, now) {
   if (!task.guid || !task.due) return false
   // A midnight-UTC timestamp may be an all-day date or a specific 08:00 deadline.
   if (!task.explicitAllDay && task.due % DAY_MS === 0) return true
-  if (task.done && !task.completedAt) return true
+  if (task.done && !(task.detail?.completedAt || task.completedAt)) return true
   if (task.assignees.length < 2 || isAny(task)) return false
-  if (task.done) return task.completedAt > deadline(task)
-  return task.finishers.length > 0 || now > deadline(task)
+  return task.assignees.some(person => knownMemberTime(task, person.id) === undefined) &&
+    (taskDone(task) || task.finishers.length > 0 || now > deadline(task))
 }
 
 function shouldFetchDetail(task, now) {
-  return needsDetails(task, now) && !(task.done && task.detail?.result === 'read') &&
+  return needsDetails(task, now) && !(taskDone(task) && task.detail?.result === 'read') &&
     now - (task.detail?.checkedAt || 0) >= DETAIL_TTL
+}
+
+function nativeTaskDetail(task, native, checkedAt) {
+  if (!native || (native.guid && native.guid.toLowerCase() !== task.guid.toLowerCase())) {
+    return { checkedAt, result: 'sourceDisagrees' }
+  }
+  const completedAt = toMs(native.completed_at)
+  const knownCompletion = completedAt > 0 || native.completed_at === 0 || native.completed_at === '0'
+  const due = toMs(native.due?.timestamp)
+  const updatedAt = toMs(native.updated_at)
+  const sameDue = due === task.due || (due && task.due && native.due?.is_all_day && beijingDay(due) === beijingDay(task.due))
+  const sameCompletion = !knownCompletion || (Boolean(completedAt) === task.done &&
+    (!task.completedAt || Math.floor(completedAt / 1000) === Math.floor(task.completedAt / 1000)))
+  const roster = new Set(Array.isArray(native.members)
+    ? native.members.filter(member => member.role === 'assignee').map(member => member.id) : [])
+  const sameRoster = !Array.isArray(native.members) ||
+    (roster.size === task.assignees.length && task.assignees.every(person => roster.has(person.id)))
+  const current = sameRoster && ((sameDue && sameCompletion) || (updatedAt && updatedAt >= task.updatedAt))
+  if (!current) return { checkedAt, result: 'sourceDisagrees' }
+  return {
+    checkedAt,
+    result: 'read',
+    due,
+    allDay: typeof native.due?.is_all_day === 'boolean' ? native.due.is_all_day : undefined,
+    mode: [1, 2].includes(native.mode) ? native.mode : undefined,
+    completedAt: knownCompletion ? completedAt : undefined,
+    done: knownCompletion ? Boolean(completedAt) : undefined,
+    memberTimes: completionRecords(native.assignee_related, task.assignees),
+  }
 }
 
 async function enrichTasks(tasks, token, expires) {
   const now = Date.now()
   const queue = tasks.filter(task => shouldFetchDetail(task, now))
-    .sort((a, b) => (a.detail?.checkedAt || 0) - (b.detail?.checkedAt || 0) || scopeAnchor(b) - scopeAnchor(a))
+    .map(task => ({ task, priority: ['onTime', 'open'].includes(teamOutcome(task, now).status) ? 1 : 0 }))
+    .sort((a, b) => a.priority - b.priority ||
+      (a.task.detail?.checkedAt || 0) - (b.task.detail?.checkedAt || 0) || scopeAnchor(b.task) - scopeAnchor(a.task))
     .slice(0, MAX_DETAILS_PER_READ)
+    .map(item => item.task)
   let index = 0
   let nextRequest = now
   let pause = 0
@@ -225,36 +301,13 @@ async function enrichTasks(tasks, token, expires) {
         const data = await get(token, '/task/v2/tasks/' + encodeURIComponent(task.guid), {
           user_id_type: 'open_id',
         }, detailEnd, '读取成员完成时间')
-        const native = data.task
-        const nativeCompletedAt = toMs(native?.completed_at)
-        const nativeDue = toMs(native?.due?.timestamp)
-        const sameDue = nativeDue && (nativeDue === task.due ||
-          (native.due.is_all_day && beijingDay(nativeDue) === beijingDay(task.due)))
-        const sameCompletion = native && Boolean(nativeCompletedAt) === task.done &&
-          (!task.completedAt || Math.floor(nativeCompletedAt / 1000) === Math.floor(task.completedAt / 1000))
-        const matching = sameDue && sameCompletion
-        // Keep the Bitable revision coherent when the native task is newer than its synced row.
-        const memberTimes = Object.create(null)
-        if (matching) {
-          const owners = new Set(task.assignees.map(person => person.id))
-          for (const member of Array.isArray(native.assignee_related) ? native.assignee_related : []) {
-            if (owners.has(member.id) && toMs(member.completed_at)) memberTimes[member.id] = toMs(member.completed_at)
-          }
-        }
-        task.detail = {
-          checkedAt,
-          result: matching ? 'read' : 'sourceDisagrees',
-          allDay: sameDue && typeof native.due?.is_all_day === 'boolean' ? native.due.is_all_day : undefined,
-          mode: matching && [1, 2].includes(native.mode) ? native.mode : undefined,
-          completedAt: matching ? nativeCompletedAt : 0,
-          memberTimes,
-        }
+        task.detail = nativeTaskDetail(task, data.task, checkedAt)
       } catch (error) {
         const code = Number(error.code)
         if ([99991668, 99991400].includes(code) || error.httpStatus === 429) pause = 60_000
         if ([99991672, 99991679].includes(code)) pause = DETAIL_TTL
         if (task.detail?.result === 'read') task.detail.checkedAt = checkedAt
-        else task.detail = { checkedAt, result: error.denied || code === 1470403 ? 'restricted' : 'unavailable' }
+        else task.detail = { checkedAt, result: error.denied || code === 1470403 || error.httpStatus === 403 ? 'restricted' : 'unavailable' }
       }
     }
   }
@@ -273,44 +326,40 @@ function completedOutcome(task, completedAt, evidence) {
 }
 
 export function teamOutcome(task, now) {
-  if (task.done) return completedOutcome(task, task.detail?.completedAt || task.completedAt, 'task')
+  if (taskDone(task)) return completedOutcome(task, task.detail?.completedAt ?? task.completedAt, 'task')
   const due = deadline(task)
   return outcome(due && now > due ? 'overdueOpen' : 'open', false)
 }
 
 export function memberOutcome(task, personId, now) {
   const due = deadline(task)
-  const credited = task.finishers.find(person => person.id === personId)
-  const recorded = toMs(task.detail?.memberTimes?.[personId]) || credited?.completedAt
-  const finishedAt = task.detail?.completedAt || task.completedAt
-
-  const single = task.assignees.length === 1
-  // In a multi-owner or-sign task, only a single, identifiable finisher earns individual credit.
-  const knownSharedFinisher = task.finishers.length === 1 && task.assignees.some(person => person.id === task.finishers[0].id)
-  if (isAny(task) && !single) {
-    if (!task.done || !knownSharedFinisher || !credited) return null
-    return completedOutcome(task, recorded || finishedAt, 'sharedFinisher')
+  const pending = outcome(due && now > due ? 'overdueOpen' : 'open', false)
+  const done = taskDone(task)
+  const finishedAt = task.detail?.completedAt ?? task.completedAt
+  if (task.assignees.length > 1 && isAny(task)) return done ? completedOutcome(task, finishedAt, 'shared') : pending
+  const recorded = knownMemberTime(task, personId)
+  if (task.assignees.length === 1) {
+    return done || recorded ? completedOutcome(task, recorded || finishedAt, 'member') : pending
   }
+  if (recorded === 0) return pending
   if (recorded) return completedOutcome(task, recorded, 'member')
-  if (task.done && single) return completedOutcome(task, finishedAt, 'soleAssignee')
-
-  if (credited || (task.done && isAll(task))) {
-    if (!due) return outcome('completed', true)
-    if ((task.done && finishedAt && finishedAt <= due) ||
-        (task.observedAt && task.observedAt <= due)) return outcome('onTime', true, 0, 'confirmedBeforeDeadline')
+  const credited = task.finishers.find(person => person.id === personId)
+  if (credited || done) {
+    if (due && ((done && finishedAt && finishedAt <= due) ||
+      (task.observedAt && task.observedAt <= due))) return outcome('onTime', true, 0, 'confirmedBeforeDeadline')
     return outcome('completed', true, 0, 'ledger')
   }
-  if (task.done) return null
-  return outcome(due && now > due ? 'overdueOpen' : 'open', false)
+  return pending
 }
 
 function bucket() {
-  return { total: 0, done: 0, ...Object.fromEntries(statusKeys.map(key => [key, 0])) }
+  return { total: 0, done: 0, missingTime: 0, ...Object.fromEntries(statusKeys.map(key => [key, 0])) }
 }
 
-function count(result, item) {
+function count(result, item, due) {
   result.total++
   if (item.done) result.done++
+  if (item.status === 'completed' && due) result.missingTime++
   result[item.status]++
 }
 
@@ -332,7 +381,7 @@ function taskRow(task, item, now) {
     : item.status === 'overdueOpen' ? now - due
       : 0
   return {
-    id: task.id, title: task.title, link: task.link, group: task.group, mode: task.mode,
+    id: task.id, title: task.title, link: task.link, group: task.group, mode: modeLabel(task),
     deadline: due, allDay: datePrecision(task), completedAt: item.completedAt,
     status: item.status, evidence: item.evidence, delayMs,
   }
@@ -348,7 +397,7 @@ export function buildTaskReport(tasks, params = {}, now = Date.now()) {
   const team = bucket()
   const people = new Map()
   const missingTasks = []
-  const personId = params.id || params.person || ''
+  const personId = params.id || ''
   const details = Object.fromEntries(statusKeys.map(key => [key, []]))
   const end = Math.min(scope.to || now, now)
   const recent = calendarDays(
@@ -357,47 +406,64 @@ export function buildTaskReport(tasks, params = {}, now = Date.now()) {
   )
   const daily = new Map(recent.map(date => [date, { date, label: date.slice(5), due: 0, ...bucket() }]))
   const scoped = scopedTasks(tasks, scope)
-  for (const task of scoped) {
+  const relevant = personId ? scoped.filter(task => task.assignees.some(person => person.id === personId)) : scoped
+  const window = { from: params.from || '', to: params.to || '' }
+  function addDaily(due, item) {
+    if (!due) return
+    const day = daily.get(beijingDay(due))
+    if (day) {
+      day.due++
+      count(day, item, due)
+    }
+  }
+  for (const task of relevant) {
+    const due = deadline(task)
     const item = teamOutcome(task, now)
-    count(team, item)
-    if (task.due) {
-      const day = daily.get(beijingDay(task.due))
-      if (day) {
-        day.due++
-        count(day, item)
-      }
+    if (!personId) {
+      count(team, item, due)
+      addDaily(due, item)
     }
     const missing = []
     for (const person of task.assignees) {
+      if (personId && person.id !== personId) continue
       const own = memberOutcome(task, person.id, now)
-      if (!own) continue
       if (!people.has(person.id)) people.set(person.id, { id: person.id, name: person.name, ...bucket() })
-      count(people.get(person.id), own)
-      if (person.id === personId) details[own.status].push(taskRow(task, own, now))
+      count(people.get(person.id), own, due)
+      if (personId) {
+        details[own.status].push(taskRow(task, own, now))
+        addDaily(due, own)
+      }
       if (own.status === 'overdueOpen') missing.push({ id: person.id, name: person.name })
     }
-    if (item.status === 'overdueOpen') {
+    if (!personId && item.status === 'overdueOpen') {
       const candidates = isAny(task) && task.assignees.length > 1 ? task.assignees : []
       missingTasks.push({ ...taskRow(task, item, now), missing, candidates })
     }
   }
   const rows = [...people.values()].map(summarize)
     .sort((a, b) => b.overdue - a.overdue || b.onTime - a.onTime || a.name.localeCompare(b.name, 'zh-Hans-CN'))
-  if (params.id) {
+  const evidence = { restricted: relevant.filter(task => task.detail?.result === 'restricted').length }
+  if (personId) {
+    const subject = rows[0] || tasks.flatMap(task => task.assignees).find(person => person.id === personId)
     return {
-      ok: true,
-      person: rows.find(person => person.id === params.id) || null,
+      ok: true, window, evidence,
+      person: rows[0] || (subject ? summarize({ id: subject.id, name: subject.name, ...bucket() }) : null),
+      daily: [...daily.values()].map(summarize),
       groups: Object.fromEntries(statusKeys.map(key => [key, details[key].sort(sortDetails)])),
     }
   }
   return {
     ok: true,
-    window: { from: params.from || '', to: params.to || '' },
+    window,
     company: summarize(team),
     people: rows,
     overdueMissing: { tasks: missingTasks.sort(sortDetails) },
     daily: [...daily.values()].map(summarize),
-    evidence: { unassigned: scoped.filter(task => !task.assignees.length).length },
+    evidence: {
+      ...evidence,
+      unassigned: scoped.filter(task => !task.assignees.length).length,
+      missingTime: rows.reduce((sum, row) => sum + row.missingTime, 0),
+    },
   }
 }
 
@@ -422,6 +488,12 @@ export async function taskStats(action, params, snapshot) {
     token = await tenantToken(appId, secret)
     const path = '/bitable/v1/apps/' + encodeURIComponent(appToken) + '/tables/' + encodeURIComponent(tableId)
     source = await readLedger(token, path, expires, current ? snapshot : null)
+    if (params.fresh === '1') {
+      source.detailPausedUntil = 0
+      for (const task of source.tasks) {
+        if (task.detail?.result === 'restricted') delete task.detail
+      }
+    }
   }
   const tasks = scopedTasks(source.tasks, scope).filter(task =>
     action !== 'task-person' || task.assignees.some(person => person.id === params.id))

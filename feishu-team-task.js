@@ -24,7 +24,7 @@ function __taskStats() {
       font: inherit;
     }
 
-    .dsh-ts-head,.dsh-ts-toolbar,.dsh-ts-section-head,.dsh-ts-drawer-head {
+    .dsh-ts-head,.dsh-ts-toolbar,.dsh-ts-section-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -168,9 +168,19 @@ function __taskStats() {
     }
 
     .dsh-ts-table .num {
-      text-align: right;
+      text-align: center;
       font-variant-numeric: tabular-nums;
     }
+
+    .dsh-ts-ranking {
+      table-layout: fixed;
+      min-width: 740px;
+    }
+
+    .dsh-ts-ranking col:first-child { width: 23%; }
+    .dsh-ts-ranking col:last-child { width: 13%; }
+    .dsh-ts-ranking th { font-size: 13px; }
+    .dsh-ts-ranking td.num { font-size: 16px; font-weight: 650; }
 
     .dsh-ts-table tbody tr:hover {
       background: #f4f9f9;
@@ -266,44 +276,16 @@ function __taskStats() {
       margin-right: 4px;
     }
 
-    .dsh-ts-drawer {
-      margin: 0 0 0 auto;
-      width: min(680px,100%);
-      height: 100%;
-      max-height: 100%;
-      max-width: 100%;
-      border: 0;
-      border-left: 1px solid var(--ts-border);
-      padding: 0;
-      background: #f7f9fa;
-      color: #162b40;
-      overflow: auto;
+    .dsh-ts-person-nav {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
     }
 
-    .dsh-ts-drawer::backdrop {
-      background: #14273f36;
-    }
-
-    .dsh-ts-drawer-head {
-      background: white;
-      border-bottom: 1px solid var(--ts-border);
-      padding: 16px 18px;
-      position: sticky;
-      top: 0;
-      z-index: 1;
-    }
-
-    .dsh-ts-drawer-head h2 {
-      font-size: 18px;
-    }
-
-    .dsh-ts-drawer-body {
-      padding: 14px 18px 24px;
-    }
-
-    .dsh-ts-tabs {
-      margin-bottom: 12px;
-    }
+    .dsh-ts-person-list { padding: 0 16px 12px; }
+    .dsh-ts-person-list .dsh-ts-tabs { margin-bottom: 12px; }
+    .dsh-ts-person-list .dsh-ts-task { padding: 13px 15px; }
 
     .dsh-ts-task {
       border: 1px solid var(--ts-border);
@@ -375,23 +357,12 @@ function __taskStats() {
     .dsh-ts-mark i:nth-child(2) { height: 16px; }
     .dsh-ts-mark i:nth-child(3) { height: 12px; }
 
-    .dsh-ts-layout {
-      display: grid;
-      grid-template-columns: minmax(0,1fr);
-      align-items: start;
-      gap: 16px;
-    }
-
-    .dsh-ts-layout.has-person {
-      grid-template-columns: minmax(0,1fr) minmax(290px,27%);
-    }
-
-    .dsh-ts-main { min-width: 0; }
     .dsh-ts-kpi { border-top: 3px solid #8a9fb0; }
     .dsh-ts-kpi.good { border-top-color: #6ba887; }
     .dsh-ts-kpi.warn { border-top-color: #d8a250; }
     .dsh-ts-kpi.bad { border-top-color: #c57d75; }
     .dsh-ts-kpi small { color: var(--ts-muted); font-size: 12px; }
+    .dsh-ts-root button.dsh-ts-kpi { min-height: 100px; padding: 14px; text-align: left; }
 
     .dsh-ts-chart {
       overflow-x: auto;
@@ -433,8 +404,15 @@ function __taskStats() {
     }
 
     .dsh-ts-root button.dsh-ts-count {
-      padding: 3px 7px;
-      min-width: 25px;
+      display: inline-grid;
+      place-items: center;
+      min-width: 46px;
+      min-height: 30px;
+      padding: 3px 8px;
+      font-size: 16px;
+      font-weight: 650;
+      line-height: 1.2;
+      font-variant-numeric: tabular-nums;
       background: #edf3f5;
     }
 
@@ -442,8 +420,8 @@ function __taskStats() {
     .dsh-ts-root button.dsh-ts-count.warn { background: #fff3e2; color: var(--ts-warn); }
     .dsh-ts-root button.dsh-ts-count.bad { background: #f9e9e6; color: var(--ts-bad); }
     .dsh-ts-root button.dsh-ts-person:hover, .dsh-ts-root button.dsh-ts-count:hover { text-decoration: underline; }
-    .dsh-ts-table tr[data-selected=true] { background: #eaf4f4; }
-    .dsh-ts-rank-rate { justify-content: flex-end; }
+    .dsh-ts-rank-rate { justify-content: center; font-size: 14px; }
+    .dsh-ts-rank-rate .rate-label { width: 48px; text-align: right; }
 
     .dsh-ts-rank-rate .track {
       width: 50px;
@@ -455,28 +433,9 @@ function __taskStats() {
 
     .dsh-ts-rank-rate i { display: block; height: 100%; background: #bf8351; }
 
-    .dsh-ts-drawer {
-      position: sticky;
-      top: 94px;
-      height: auto;
-      width: 100%;
-      max-height: calc(100dvh - 112px);
-      border: 1px solid var(--ts-border);
-      border-radius: 12px;
-      outline-offset: -2px;
-    }
-
-    .dsh-ts-drawer:focus { outline: none; }
-    .dsh-ts-drawer-head { padding: 13px; }
-    .dsh-ts-drawer-body { padding: 10px; }
-    .dsh-ts-task h3 { font-size: 14px; font-weight: 650; }
+    .dsh-ts-task h3 { font-weight: 650; }
     .dsh-ts-task a { text-decoration: none; }
     .dsh-ts-task a:hover { text-decoration: underline; }
-
-    @media(max-width:1100px) {
-      .dsh-ts-layout.has-person { grid-template-columns: minmax(0,1fr); }
-      .dsh-ts-drawer { grid-row: 1; position: relative; top: 0; max-height: 65vh; scroll-margin-top: 90px; }
-    }
 
     @media(max-width:640px) {
       .dsh-ts-root {
@@ -497,6 +456,7 @@ function __taskStats() {
     }
   `;
   const statuses = {
+    all: '全部任务',
     done: '已完成',
     onTime: '按时完成',
     lateDone: '逾期完成',
@@ -504,9 +464,12 @@ function __taskStats() {
     open: '未完成',
     completed: '已完成',
     incomplete: '未完成',
+    overdue: '逾期完成',
   };
-  const tabs = ['done', 'onTime', 'lateDone', 'incomplete', 'overdueOpen'];
-  const tones = { onTime: 'good', done: 'good', lateDone: 'warn', overdueOpen: 'bad' };
+  const tabs = ['all', 'done', 'onTime', 'overdue', 'incomplete', 'overdueOpen'];
+  const tones = { onTime: 'good', done: 'good', lateDone: 'warn', overdue: 'warn', overdueOpen: 'bad' };
+  const teamRoute = '#feishu-team/tasks';
+  const memberRoute = teamRoute + '/person/';
   const chinaTime = new Intl.DateTimeFormat('zh-CN', {
     timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
     hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
@@ -541,6 +504,28 @@ function __taskStats() {
     return '飞书未记录个人时间';
   }
 
+  function readMemberRoute(route) {
+    if (!route?.startsWith(memberRoute)) return null;
+    const [id, search] = route.slice(memberRoute.length).split('?');
+    if (!/^[A-Za-z0-9_-]{1,160}$/.test(id)) return null;
+    const query = new URLSearchParams(search);
+    const preset = ['all', 'thisMonth', 'lastMonth', 'custom'].includes(query.get('preset')) ? query.get('preset') : 'thisMonth';
+    const day = key => /^\d{4}-\d{2}-\d{2}$/.test(query.get(key) || '') ? query.get(key) : '';
+    return {
+      id, tab: tabs.includes(query.get('tab')) ? query.get('tab') : 'all',
+      scope: { preset, from: day('from'), to: day('to'), group: query.get('group') || '' },
+      asOf: query.get('as_of') || '', readAt: query.get('read_at') || '',
+    };
+  }
+
+  async function readCompletionDetails(path, params, initial, active, update) {
+    let data = initial;
+    for (let batch = 0; batch < 4 && data.evidence?.more && active() && !document.hidden; batch++) {
+      data = await request(path, { ...params, evidence: '1' });
+      if (active()) update(data);
+    }
+  }
+
   function taskTitle(task) {
     return task.link
       ? h('a', { href: task.link, target: '_blank', rel: 'noopener noreferrer' }, task.title)
@@ -553,67 +538,91 @@ function __taskStats() {
       h('button', { type: 'button', onClick: onRetry }, '重试'));
   }
 
-  function Drawer({ entry, scope, source, onClose, onEvidence }) {
-    const rail = useRef(null);
-    const [tab, setTab] = useState(entry.status);
+  function PersonPage({ entry, name, onBack }) {
+    const [tab, setTab] = useState(entry.tab);
+    const [allHistory, setAllHistory] = useState(false);
     const [state, setState] = useState({ loading: true });
     const [retry, setRetry] = useState(0);
-    useEffect(() => {
-      const panel = rail.current;
-      if (window.matchMedia('(max-width: 1100px)').matches) panel.scrollIntoView({ block: 'start' });
-      panel.focus({ preventScroll: true });
-    }, []);
+    const scope = allHistory ? { preset: 'all', from: '', to: '', group: '' } : entry.scope;
     useEffect(() => {
       let active = true;
-      setState(state => ({ ...state, error: null, loading: true }));
-      const params = { ...scope, id: entry.person.id, as_of: source.asOf || '', read_at: source.readAt || '' };
+      setState({ loading: true });
+      const params = {
+        ...scope, id: entry.id,
+        as_of: allHistory || retry ? '' : entry.asOf, read_at: allHistory || retry ? '' : entry.readAt,
+        ...(retry ? { fresh: '1' } : {}),
+      };
       request('tasks/person', params).then(data => {
         if (!active) return;
         setState({ data });
-        if (data.evidence?.more) {
-          request('tasks/person', { ...params, evidence: '1' }).then(updated => {
-            if (!active) return;
-            setState({ data: updated });
-            onEvidence(updated.person, updated.source);
-          }).catch(() => {});
-        }
+        const { fresh, ...reading } = params;
+        return readCompletionDetails('tasks/person', reading, data, () => active, updated => setState({ data: updated })).catch(() => {});
       }).catch(error => {
         if (active) setState({ error: error.message || '读取个人明细失败' });
       });
       return () => { active = false; };
-    }, [entry.person.id, scope.from, scope.to, scope.group, source.asOf, source.readAt, retry]);
+    }, [entry.id, scope.from, scope.to, scope.group, scope.preset, entry.asOf, entry.readAt, allHistory, retry]);
 
     const { data, loading, error } = state;
+    const member = data?.person;
+    const displayName = member?.name || name;
     const groups = data?.groups || {};
-    const list = key => key === 'done' ? ['lateDone', 'onTime', 'completed'].flatMap(status => groups[status] || []) :
-      key === 'incomplete' ? ['overdueOpen', 'open'].flatMap(status => groups[status] || []) : groups[key] || [];
+    const statusesByTab = {
+      all: ['overdueOpen', 'lateDone', 'open', 'onTime', 'completed'],
+      done: ['lateDone', 'onTime', 'completed'],
+      overdue: ['overdueOpen', 'lateDone'],
+      incomplete: ['overdueOpen', 'open'],
+    };
+    const list = key => (statusesByTab[key] || [key]).flatMap(status => groups[status] || []);
     const items = list(tab);
-    return h('aside', { className: 'dsh-ts-drawer', ref: rail, tabIndex: -1, 'aria-labelledby': 'feishu-person-heading',
-      onKeyDown: event => { if (event.key === 'Escape') onClose(); } },
-      h('div', { className: 'dsh-ts-drawer-head' },
-        h('div', null, h('h2', { id: 'feishu-person-heading' }, entry.person.name + ' · 个人交付'),
-          h('p', { className: 'dsh-ts-meta' }, '北京时间')),
-        h('button', { type: 'button', onClick: onClose }, '关闭')),
-      h('div', { className: 'dsh-ts-drawer-body' },
-        error ? h(ErrorNotice, { message: error, onRetry: () => setRetry(n => n + 1) }) : null,
-        loading ? h('p', { role: 'status' }, '正在读取个人任务…') : null,
-        data ? h(React.Fragment, null,
-          h('nav', { className: 'dsh-ts-tabs', 'aria-label': '按个人结果筛选' },
-            tabs.map(key => h('button', {
+    const window = data?.window || scope;
+    const rangeLabel = window.from && window.to ? window.from + ' 至 ' + window.to : '全部日期';
+    return h('div', { className: 'dsh-ts-root' },
+      h('style', null, STYLE),
+      h('header', { className: 'dsh-ts-head' },
+        h('div', { className: 'dsh-ts-brand' },
+          displayName ? h('span', { className: 'dsh-ts-avatar', 'aria-hidden': true }, displayName.slice(0, 1)) : null,
+          h('div', null, h('h1', null, displayName ? displayName + ' · 个人任务统计' : '个人任务统计'),
+            h('p', null, rangeLabel + (scope.group ? ' · ' + scope.group : '') + ' · 北京时间'))),
+        h('div', { className: 'dsh-ts-person-nav' },
+          h('button', { type: 'button', onClick: onBack }, '返回团队统计'),
+          entry.scope.preset !== 'all' || entry.scope.group ? h('button', { type: 'button', onClick: () => setAllHistory(value => !value) },
+            allHistory ? '返回原统计区间' : '查看全部历史') : null,
+          h('button', { type: 'button', className: 'dsh-ts-refresh', disabled: loading, onClick: () => setRetry(n => n + 1) }, '刷新'))),
+      loading ? h('p', { role: 'status' }, '正在读取个人任务…') : null,
+      error ? h(ErrorNotice, { message: error, onRetry: () => setRetry(n => n + 1) }) : null,
+      data && !member ? h('p', { className: 'dsh-ts-empty muted' }, '任务台账暂时找不到该成员。') : null,
+      member ? h(React.Fragment, null,
+        h('div', { className: 'dsh-ts-kpis', 'aria-label': '个人任务汇总' },
+          [['total', '负责事项'], ['done', '已完成'], ['onTime', '按时完成'], ['overdue', '逾期完成'], ['incomplete', '未完成']].map(([key, label]) =>
+            h('button', { type: 'button', key, className: 'dsh-ts-kpi ' + (tones[key] || ''), 'aria-pressed': tab === (key === 'total' ? 'all' : key),
+              onClick: () => setTab(key === 'total' ? 'all' : key) }, h('span', null, label), h('b', null, number(member[key])),
+            key === 'overdue' ? h('small', null, '其中仍未完成 ' + number(member.overdueOpen)) : null))),
+        h(Trend, { daily: data.daily, personal: true }),
+        h('section', { className: 'dsh-ts-card' },
+          h('header', { className: 'dsh-ts-section-head' },
+            h('h2', null, '个人任务明细'), h('span', { className: 'dsh-ts-meta' }, '逾期率 ' + percent(member.overdueRate))),
+          h('div', { className: 'dsh-ts-person-list' },
+            h('nav', { className: 'dsh-ts-tabs', 'aria-label': '按个人结果筛选' }, tabs.map(key => h('button', {
               key, type: 'button', 'aria-pressed': tab === key, onClick: () => setTab(key),
             }, statuses[key] + ' ' + list(key).length))),
-          items.length ? items.map(task => h('article', { className: 'dsh-ts-task', key: task.id },
-            h('h3', null, taskTitle(task)),
-            h('div', { className: 'dsh-ts-facts' },
-              h('span', null, '截止 ', h('b', null, dueLabel(task))),
-              ['completed', 'onTime', 'lateDone'].includes(task.status)
-                ? h('span', null, '本人完成 ', h('b', null, completionLabel(task))) : null,
-              task.delayMs > 0 ? h('span', { className: 'bad' }, '逾期 ' + delayLabel(task.delayMs)) : null),
-            h('div', { className: 'dsh-ts-state ' + (tones[task.status] || 'muted') }, statuses[task.status])))
-            : h('p', { className: 'dsh-ts-empty muted' }, '此类任务没有记录。')) : null));
+            items.length ? items.map(task => h('article', { className: 'dsh-ts-task', key: task.id },
+              h('h3', null, taskTitle(task)),
+              h('div', { className: 'dsh-ts-facts' },
+                h('span', null, task.mode),
+                h('span', null, '截止 ', h('b', null, dueLabel(task))),
+                ['completed', 'onTime', 'lateDone'].includes(task.status)
+                  ? h('span', null, task.evidence === 'shared' ? '整项完成 ' : '本人完成 ', h('b', null, completionLabel(task))) : null,
+                task.delayMs > 0 ? h('span', { className: 'bad' }, '逾期 ' + delayLabel(task.delayMs)) : null),
+              h('div', { className: 'dsh-ts-state ' + (tones[task.status] || 'muted') },
+                task.status === 'overdueOpen' ? '逾期完成 · 仍未完成' : statuses[task.status])))
+              : h('p', { className: 'dsh-ts-empty muted' }, '此类任务没有记录。'))),
+        member.missingTime ? h('p', { className: 'dsh-ts-note' },
+          member.missingTime + ' 件已完成事项缺少个人时间。' +
+          (data.evidence?.restricted ? ' 飞书应用暂时无法读取其中部分任务的个人记录。' : '')) : null) : null);
   }
 
-  function Trend({ daily }) {
+  function Trend({ daily, personal = false }) {
     if (!daily?.length) return null;
     const series = ['due', 'onTime', 'lateDone', 'overdueOpen'];
     const labels = { ...statuses, due: '到期任务' };
@@ -630,8 +639,8 @@ function __taskStats() {
       [{ x: center(index), y: baseline - (baseline - top) * day.onTimeRate / 100, rate: day.onTimeRate, date: day.date }]);
     return h('section', { className: 'dsh-ts-card', 'aria-labelledby': 'feishu-task-trend' },
       h('header', { className: 'dsh-ts-section-head' },
-        h('div', null, h('h2', { id: 'feishu-task-trend' }, '近 7 天完成度对比'),
-          h('p', null, '按团队任务截止日统计')),
+        h('div', null, h('h2', { id: 'feishu-task-trend' }, personal ? '近 7 天个人完成度' : '近 7 天完成度对比'),
+          h('p', null, personal ? '按个人任务截止日统计' : '按团队任务截止日统计')),
         h('div', { className: 'dsh-ts-key' }, series.map(key => h('span', { key },
           h('i', { className: 'dsh-ts-seg-' + key, 'aria-hidden': true }), labels[key])),
         h('span', null, h('i', { className: 'dsh-ts-seg-rate', 'aria-hidden': true }), '按时完成率'))),
@@ -672,51 +681,50 @@ function __taskStats() {
 
   const columns = [
     ['name', '负责人'], ['total', '负责事项'], ['done', '已完成'], ['onTime', '按时完成'],
-    ['lateDone', '逾期完成'], ['incomplete', '未完成'], ['overdueOpen', '未完成逾期'], ['overdueRate', '个人逾期率'],
+    ['overdue', '逾期完成'], ['incomplete', '未完成'], ['overdueOpen', '未完成逾期'], ['overdueRate', '个人逾期率'],
   ];
 
-  function PeopleTable({ rows, sort, setSort, detail, selected }) {
+  function PeopleTable({ rows, sort, setSort, detail }) {
     function cell(row, key, label) {
       if (key === 'name') return h('td', { key },
         h('button', { type: 'button', className: 'dsh-ts-person', 'aria-label': '查看 ' + row.name + ' 的个人任务',
-          onClick: () => detail(row, 'done') },
+          onClick: () => detail(row, 'all') },
           h('span', { className: 'dsh-ts-avatar', 'aria-hidden': true }, row.name.trim().slice(0, 1)), row.name));
       if (key === 'overdueRate') return h('td', { key, className: 'num' },
         h('div', { className: 'dsh-ts-rank-rate' },
           h('span', { className: 'track', 'aria-hidden': true },
             h('i', { style: { width: number(row.overdueRate) + '%' } })),
-          percent(row.overdueRate)));
+          h('span', { className: 'rate-label' }, percent(row.overdueRate))));
       const value = number(row[key]);
-      const clickable = tabs.includes(key) && value > 0;
-      return h('td', { key, className: 'num' }, clickable ? h('button', {
+      return h('td', { key, className: 'num' }, h('button', {
         type: 'button', className: 'dsh-ts-count ' + (tones[key] || ''),
         'aria-label': row.name + ' ' + label + ' ' + value,
-        onClick: () => detail(row, key),
-      }, value) : value);
+        onClick: () => detail(row, key === 'total' ? 'all' : key),
+      }, value));
     }
     return h('section', { className: 'dsh-ts-card', 'aria-labelledby': 'feishu-people-heading' },
       h('header', { className: 'dsh-ts-section-head' }, h('div', null,
         h('h2', { id: 'feishu-people-heading' }, '人员完成度排行'),
-        h('p', null, '点击负责人或任务数，查看个人任务明细。'))),
+        h('p', null, '逾期完成含仍未完成的逾期任务。'))),
       rows.length ? h('div', { className: 'dsh-ts-scroll' },
-        h('table', { className: 'dsh-ts-table' },
+        h('table', { className: 'dsh-ts-table dsh-ts-ranking' },
+          h('colgroup', null, columns.map(([key]) => h('col', { key }))),
           h('thead', null, h('tr', null, columns.map(([key, label]) => h('th', {
             scope: 'col', key, className: key === 'name' ? '' : 'num',
             'aria-sort': sort.key === key ? (sort.dir < 0 ? 'descending' : 'ascending') : 'none',
           }, h('button', { type: 'button', onClick: () => setSort(prev => ({
             key, dir: prev.key === key ? -prev.dir : key === 'name' ? 1 : -1,
           })) }, label + (sort.key === key ? (sort.dir < 0 ? ' ↓' : ' ↑') : '')))))),
-          h('tbody', null, rows.map(row => h('tr', { key: row.id, 'data-selected': row.id === selected },
+          h('tbody', null, rows.map(row => h('tr', { key: row.id },
             columns.map(([key, label]) => cell(row, key, label)))))))
         : h('p', { className: 'dsh-ts-empty muted' }, '这个范围没有对应人员的任务。'));
   }
 
-  function Board() {
+  function Board({ hash }) {
     const report = window.DongboFeishuTeam;
     const { range, preset, setPreset, change } = report.useDateRange();
     const [group, setGroup] = useState('');
     const [person, setPerson] = useState('');
-    const [drawer, setDrawer] = useState(null);
     const [sort, setSort] = useState({ key: 'overdueRate', dir: -1 });
     const [result, setResult] = useState(null);
     const [error, setError] = useState(null);
@@ -724,14 +732,17 @@ function __taskStats() {
     const [refresh, setRefresh] = useState(0);
     const force = useRef(false);
     const busy = useRef(false);
+    const returnPosition = useRef(null);
+    const entry = readMemberRoute(hash);
+    const inPerson = Boolean(entry);
     const scope = { ...range, preset, group };
     const scopeKey = JSON.stringify(scope);
     const valid = preset === 'all' || (range.from && range.to && range.from <= range.to);
     report.useVisibleRefresh(() => {
-      if (!busy.current && !drawer) setRefresh(n => n + 1);
-    }, Boolean(valid));
+      if (!busy.current) setRefresh(n => n + 1);
+    }, Boolean(valid && !inPerson));
     useEffect(() => {
-      if (!valid) return undefined;
+      if (!valid || inPerson) return undefined;
       let active = true;
       let followUp;
       busy.current = true;
@@ -748,9 +759,7 @@ function __taskStats() {
         show(data);
         if (data.evidence?.more) {
           followUp = window.setTimeout(() => {
-            request('tasks', { ...scope, evidence: '1' }).then(updated => {
-              if (active) show(updated);
-            }).catch(() => {});
+            readCompletionDetails('tasks', scope, data, () => active, show).catch(() => {});
           }, 250);
         }
       }).catch(failure => {
@@ -762,7 +771,18 @@ function __taskStats() {
         }
       });
       return () => { active = false; busy.current = false; window.clearTimeout(followUp); };
-    }, [scopeKey, refresh, valid]);
+    }, [scopeKey, refresh, valid, inPerson]);
+
+    useEffect(() => {
+      if (inPerson) window.scrollTo(0, 0);
+      else if (returnPosition.current != null) {
+        const previousY = returnPosition.current;
+        returnPosition.current = null;
+        const frame = window.requestAnimationFrame(() => window.scrollTo(0, previousY));
+        return () => window.cancelAnimationFrame(frame);
+      }
+      return undefined;
+    }, [entry?.id, inPerson]);
 
     const data = result?.scopeKey === scopeKey ? result.data : null;
     const { company = {}, people = [], daily, evidence = {}, source = {} } = data || {};
@@ -780,19 +800,18 @@ function __taskStats() {
       force.current = true;
       setRefresh(n => n + 1);
     }
-    function setRange(key, value) {
-      setDrawer(null);
-      change(key, value);
+    function detail(row, tab) {
+      returnPosition.current = window.scrollY;
+      const query = new URLSearchParams({
+        ...scope, tab, as_of: source.asOf || '', read_at: source.readAt || '',
+      });
+      window.location.hash = memberRoute + encodeURIComponent(row.id) + '?' + query;
     }
-    function detail(row, status) {
-      setDrawer({ person: row, status });
-    }
-    function updatePerson(row, reading) {
-      if (!row) return;
-      setResult(current => {
-        if (!current || current.scopeKey !== scopeKey || current.data.source?.readAt !== reading?.readAt) return current;
-        return { ...current, data: { ...current.data, people: current.data.people.map(person =>
-          person.id === row.id ? row : person) } };
+
+    if (entry) {
+      return h(PersonPage, {
+        key: entry.id + ':' + entry.tab, entry, name: people.find(row => row.id === entry.id)?.name,
+        onBack: () => returnPosition.current == null ? (window.location.hash = teamRoute) : window.history.back(),
       });
     }
     return h('div', { className: 'dsh-ts-root' },
@@ -807,33 +826,30 @@ function __taskStats() {
       h('div', { className: 'dsh-ts-toolbar' },
         h('div', { className: 'dsh-ts-range' },
           [['thisMonth', '本月'], ['lastMonth', '上月'], ['all', '全部']].map(([key, label]) =>
-            h('button', { key, type: 'button', 'aria-pressed': preset === key, onClick: () => { setDrawer(null); setPreset(key); } }, label))),
+            h('button', { key, type: 'button', 'aria-pressed': preset === key, onClick: () => setPreset(key) }, label))),
         h('div', { className: 'dsh-ts-filter' },
-          h('label', null, '开始', h('input', { type: 'date', value: range.from, max: range.to || undefined, onChange: event => setRange('from', event.target.value) })),
-          h('label', null, '结束', h('input', { type: 'date', value: range.to, min: range.from || undefined, onChange: event => setRange('to', event.target.value) })),
-          h('label', null, '类型', h('select', { value: group, onChange: event => { setDrawer(null); setPerson(''); setGroup(event.target.value); } },
+          h('label', null, '开始', h('input', { type: 'date', value: range.from, max: range.to || undefined, onChange: event => change('from', event.target.value) })),
+          h('label', null, '结束', h('input', { type: 'date', value: range.to, min: range.from || undefined, onChange: event => change('to', event.target.value) })),
+          h('label', null, '类型', h('select', { 'aria-label': '类型', value: group, onChange: event => { setPerson(''); setGroup(event.target.value); } },
             ['', '公司任务', '部门任务', '单个成员任务'].map(value => h('option', { value, key: value }, value || '全部类型')))),
-          h('label', null, '人员', h('select', { value: person, onChange: event => { setDrawer(null); setPerson(event.target.value); } },
+          h('label', null, '人员', h('select', { 'aria-label': '人员', value: person, onChange: event => setPerson(event.target.value) },
             h('option', { value: '' }, '全部人员'),
             people.map(row => h('option', { value: row.id, key: row.id }, row.name))))),
         h('button', { className: 'dsh-ts-refresh', type: 'button', disabled: loading || !valid, onClick: refreshNow }, '刷新')),
       !valid ? h('div', { className: 'dsh-ts-muted-panel', role: 'status' }, '请选择完整且有效的起止日期。') : null,
       error && valid ? h(ErrorNotice, { message: error + (data ? '。当前显示上次读取的数据。' : ''), onRetry: refreshNow }) : null,
-      data && valid ? h('div', { className: 'dsh-ts-layout' + (drawer ? ' has-person' : '') },
-        h('div', { className: 'dsh-ts-main' },
+      data && valid ? h(React.Fragment, null,
         h('div', { className: 'dsh-ts-kpis', 'aria-label': '团队任务汇总' },
-          [['total', '团队任务'], ['onTime', '按时完成'], ['lateDone', '逾期完成'], ['overdueOpen', '未完成逾期']].map(([key, label]) =>
+          [['total', '团队任务'], ['onTime', '团队按时完成'], ['lateDone', '团队逾期完成'], ['overdueOpen', '团队未完成逾期']].map(([key, label]) =>
             h('div', { className: 'dsh-ts-kpi ' + (tones[key] || ''), key },
               h('span', null, label), h('b', null, number(company[key])),
               key === 'total' ? h('small', null, '已完成 ' + number(company.done) + ' 件') : null))),
         h(Trend, { daily }),
         h(TeamExceptions, { items: data.overdueMissing?.tasks || [] }),
-        h(PeopleTable, { rows, sort, setSort, detail, selected: drawer?.person.id }),
+        h(PeopleTable, { rows, sort, setSort, detail }),
         h('p', { className: 'dsh-ts-note' },
-          '按时与逾期按可确认的时间统计。无个人时间的已完成事项可在「已完成」查看。' +
-          (evidence.unassigned ? ' · ' + evidence.unassigned + ' 件未指派' : ''))),
-        drawer ? h(Drawer, { key: drawer.person.id + ':' + drawer.status, entry: drawer, scope, source, onEvidence: updatePerson,
-          onClose: () => setDrawer(null) }) : null) : null);
+          evidence.missingTime ? evidence.missingTime + ' 项已完成的个人记录缺少完工时间。' +
+            (evidence.restricted ? ' 飞书应用暂时无法读取部分任务详情。' : '') : '单人和或签按整项完成时间判断，会签按个人完成时间。')) : null);
   }
 
   class Boundary extends React.Component {
@@ -844,5 +860,5 @@ function __taskStats() {
       return this.props.children;
     }
   }
-  return () => h(Boundary, null, h(Board));
+  return props => h(Boundary, null, h(Board, props));
 }

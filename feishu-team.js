@@ -81,7 +81,7 @@
     }, [enabled, interval]);
   }
 
-  function Module({ tab }) {
+  function Module({ tab, hash }) {
     const [state, setState] = React.useState({ pending: true });
     const [attempt, retry] = React.useState(0);
     React.useEffect(() => {
@@ -100,7 +100,7 @@
     if (state.error) return h('div', { className: 'empty-state', role: 'alert' },
       h('p', null, state.error),
       h('button', { type: 'button', className: 'button secondary', onClick: () => retry(attempt + 1) }, '重试'));
-    return tab === 'attendance' ? h(Attendance, { permissions: state.permissions }) : h(Tasks);
+    return tab === 'attendance' ? h(Attendance, { permissions: state.permissions }) : h(Tasks, { hash });
   }
 
   function mount(nextGateway, tab) {
@@ -123,7 +123,7 @@
     if (key !== currentKey) root.render(null);
     if (key !== currentKey) clock = undefined;
     currentKey = key;
-    root.render(h(Module, { tab, key }));
+    root.render(h(Module, { tab, hash: window.location.hash, key }));
   }
 
   window.DongboFeishuTeam = { mount, request, beijingCalendarDate, useDateRange, useVisibleRefresh };

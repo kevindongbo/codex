@@ -198,7 +198,7 @@ class TaskView(TeamView):
             params['fresh'] = '1'
         if request.query_params.get('evidence') == '1':
             params['evidence'] = '1'
-        key = self.cache_key('tasks:ledger-v3')
+        key = self.cache_key('tasks:ledger-v4')
         snapshot = read_cache(key)
         result = bridge('task-person' if self.person_detail else 'task-overview', params=params, snapshot=snapshot)
         if result.get('changed', snapshot is None):
@@ -215,7 +215,7 @@ class AttendanceView(TeamView):
             raise ValidationError('考勤结束日期不能晚于北京时间今天')
         if (end - start).days >= 93:
             raise ValidationError('考勤一次最多查询 93 天，请缩小区间')
-        key = self.cache_key(f"attendance:daily-v3:{dates['from']}:{dates['to']}")
+        key = self.cache_key(f"attendance:daily-v4:{dates['from']}:{dates['to']}")
         force = request.query_params.get('fresh') == '1'
         result = None if force else read_cache(key)
         if result is None:

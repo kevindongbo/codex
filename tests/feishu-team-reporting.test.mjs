@@ -70,9 +70,18 @@ test('team lateness and personal delivery use separate evidence within the deadl
   assert.equal(simultaneous.people.find(person => person.id === first.id).lateDone, 1)
   assert.equal(simultaneous.people.find(person => person.id === second.id).overdueOpen, 1)
   assert.equal(simultaneous.people.find(person => person.id === first.id).overdue, 1)
+  const stillOpen = buildTaskReport([teamStillOpen], { ...scope, id: second.id }, asOf)
+  assert.equal(stillOpen.person.overdue, 1)
+  assert.equal(stillOpen.person.incomplete, 1)
+  assert.equal(stillOpen.groups.overdueOpen[0].completedAt, 0)
+  assert.equal(stillOpen.daily.find(day => day.date === '2026-12-06').overdue, 1)
+  const afterClick = buildTaskReport([late], { ...scope, id: second.id }, asOf)
+  assert.equal(afterClick.person.overdue, 1)
+  assert.equal(afterClick.person.incomplete, 0)
+  assert.equal(afterClick.groups.lateDone[0].completedAt, after)
 })
 
-test('all-day deadlines use Beijing day end and or-sign candidates do not inherit someone else’s result', () => {
+test('all-day deadlines use Beijing day end and or-sign applies the same deadline to every assignee', () => {
   assert.equal(beijingDay(Date.parse('2026-12-06T16:00:00Z')), '2026-12-07')
   assert.deepEqual(calendarDays('2026-12-05', '2026-12-07'), ['2026-12-05', '2026-12-06', '2026-12-07'])
   const allDay = normalizeTask(taskRecord('全天', {
@@ -83,16 +92,49 @@ test('all-day deadlines use Beijing day end and or-sign candidates do not inheri
     '负责人': [first],
   }), asOf)
   assert.equal(memberOutcome(allDay, first.id, asOf).status, 'onTime')
+  const soloLate = { ...allDay, completedAt: at('2026-12-07'), ledgerTimes: { [first.id]: 0 } }
+  assert.equal(memberOutcome(soloLate, first.id, asOf).status, 'lateDone')
+  assert.equal(memberOutcome({ ...soloLate, done: false, completedAt: 0 }, first.id, asOf).status, 'overdueOpen')
   assert.equal(memberOutcome({ ...allDay, completedAt: at('2026-12-07') }, first.id, asOf).status, 'lateDone')
   assert.equal(memberOutcome({ ...allDay, allDay: false }, first.id, asOf).status, 'lateDone')
 
   const shared = normalizeTask(taskRecord('或签', { '任务完成方式': '或签' }), asOf)
-  assert.equal(memberOutcome(shared, first.id, asOf), null)
-  assert.equal(buildTaskReport([shared], {}, asOf).company.overdueOpen, 1)
+  const open = buildTaskReport([shared], {}, asOf)
+  assert.equal(open.company.overdueOpen, 1)
+  assert.equal(open.people.length, 2)
+  assert.ok(open.people.every(person => person.overdue === 1 && person.overdueOpen === 1))
   const closed = { ...shared, done: true, completedAt: after, finishers: [second] }
-  assert.equal(memberOutcome(closed, first.id, asOf), null)
+  assert.equal(memberOutcome(closed, first.id, asOf).status, 'lateDone')
   assert.equal(memberOutcome(closed, second.id, asOf).status, 'lateDone')
-  assert.equal(memberOutcome({ ...closed, finishers: [] }, second.id, asOf), null)
+  assert.equal(memberOutcome({ ...closed, finishers: [] }, second.id, asOf).evidence, 'shared')
+  const teamOnTime = buildTaskReport([{ ...closed, completedAt: before }], {}, asOf)
+  assert.equal(teamOnTime.company.onTime, 1)
+  assert.ok(teamOnTime.people.every(person => person.onTime === 1 && person.overdue === 0))
+})
+
+test('member ledger times include explicit uncompleted members and ignore unrelated or contradictory rows', () => {
+  const task = normalizeTask(taskRecord('会签新记录', {
+    '任务链接': 'https://applink.feishu.cn/client/todo/detail?guid=' + taskGuid,
+    '个人完成记录': JSON.stringify([
+      { open_id: first.id, completed_at: String(before) },
+      { open_id: second.id, completed_at: '0' },
+      { id: 'unrelated', completed_at: after },
+    ]),
+    '任务完成状态': true,
+    '完成时间': after,
+  }), asOf)
+  assert.equal(task.guid, taskGuid)
+  assert.equal(task.ledgerTimes.unrelated, undefined)
+  assert.equal(memberOutcome(task, first.id, asOf).status, 'onTime')
+  const pastDue = buildTaskReport([task], { id: second.id }, asOf)
+  assert.equal(pastDue.person.overdue, 1)
+  assert.equal(pastDue.groups.overdueOpen[0].completedAt, 0)
+  const conflicting = normalizeTask(taskRecord('冲突记录', {
+    '个人完成记录': JSON.stringify([
+      { id: first.id, completed_at: before }, { id: first.id, completed_at: after },
+    ]),
+  }), asOf)
+  assert.equal(conflicting.ledgerTimes[first.id], undefined)
 })
 
 function withSyntheticEnv(t, names) {
@@ -162,6 +204,32 @@ test('task overview and filters load before native detail requests and share the
   const updated = await taskStats('task-overview', {}, result.snapshot)
   assert.equal(updated.body.people.find(person => person.id === second.id).overdueOpen, 1)
   assert.equal(requests.length, count)
+})
+
+test('a newer authorized native record reconciles member clicks while the copied ledger lags', async t => {
+  withSyntheticEnv(t, ['FEISHU_APP_ID', 'FEISHU_APP_SECRET', 'FEISHU_TASKSTATS_APP_TOKEN', 'FEISHU_TASKSTATS_TABLE_ID'])
+  t.mock.method(globalThis, 'fetch', async input => {
+    const path = new URL(input).pathname
+    if (path.includes('/auth/')) return Response.json({ code: 0, tenant_access_token: 'fixture' })
+    if (path.endsWith('/records')) return Response.json({ code: 0, data: { items: [taskRecord('镜像未更新', {
+      '任务 GUID': taskGuid, '更新时间': before, '任务已完成人员': [first],
+    })] } })
+    assert.ok(path.endsWith('/' + taskGuid))
+    return Response.json({ code: 0, data: { task: {
+      guid: taskGuid, mode: 1, due: { timestamp: String(due), is_all_day: false },
+      completed_at: String(after), updated_at: String(after),
+      members: [first, second].map(person => ({ ...person, role: 'assignee' })),
+      assignee_related: [{ id: first.id, completed_at: String(before) }, { id: second.id, completed_at: String(after) }],
+    } } })
+  })
+  const firstRead = await taskStats('task-overview', {})
+  assert.equal(firstRead.body.company.done, 0)
+  const synced = await taskStats('task-person', { id: first.id, evidence: '1' }, firstRead.snapshot)
+  assert.equal(synced.body.person.onTime, 1)
+  assert.equal(synced.body.groups.onTime[0].completedAt, before)
+  const latePerson = await taskStats('task-person', { id: second.id }, synced.snapshot)
+  assert.equal(latePerson.body.person.overdue, 1)
+  assert.equal(latePerson.body.groups.lateDone[0].completedAt, after)
 })
 
 const people = new Map([['fixture', { name: '示例员工', department: '示例部门' }]])

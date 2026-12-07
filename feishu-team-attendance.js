@@ -868,6 +868,7 @@ var __attendanceBoard = (function () {
     var today = (options && options.today) || todayIso();
     var liveFacts = options && options.liveFacts;
     var live = Array.isArray(liveFacts);
+    var personKeys = (options && options.personKeys) || [];
     var observedAt = Date.parse((options && options.pulledAt) || '') || Date.now();
     var liveColumns = {
       dates: columns.dates.filter(function (item) { return item.date <= today; }),
@@ -893,7 +894,7 @@ var __attendanceBoard = (function () {
         today: today,
         live: live,
         observedAt: observedAt,
-      }, live ? liveFacts[row - header.subRow - 1] || {} : null, row));
+      }, live ? liveFacts[row - header.subRow - 1] || {} : null, personKeys[row - header.subRow - 1] || row));
     }
     if (!people.length) throw new Error('ATT_NO_PEOPLE');
 
@@ -1590,9 +1591,10 @@ var __attendanceBoard = (function () {
     '.' + PREFIX + '-num{text-align:right;font-variant-numeric:tabular-nums;}',
     '.' + PREFIX + '-table th.' + PREFIX + '-num .' + PREFIX + '-sort{width:100%;justify-content:flex-end;}',
     '.' + PREFIX + '-namecell{display:flex;align-items:center;gap:6px;}',
-    '.' + PREFIX + '-caret{display:flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:none;border-radius:5px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;flex:none;transition:transform .15s ease,background .12s ease;}',
+    '.' + PREFIX + '-caret{display:flex;align-items:center;gap:8px;text-align:left;width:100%;min-height:34px;padding:3px 6px;border:none;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;font:inherit;}',
     '.' + PREFIX + '-caret:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary) 8%,transparent);color:var(--dsw-alias-label-primary);}',
-    '.' + PREFIX + '-caret.is-open{transform:rotate(90deg);}',
+    '.' + PREFIX + '-caret svg{flex:none;transition:transform .15s ease;}',
+    '.' + PREFIX + '-caret.is-open svg{transform:rotate(90deg);}',
     '.' + PREFIX + '-caret:focus-visible{outline:2px solid color-mix(in srgb,var(--dsw-alias-brand-primary) 55%,transparent);outline-offset:1px;}',
     '.' + PREFIX + '-person{font-weight:500;max-width:132px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-block;vertical-align:middle;}',
     '.' + PREFIX + '-rate{display:flex;align-items:center;gap:8px;justify-content:flex-end;}',
@@ -1972,12 +1974,12 @@ var __attendanceBoard = (function () {
             sheetName: 'Feishu',
             matrix: body.matrix,
             facts: body.facts,
+            personKeys: body.personKeys,
             coverage: meta,
             source: 'feishu',
             rangeKey: (meta.from || syncFrom) + '~' + (meta.to || syncTo),
             pulledAt: meta.pulledAt || null,
           });
-          if (!report || report.rangeKey !== syncKey) setExpanded({});
           setShare(null);
         }).catch(function (err) {
           if (!isCurrent()) return;
@@ -2049,20 +2051,11 @@ var __attendanceBoard = (function () {
         });
       }
 
-      function toggleRow(name) {
+      function toggleRow(key) {
         setExpanded(function (current) {
-          if (current[name]) {
-            var closed = {};
-            Object.keys(current).forEach(function (key) {
-              if (key !== name && current[key]) closed[key] = true;
-            });
-            return closed;
-          }
-          var next = {};
-          Object.keys(current).forEach(function (key) {
-            if (current[key]) next[key] = true;
-          });
-          next[name] = true;
+          var next = Object.assign({}, current);
+          if (current[key]) delete next[key];
+          else next[key] = true;
           return next;
         });
       }
@@ -2099,6 +2092,7 @@ var __attendanceBoard = (function () {
             today: rangeState.today,
             pulledAt: report.pulledAt,
             liveFacts: report.facts,
+            personKeys: report.personKeys,
           }));
         } catch (err) {
           layoutError = err;
@@ -2167,6 +2161,7 @@ var __attendanceBoard = (function () {
 
       function renderRow(person) {
         var isOpen = !!expanded[person.rowKey];
+        var detailId = PREFIX + '-person-' + person.rowKey;
         var noSettledDays = isFeishu && person.days.every(function (day) { return day.coverage !== 'reported'; });
         var rate = person.rate;
         var barClass = PREFIX + '-bar-fill';
@@ -2185,10 +2180,12 @@ var __attendanceBoard = (function () {
                 type: 'button',
                 className: PREFIX + '-caret' + (isOpen ? ' is-open' : ''),
                 'aria-expanded': isOpen ? 'true' : 'false',
+                'aria-controls': isOpen ? detailId : undefined,
                 'aria-label': t('col.detail') + '：' + person.name,
+                title: isOpen ? '收起每日明细' : '展开每日明细',
                 onClick: function () { toggleRow(person.rowKey); },
-              }, React.createElement(ChevronIcon)),
-              React.createElement('span', { className: PREFIX + '-person' }, person.name))),
+              }, React.createElement(ChevronIcon),
+                React.createElement('span', { className: PREFIX + '-person' }, person.name)))),
           React.createElement('td', null,
             React.createElement('span', { className: PREFIX + '-dept' }, person.department || '—')),
           React.createElement('td', { className: PREFIX + '-num' }, noSettledDays ? '—' : presentText(person)),
@@ -2219,7 +2216,7 @@ var __attendanceBoard = (function () {
 
         if (!isOpen) return React.createElement(React.Fragment, { key: person.rowKey + '-wrap' }, row);
 
-        var detail = React.createElement('tr', { key: person.rowKey + '-detail' },
+        var detail = React.createElement('tr', { id: detailId, key: person.rowKey + '-detail' },
           React.createElement('td', { colSpan: moreColumns ? 11 : 7, className: PREFIX + '-detailcell' },
             React.createElement('div', { className: PREFIX + '-detailbox' },
               React.createElement('div', { className: PREFIX + '-detailhead' },

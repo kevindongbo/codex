@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { beijingDayStart, calendarDays, DAY_MS } from './report_dates.mjs'
 
 // Adapted from kevindongbo/deekpseek-FSZY, attendance-board/index.js.
@@ -259,7 +260,9 @@ export function buildMatrix(tasks, options = {}) {
   const header = ['姓名', '部门', ...headings.flatMap(label => days.map((_, index) => index ? '' : label))]
   const matrix = [header, ['', '', ...headings.flatMap(() => labels)]]
   const facts = []
-  for (const person of people.values()) {
+  const personKeys = []
+  for (const [id, person] of people) {
+    personKeys.push(createHash('sha256').update(String(id)).digest('hex').slice(0, 24))
     const lookup = {}
     for (const [day, data] of person.days) {
       if (!data.hasResult && !data.upstreamPending && !data.scheduled.length && !data.results.size) continue
@@ -285,7 +288,7 @@ export function buildMatrix(tasks, options = {}) {
   }
   const coveredDays = [...returnedDays].sort((a, b) => a - b).map(dayIso)
   return {
-    matrix, facts,
+    matrix, facts, personKeys,
     meta: {
       days: labels,
       coveredDays,
