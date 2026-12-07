@@ -33,9 +33,8 @@
     return new Date(year, month - 1, day);
   }
 
-  function isoDate(date) {
-    const pad = value => String(value).padStart(2, '0');
-    return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate());
+  function isoDate(year, month, day) {
+    return new Date(Date.UTC(year, month, day)).toISOString().slice(0, 10);
   }
 
   function useDateRange() {
@@ -49,10 +48,10 @@
     }, []);
     const [year, month] = today.split('-').map(Number);
     const range = preset === 'custom' ? custom : preset === 'all' ? { from: '', to: '' }
-      : preset === 'lastMonth' ? { from: isoDate(new Date(year, month - 2, 1)), to: isoDate(new Date(year, month - 1, 0)) }
+      : preset === 'lastMonth' ? { from: isoDate(year, month - 2, 1), to: isoDate(year, month - 1, 0) }
       : { from: today.slice(0, 7) + '-01', to: today };
-    function change(key, value) {
-      setCustom({ ...range, [key]: value });
+    function change(key, value, base = range) {
+      setCustom({ ...base, [key]: value });
       setPreset('custom');
     }
     return { range, today, preset, setPreset, change };

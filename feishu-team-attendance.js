@@ -1655,7 +1655,7 @@ var __attendanceBoard = (function () {
     '.' + PREFIX + '-trend-head{display:flex;align-items:baseline;justify-content:space-between;gap:4px 10px;flex-wrap:wrap;margin-bottom:9px;}',
     '.' + PREFIX + '-trend-title{margin:0;font-size:15px;font-weight:650;color:var(--navy-strong);}',
     '.' + PREFIX + '-trend-sub{font-size:12px;color:var(--dsw-alias-label-secondary);}',
-    '.' + PREFIX + '-trend-bars{display:flex;align-items:flex-end;gap:6px;padding-top:4px;}',
+    '.' + PREFIX + '-trend-bars{display:grid;grid-template-columns:repeat(auto-fit,minmax(clamp(48px,6%,72px),1fr));align-items:start;gap:14px 6px;padding:4px 0 0;margin:0;list-style:none;}',
     '.' + PREFIX + '-trend-col{position:relative;}',
     '.' + PREFIX + '-trend-col:hover{ z-index:4;}',
     '.' + PREFIX + '-trend-tip{position:absolute;left:50%;bottom:100%;transform:translate(-50%,-2px);display:flex;flex-direction:column;gap:1px;padding:6px 9px;border-radius:8px;background:color-mix(in srgb,var(--dsw-alias-label-primary) 92%,transparent);color:var(--dsw-alias-bg-layer-1);font-size:11px;line-height:1.35;white-space:nowrap;opacity:0;pointer-events:none;transition:opacity .12s ease,transform .12s ease;box-shadow:0 8px 20px rgba(0,0,0,.18);z-index:5;}',
@@ -1667,7 +1667,7 @@ var __attendanceBoard = (function () {
     '.' + PREFIX + '-trend-col:first-child:hover .' + PREFIX + '-trend-tip{transform:translate(0,-8px);}',
     '.' + PREFIX + '-trend-col:last-child .' + PREFIX + '-trend-tip{left:auto;right:0;transform:translate(0,-2px);}',
     '.' + PREFIX + '-trend-col:last-child:hover .' + PREFIX + '-trend-tip{transform:translate(0,-8px);}',
-    '.' + PREFIX + '-trend-col{flex:1 1 0;min-width:0;display:flex;flex-direction:column;align-items:center;gap:4px;}',
+    '.' + PREFIX + '-trend-col{min-width:0;display:flex;flex-direction:column;align-items:center;gap:4px;}',
     '.' + PREFIX + '-trend-track{width:100%;max-width:28px;flex:0 0 38px;display:flex;align-items:flex-end;border-radius:5px;background:#edf2f5;overflow:hidden;}',
     '.' + PREFIX + '-trend-bar{width:100%;border-radius:5px 5px 0 0;background:var(--dsw-alias-brand-primary);min-height:3px;}',
     '.' + PREFIX + '-trend-bar.is-good{background:var(--dsw-alias-state-success-primary);}',
@@ -1688,7 +1688,7 @@ var __attendanceBoard = (function () {
     '.' + PREFIX + '-row.is-issue td:first-child{box-shadow:inset 2px 0 0 #d29c59;}',
     '.' + PREFIX + '-row.is-bad td:first-child{box-shadow:inset 2px 0 0 #c67168;}',
     '@media (max-width:900px){.' + PREFIX + '-overview{grid-template-columns:1fr;}}',
-    '@media (max-width:640px){.' + PREFIX + '-title{font-size:20px;}.' + PREFIX + '-input[type=search]{width:122px;}.' + PREFIX + '-input[type=date]{width:122px;}.' + PREFIX + '-trend-bars{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));align-items:start;gap:9px 4px;}}',
+    '@media (max-width:640px){.' + PREFIX + '-title{font-size:20px;}.' + PREFIX + '-input[type=search]{width:122px;}.' + PREFIX + '-input[type=date]{width:122px;}}',
   ].join('\n');
 
   /* --------------------------------------------------------------- icons */
@@ -2408,22 +2408,22 @@ var __attendanceBoard = (function () {
               miniCard(t('stat.absence'), formatDays(analysis.stats.absenceDays), analysis.stats.absenceDays > 0 ? 'warn' : '', 'absence'),
               miniCard(t('stat.abnormal'), String(analysis.stats.abnormalPeople), analysis.stats.abnormalPeople > 0 ? 'bad' : 'good', 'abnormal'))),
           (function () {
-            var trendDays = (analysis.daily || []).slice(-14);
-            if (trendDays.length <= 1) return null;
-            return React.createElement('div', { className: PREFIX + '-card ' + PREFIX + '-trend' },
+            var trendDays = analysis.daily || [];
+            if (trendDays.length === 0) return null;
+            return React.createElement('section', { className: PREFIX + '-card ' + PREFIX + '-trend', 'aria-labelledby': 'feishu-attendance-trend' },
               React.createElement('div', { className: PREFIX + '-trend-head' },
-                React.createElement('h2', { className: PREFIX + '-trend-title' }, t('trend.title')),
+                React.createElement('h2', { id: 'feishu-attendance-trend', className: PREFIX + '-trend-title' }, t('trend.title')),
                 React.createElement('span', { className: PREFIX + '-trend-sub' }, t('trend.sub'))),
-              React.createElement('div', { className: PREFIX + '-trend-bars' },
+              React.createElement('ol', { className: PREFIX + '-trend-bars' },
                 trendDays.map(function (day) {
                   var percent = day.rate == null ? null : Math.round(day.rate * 100);
                   var note = day.liveToday ? (day.clocked ? '已打卡 ' + day.clocked + ' 人' : '') :
                     !day.coverage ? '飞书未返回' : percent == null ? '无核算记录' : percent + '%';
                   var tone = percent >= 90 ? ' is-good' : percent >= 60 ? '' : percent >= 40 ? ' is-mid' : ' is-low';
-                  return React.createElement('div', {
+                  return React.createElement('li', {
                     key: day.date,
                     className: PREFIX + '-trend-col',
-                    title: day.monthDay + ' · ' + note,
+                    title: day.date + (note ? ' · ' + note : ''),
                   },
                   React.createElement('div', { className: PREFIX + '-trend-tip' },
                     React.createElement('span', { className: PREFIX + '-trend-tip-day' },
@@ -2436,7 +2436,7 @@ var __attendanceBoard = (function () {
                       className: PREFIX + '-trend-bar' + tone,
                       style: { height: Math.max(4, Math.min(100, percent)) + '%' },
                     })),
-                  React.createElement('span', { className: PREFIX + '-trend-label' }, day.monthDay.slice(3)),
+                  React.createElement('time', { className: PREFIX + '-trend-label', dateTime: day.date }, day.monthDay),
                   React.createElement('small', { className: PREFIX + '-trend-label' }, note || '\u00a0'));
                 })));
           })(),

@@ -611,10 +611,16 @@ function __taskStats() {
     };
   }
 
+  function reportScope(params, period) {
+    if (!period?.from || !period.to) return params;
+    return { ...params, from: period.from, to: period.to, preset: 'custom' };
+  }
+
   async function readCompletionDetails(path, params, initial, active, update) {
+    const reading = reportScope(params, initial.window);
     let data = initial;
     for (let batch = 0; batch < 4 && data.evidence?.more && active() && !document.hidden; batch++) {
-      data = await request(path, { ...params, evidence: '1' });
+      data = await request(path, { ...reading, evidence: '1' });
       if (active()) update(data);
     }
   }
@@ -846,8 +852,7 @@ function __taskStats() {
       const fresh = force.current;
       force.current = false;
       function show(data) {
-        const effective = { ...scope, ...data.window };
-        setResult({ data, scopeKey: JSON.stringify(effective) });
+        setResult({ data, scopeKey });
       }
       request('tasks', { ...scope, fresh: fresh ? '1' : '0' }).then(data => {
         if (!active) return;
@@ -881,6 +886,7 @@ function __taskStats() {
 
     const data = result?.scopeKey === scopeKey ? result.data : null;
     const { company = {}, people = [], daily, evidence = {}, source = {} } = data || {};
+    const displayedRange = data?.window || range;
     useEffect(() => {
       if (data && person && !people.some(row => row.id === person)) setPerson('');
     }, [data, person]);
@@ -898,7 +904,7 @@ function __taskStats() {
     function detail(row, tab) {
       returnPosition.current = window.scrollY;
       const query = new URLSearchParams({
-        ...scope, tab, as_of: source.asOf || '', read_at: source.readAt || '',
+        ...reportScope(scope, data?.window), tab, as_of: source.asOf || '', read_at: source.readAt || '',
       });
       window.location.hash = memberRoute + encodeURIComponent(row.id) + '?' + query;
     }
@@ -916,15 +922,15 @@ function __taskStats() {
           h('span', { className: 'dsh-ts-mark', 'aria-hidden': true }, h('i'), h('i'), h('i')),
           h('div', null, h('h1', null, '任务统计'), h('p', null, '团队交付与个人完成度'))),
         h('div', { className: 'dsh-ts-meta', role: 'status' },
-          loading ? '正在同步任务台账…' : source.readAt ? '最近读取 ' + inputDate(source.readAt) : '',
+          loading && data ? '正在同步任务台账…' : source.readAt ? '最近读取 ' + inputDate(source.readAt) : '',
           source.lastSyncedAt ? ' · 台账最近更新 ' + inputDate(source.lastSyncedAt) : '')),
       h('div', { className: 'dsh-ts-toolbar' },
         h('div', { className: 'dsh-ts-range' },
           [['thisMonth', '本月'], ['lastMonth', '上月'], ['all', '全部']].map(([key, label]) =>
             h('button', { key, type: 'button', 'aria-pressed': preset === key, onClick: () => setPreset(key) }, label))),
         h('div', { className: 'dsh-ts-filter' },
-          h('label', null, '开始', h('input', { type: 'date', value: range.from, max: range.to || undefined, onChange: event => change('from', event.target.value) })),
-          h('label', null, '结束', h('input', { type: 'date', value: range.to, min: range.from || undefined, onChange: event => change('to', event.target.value) })),
+          h('label', null, '开始', h('input', { type: 'date', value: displayedRange.from, max: displayedRange.to || undefined, onChange: event => change('from', event.target.value, displayedRange) })),
+          h('label', null, '结束', h('input', { type: 'date', value: displayedRange.to, min: displayedRange.from || undefined, onChange: event => change('to', event.target.value, displayedRange) })),
           h('label', null, '类型', h('select', { 'aria-label': '类型', value: group, onChange: event => { setPerson(''); setGroup(event.target.value); } },
             ['', '公司任务', '部门任务', '单个成员任务'].map(value => h('option', { value, key: value }, value || '全部类型')))),
           h('label', null, '人员', h('select', { 'aria-label': '人员', value: person, onChange: event => setPerson(event.target.value) },
@@ -933,7 +939,10 @@ function __taskStats() {
         h('button', { className: 'dsh-ts-refresh', type: 'button', disabled: loading || !valid, onClick: refreshNow }, '刷新')),
       !valid ? h('div', { className: 'dsh-ts-muted-panel', role: 'status' }, '请选择完整且有效的起止日期。') : null,
       error && valid ? h(ErrorNotice, { message: error + (data ? '。当前显示上次读取的数据。' : ''), onRetry: refreshNow }) : null,
+      valid && !data && !error ? h('p', { className: 'dsh-ts-muted-panel', role: 'status' }, '正在读取所选区间的任务…') : null,
       data && valid ? h(React.Fragment, null,
+        company.total === 0 ? h('p', { className: 'dsh-ts-muted-panel', role: 'status' },
+          '此区间没有符合条件的任务。有截止日期的任务按截止日期统计，其余按创建日期统计。') : null,
         h('div', { className: 'dsh-ts-kpis', 'aria-label': '团队任务汇总' },
           [['total', '团队任务'], ['onTime', '团队按时完成'], ['lateDone', '团队逾期完成'], ['overdueOpen', '团队未完成逾期']].map(([key, label]) =>
             h('div', { className: 'dsh-ts-kpi ' + (tones[key] || ''), key },

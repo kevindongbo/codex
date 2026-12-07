@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import worker from '../../dist/server/index.js';
 import { buildMatrix } from '../../backend/apps/erp/feishu_node/attendance.mjs';
+import { calendarDays } from '../../backend/apps/erp/feishu_node/report_dates.mjs';
+import { buildTaskReport, normalizeTask } from '../../backend/apps/erp/feishu_node/tasks.mjs';
 
 const require = process.env.CODEX_NODE_MODULES
   ? createRequire(pathToFileURL(join(process.env.CODEX_NODE_MODULES, 'package.json')))
@@ -20,7 +22,10 @@ await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const edge = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const browser = await chromium.launch({ executablePath: process.env.BROWSER_EXECUTABLE || (existsSync(edge) ? edge : undefined) });
 try {
-  const page = await browser.newPage({ viewport: { width: 1440, height: 850 } });
+  const page = await browser.newPage({
+    viewport: { width: 1440, height: 850 },
+    timezoneId: process.env.CODEX_TEST_TIMEZONE || 'America/Los_Angeles',
+  });
   const errors = [];
   page.setDefaultTimeout(8000);
   page.on('pageerror', error => errors.push(error.message));
@@ -36,6 +41,18 @@ try {
   let failTasks = true;
   const uploadCalls = [];
   const attendanceCalls = [];
+  const previousMonthRequests = [];
+  const november = { from: '2026-11-01', to: '2026-11-30' };
+  const novemberPerson = { id: 'november-fixture', name: '上月样例员工' };
+  const historicalTasks = ['2026-10-31', november.from, november.to, '2026-12-01'].map(date => normalizeTask({
+    record_id: date,
+    fields: {
+      '任务标题': date + ' 到期任务',
+      '截止时间': Date.parse(date + 'T17:00:00+08:00'),
+      '负责人': [novemberPerson],
+      '自定义分组': '部门任务',
+    },
+  }, serverNow));
   const person = {
     id: 'fixture', name: '任务样例员工', total: 4, done: 3, onTime: 1, lateDone: 1,
     completed: 1, incomplete: 1, overdue: 2, overdueOpen: 1, overdueRate: 66.70000000002,
@@ -69,6 +86,7 @@ try {
     user_id: 'layout-fixture-' + index,
     employee_name: '演示成员 ' + String(index + 1).padStart(2, '0'),
   })));
+  punches.push({ ...punches[1], day: 20261101 }, { ...punches[1], day: 20261130 });
   const source = { recordCount: 2, readAt: serverNow - 1000, asOf: serverNow };
   await page.route('**/api/**', async route => {
     const url = new URL(route.request().url());
@@ -76,14 +94,26 @@ try {
     if (path === '/api/feishu-team/tasks/' && failTasks) {
       return route.fulfill({ status: 502, json: { detail: '测试：无法连接飞书' } });
     }
+    if (path === '/api/feishu-team/tasks/' && url.searchParams.get('preset') === 'lastMonth') {
+      previousMonthRequests.push([url.searchParams.get('from'), url.searchParams.get('to')]);
+      const report = buildTaskReport(historicalTasks, { ...november, group: url.searchParams.get('group') }, serverNow);
+      return route.fulfill({ json: { ...report, source, today, serverNow: currentServerTime } });
+    }
     if (path === '/api/feishu-team/attendance/') {
       const range = Object.fromEntries(url.searchParams);
       attendanceCalls.push(range);
-      const data = buildMatrix(punches, range.preset === 'thisMonth' ? { from: '2026-12-01', to: today } : range);
+      const dates = range.preset === 'thisMonth' ? { from: '2026-12-01', to: today } : range.preset === 'lastMonth' ? november : range;
+      const data = buildMatrix(punches, dates);
       return route.fulfill({ json: { ok: true, ...data, today, serverNow: currentServerTime,
         meta: { ...data.meta, pulledAt: new Date(currentServerTime).toISOString() } } });
     }
     if (path === '/api/feishu-team/tasks/person/') {
+      if (url.searchParams.get('id') === novemberPerson.id) {
+        assert.deepEqual([url.searchParams.get('from'), url.searchParams.get('to')], [november.from, november.to]);
+        assert.equal(url.searchParams.get('preset'), 'custom');
+        const report = buildTaskReport(historicalTasks, { ...november, id: novemberPerson.id }, serverNow);
+        return route.fulfill({ json: { ...report, source, today, serverNow: currentServerTime } });
+      }
       const all = url.searchParams.get('preset') === 'all';
       if (!all) {
         assert.equal(url.searchParams.get('from'), '2026-12-01');
@@ -151,6 +181,38 @@ try {
   await tasks.getByRole('button', { name: '返回团队统计' }).click();
   await tasks.getByRole('heading', { name: '人员完成度排行' }).waitFor();
   assert.equal(await tasks.getByLabel('类型', { exact: true }).inputValue(), '部门任务');
+  const novemberRow = tasks.getByRole('button', { name: '上月样例员工 负责事项 2', exact: true });
+  await tasks.getByRole('button', { name: '上月', exact: true }).click();
+  await novemberRow.waitFor();
+  assert.deepEqual(previousMonthRequests.at(-1), [november.from, november.to]);
+  await tasks.getByRole('button', { name: '本月', exact: true }).click();
+  await lateCount.waitFor();
+  // A client can have stale dates until it has received the canonical window.
+  await page.evaluate(() => {
+    const useDateRange = window.DongboFeishuTeam.useDateRange;
+    window.DongboFeishuTeam.useDateRange = () => {
+      const state = useDateRange();
+      return state.preset === 'lastMonth' ? { ...state, range: { from: '2026-10-31', to: '2026-11-29' } } : state;
+    };
+    window.restoreReportDateFixture = () => { window.DongboFeishuTeam.useDateRange = useDateRange; };
+  });
+  await tasks.getByRole('button', { name: '上月', exact: true }).click();
+  await novemberRow.waitFor();
+  assert.deepEqual(previousMonthRequests.at(-1), ['2026-10-31', '2026-11-29']);
+  assert.equal(await tasks.getByLabel('开始', { exact: true }).inputValue(), november.from);
+  assert.equal(await tasks.getByLabel('结束', { exact: true }).inputValue(), november.to);
+  await novemberRow.click();
+  await tasks.getByRole('heading', { name: november.from + ' 到期任务' }).waitFor();
+  await tasks.getByRole('heading', { name: november.to + ' 到期任务' }).waitFor();
+  assert.equal(await tasks.getByRole('heading', { name: '2026-10-31 到期任务' }).count(), 0);
+  await tasks.getByRole('button', { name: '返回团队统计' }).click();
+  await novemberRow.waitFor();
+  await tasks.getByLabel('类型', { exact: true }).selectOption('公司任务');
+  await tasks.getByText('此区间没有符合条件的任务。', { exact: false }).waitFor();
+  await page.evaluate(() => {
+    window.restoreReportDateFixture();
+    delete window.restoreReportDateFixture;
+  });
   await page.locator('[data-feishu-tab="attendance"]').click();
   const workspace = page.locator('#feishuTeamRoot');
   await workspace.getByRole('heading',{name:'考勤统计',exact:true}).waitFor().catch(async error => {
@@ -224,8 +286,24 @@ try {
   assert.equal(await peopleTable.getByRole('columnheader').count(), 11);
   assert.ok(await peopleTable.evaluate(table => table.scrollWidth > table.clientWidth));
   assert.equal(await peopleTable.evaluate(table => table.scrollHeight - table.clientHeight), 0);
+  const trend = workspace.getByRole('region', { name: '每日出勤', exact: true });
+  const dateLabels = () => trend.locator('time').evaluateAll(items => items.map(item => item.dateTime));
+  await workspace.getByRole('button', { name: '上月', exact: true }).click();
+  await trend.locator('time[datetime="2026-11-30"]').waitFor();
+  assert.deepEqual(await dateLabels(), calendarDays(november.from, november.to));
+  assert.deepEqual(attendanceCalls.at(-1), { ...november, preset: 'lastMonth', fresh: '0' });
+  assert.match(await trend.locator('li').nth(1).innerText(), /11-02.*飞书未返回/s);
+  assert.equal(await trend.evaluate(chart => chart.scrollWidth - chart.clientWidth), 0);
+  await workspace.getByLabel('考勤开始日期').fill('2026-11-29');
+  await workspace.getByLabel('考勤结束日期').fill('2026-12-02');
+  await trend.locator('time[datetime="2026-12-02"]').waitFor();
+  assert.deepEqual(await dateLabels(), calendarDays('2026-11-29', '2026-12-02'));
+  await workspace.getByLabel('考勤开始日期').fill(november.to);
+  await workspace.getByLabel('考勤结束日期').fill(november.to);
+  await page.waitForFunction(() => document.querySelectorAll('.dsh-ab-trend time').length === 1);
+  assert.deepEqual(await dateLabels(), [november.to]);
   assert.deepEqual(errors,[]);
-  console.log('PASS Feishu ranking typography, member page, attendance page scrolling, narrow tables, Beijing rollover and publish confirmation');
+  console.log('PASS Feishu task history, canonical dates, full attendance ranges, narrow tables, Beijing rollover and publish confirmation');
 } finally {
   await browser.close();
   await new Promise(resolve => server.close(resolve));
