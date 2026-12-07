@@ -941,15 +941,16 @@ var __attendanceBoard = (function () {
       var present = 0;
       var expected = 0;
       var coverage = 0;
-      var pending = item.date === today;
+      var liveToday = live && item.date === today;
+      var clocked = 0;
       people.forEach(function (person) {
         var day = null;
         for (var i = 0; i < person.days.length; i++) {
           if (person.days[i].date === item.date) { day = person.days[i]; break; }
         }
         if (!day) return;
-        if (day.coverage !== 'unreported') coverage++;
-        if (day.coverage === 'pending') pending = true;
+        if (day.coverage === 'reported') coverage++;
+        if (day.punches.length) clocked++;
         expected += day.accountableDays;
         present += day.attendanceCredit;
       });
@@ -960,7 +961,8 @@ var __attendanceBoard = (function () {
         present: present,
         expected: expected,
         coverage: coverage,
-        pending: pending,
+        liveToday: liveToday,
+        clocked: clocked,
         rate: expected ? present / expected : null,
       };
     });
@@ -1185,9 +1187,28 @@ var __attendanceBoard = (function () {
           return !['missing', 'notClocked', 'absent', 'late', 'early'].includes(token.kind);
         });
       }
-      var stillInProgress = raw.date >= rules.today || (rules.live && fact && (fact.upstreamPending ||
-        (shiftEnd != null && Date.parse(raw.date + 'T00:00:00+08:00') + shiftEnd * 60000 > rules.observedAt)));
-      var coverage = stillInProgress ? 'pending' : rules.live && !fact ? 'unreported' : 'reported';
+      var currentDay = rules.live && raw.date === rules.today;
+      var shiftOpen = rules.live && shiftEnd != null &&
+        Date.parse(raw.date + 'T00:00:00+08:00') + shiftEnd * 60000 > rules.observedAt;
+      var coverage = currentDay ? 'live' : rules.live && !fact ? 'unreported' : 'reported';
+      var absence = false;
+      if (rules.live) {
+        var missingPunch = fact && fact.incompletePunch;
+        var plannedWork = (scheduled && kind !== 'noNeedCheck') || kind === 'absent';
+        absence = !currentDay && !shiftOpen && plannedWork && !punches.length && !effective && leave < 1;
+        tokens = tokens.filter(function (token) {
+          return token.kind !== 'notClocked' && (!(currentDay || shiftOpen) || !['absent', 'missing'].includes(token.kind));
+        });
+        if (currentDay && !punches.length) tokens = [];
+        if (absence && !tokens.some(function (token) { return token.kind === 'absent'; })) {
+          tokens.push({ label: '缺勤', kind: 'absent', detail: '' });
+        } else if (!currentDay && !shiftOpen && missingPunch && punches.length &&
+          !tokens.some(function (token) { return token.kind === 'missing'; })) {
+          tokens.push({ label: '缺卡', kind: 'missing', detail: '' });
+        }
+        if (absence) kind = 'absent';
+        else if (kind !== 'short') kind = classifyDay(tokens);
+      }
 
       var day = {
         date: raw.date,
@@ -1207,7 +1228,7 @@ var __attendanceBoard = (function () {
         crossDay: crossDayExceeded,
         coverage: coverage,
         sourceWorkday: Boolean(fact && (scheduled || fact.hasResult || fact.leave.length || approvedDuty.length)),
-        incomplete: rules.live && !effective && (kind === 'missing' || kind === 'other' || (!tokens.length && !workedMinutes)),
+        attendanceKnown: !shiftOpen && (effective || punches.length > 0 || absence || leave > 0),
         accountableDays: 0,
         attendanceCredit: 0,
         leaveCredit: 0,
@@ -1225,6 +1246,7 @@ var __attendanceBoard = (function () {
       if (abnormal) person.abnormalDays++;
       if (crossDayExceeded) person.crossDayDays++;
       person.leaveDays += leave;
+      if (absence) person.notClocked++;
 
       tokens.forEach(function (token) {
         switch (token.kind) {
@@ -1252,14 +1274,15 @@ var __attendanceBoard = (function () {
     var expectedMinutes = 0;
     person.days.forEach(function (day) {
       var weekday = day.weekdayIndex !== 0 && day.weekdayIndex !== 6;
-      var accountable = rules.live ? weekday && day.sourceWorkday && !day.incomplete
+      var accountable = rules.live ? weekday && day.sourceWorkday && day.attendanceKnown
         : hasSchedule ? day.scheduled : weekday;
       if (day.coverage !== 'reported' || !accountable || day.kind === 'noNeedCheck') return;
       person.workdays++;
-      if (day.present) person.presentWorkdays++;
+      var present = day.present || (rules.live && day.punches.length > 0);
+      if (present) person.presentWorkdays++;
       day.leaveCredit = Math.max(0, Math.min(1, day.leaveDays));
       day.accountableDays = 1 - day.leaveCredit;
-      day.attendanceCredit = day.present ? day.accountableDays : 0;
+      day.attendanceCredit = present ? day.accountableDays : 0;
       person.leaveWorkdays += day.leaveCredit;
       person.accountableDays += day.accountableDays;
       person.attendanceCredit += day.attendanceCredit;
@@ -1442,7 +1465,6 @@ var __attendanceBoard = (function () {
           var label = token.kind === 'other' ? token.label : t('status.' + token.kind);
           return label + (token.detail ? '(' + token.detail + ')' : '');
         });
-        if (day.coverage === 'pending') parts.unshift('待结算');
         if (day.coverage === 'unreported') parts.unshift('飞书未返回记录');
         if (day.kind === 'short') parts.push(t('status.short'));
         if (day.crossDay) parts.push(t('status.crossDay'));
@@ -1647,7 +1669,7 @@ var __attendanceBoard = (function () {
     '.' + PREFIX + '-trend-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:10px;}',
     '.' + PREFIX + '-trend-title{font-size:12px;font-weight:600;}',
     '.' + PREFIX + '-trend-sub{font-size:11px;color:var(--dsw-alias-label-secondary);}',
-    '.' + PREFIX + '-trend-bars{display:flex;align-items:flex-end;gap:6px;height:74px;padding-top:4px;}',
+    '.' + PREFIX + '-trend-bars{display:flex;align-items:flex-end;gap:6px;min-height:84px;padding-top:4px;}',
     '.' + PREFIX + '-trend-col{position:relative;}',
     '.' + PREFIX + '-trend-col:hover{ z-index:4;}',
     '.' + PREFIX + '-trend-tip{position:absolute;left:50%;bottom:100%;transform:translate(-50%,-2px);display:flex;flex-direction:column;gap:1px;padding:6px 9px;border-radius:8px;background:color-mix(in srgb,var(--dsw-alias-label-primary) 92%,transparent);color:var(--dsw-alias-bg-layer-1);font-size:11px;line-height:1.35;white-space:nowrap;opacity:0;pointer-events:none;transition:opacity .12s ease,transform .12s ease;box-shadow:0 8px 20px rgba(0,0,0,.18);z-index:5;}',
@@ -1660,7 +1682,7 @@ var __attendanceBoard = (function () {
     '.' + PREFIX + '-trend-col:last-child .' + PREFIX + '-trend-tip{left:auto;right:0;transform:translate(0,-2px);}',
     '.' + PREFIX + '-trend-col:last-child:hover .' + PREFIX + '-trend-tip{transform:translate(0,-8px);}',
     '.' + PREFIX + '-trend-col{flex:1 1 0;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:6px;height:100%;}',
-    '.' + PREFIX + '-trend-track{width:100%;max-width:30px;height:100%;display:flex;align-items:flex-end;border-radius:6px;background:color-mix(in srgb,var(--dsw-alias-label-secondary) 10%,transparent);overflow:hidden;}',
+    '.' + PREFIX + '-trend-track{width:100%;max-width:30px;flex:0 0 44px;display:flex;align-items:flex-end;border-radius:6px;background:color-mix(in srgb,var(--dsw-alias-label-secondary) 10%,transparent);overflow:hidden;}',
     '.' + PREFIX + '-trend-bar{width:100%;border-radius:6px 6px 0 0;background:var(--dsw-alias-brand-primary);min-height:3px;}',
     '.' + PREFIX + '-trend-bar.is-good{background:var(--dsw-alias-state-success-primary);}',
     '.' + PREFIX + '-trend-bar.is-mid{background:var(--dsw-alias-state-warn-primary);}',
@@ -1869,10 +1891,10 @@ var __attendanceBoard = (function () {
       }, []);
       window.DongboFeishuTeam.useVisibleRefresh(function () {
         if (!busy && !publishing && validRange && (!report || (report.source === 'feishu' &&
-          (report.rangeKey !== syncKey || Date.now() - (Date.parse(report.pulledAt) || 0) >= 60_000)))) {
+          (report.rangeKey !== syncKey || Date.now() - (Date.parse(report.pulledAt) || 0) >= 30_000)))) {
           syncFromFeishu(false);
         }
-      }, !report || report.source === 'feishu');
+      }, !report || report.source === 'feishu', 60_000);
 
       function ingest(file) {
         if (!file || !permissions.importExport) return;
@@ -1931,7 +1953,9 @@ var __attendanceBoard = (function () {
         function isCurrent() { return pendingRef.current === pending && selectedRangeRef.current === pending.key; }
         setSyncing(true);
         setError(null);
-        window.DongboFeishuTeam.request('attendance/?' + new URLSearchParams({ from: syncFrom, to: syncTo, fresh: force ? '1' : '0' })).then(function (body) {
+        window.DongboFeishuTeam.request('attendance/?' + new URLSearchParams({
+          from: syncFrom, to: syncTo, preset: rangeState.preset, fresh: force ? '1' : '0',
+        })).then(function (body) {
           if (!isCurrent()) return;
           if (!body || body.ok !== true) {
             var detail = (body && body.error) || {};
@@ -1950,7 +1974,7 @@ var __attendanceBoard = (function () {
             facts: body.facts,
             coverage: meta,
             source: 'feishu',
-            rangeKey: syncKey,
+            rangeKey: (meta.from || syncFrom) + '~' + (meta.to || syncTo),
             pulledAt: meta.pulledAt || null,
           });
           if (!report || report.rangeKey !== syncKey) setExpanded({});
@@ -2217,8 +2241,8 @@ var __attendanceBoard = (function () {
                     React.createElement('span', { className: PREFIX + '-day-date' }, day.monthDay),
                     React.createElement('span', { className: PREFIX + '-day-week' }, t('weekday.' + day.weekdayIndex))),
                   React.createElement('div', { className: PREFIX + '-day-times' }, times || '\u00a0'),
-                  day.coverage !== 'reported' ? React.createElement('div', { className: PREFIX + '-day-tags' },
-                    React.createElement('span', { className: PREFIX + '-tag' }, day.coverage === 'pending' ? '待结算' : '飞书未返回记录')) :
+                  day.coverage === 'unreported' ? React.createElement('div', { className: PREFIX + '-day-tags' },
+                    React.createElement('span', { className: PREFIX + '-tag' }, '飞书未返回记录')) :
                   day.tokens.length || day.kind === 'short' || day.crossDay ? React.createElement('div', { className: PREFIX + '-day-tags' },
                     day.tokens.map(function (token, index) { return renderTag(token, index); }),
                     day.kind === 'short' ? React.createElement('span', { className: PREFIX + '-tag is-short' }, t('status.short')) : null,
@@ -2425,7 +2449,8 @@ var __attendanceBoard = (function () {
               React.createElement('div', { className: PREFIX + '-trend-bars' },
                 trendDays.map(function (day) {
                   var percent = day.rate == null ? null : Math.round(day.rate * 100);
-                  var note = day.pending ? '待结算' : !day.coverage ? '飞书未返回' : percent == null ? '无核算记录' : percent + '%';
+                  var note = day.liveToday ? (day.clocked ? '已打卡 ' + day.clocked + ' 人' : '') :
+                    !day.coverage ? '飞书未返回' : percent == null ? '无核算记录' : percent + '%';
                   var tone = percent >= 90 ? ' is-good' : percent >= 60 ? '' : percent >= 40 ? ' is-mid' : ' is-low';
                   return React.createElement('div', {
                     key: day.date,
@@ -2444,7 +2469,7 @@ var __attendanceBoard = (function () {
                       style: { height: Math.max(4, Math.min(100, percent)) + '%' },
                     })),
                   React.createElement('span', { className: PREFIX + '-trend-label' }, day.monthDay.slice(3)),
-                  React.createElement('small', { className: PREFIX + '-trend-label' }, note));
+                  React.createElement('small', { className: PREFIX + '-trend-label' }, note || '\u00a0'));
                 })));
           })(),
           React.createElement('div', { className: PREFIX + '-toolbar ' + PREFIX + '-card' },

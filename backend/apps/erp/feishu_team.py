@@ -3,9 +3,8 @@ import json
 import logging
 import os
 import subprocess
-import time
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -46,6 +45,22 @@ def write_cache(key, value, timeout=60):
         cache.set(key, value, timeout=timeout)
     except OSError:
         logger.warning('Feishu report cache could not be written')
+
+
+def save_task_snapshot(key, snapshot):
+    latest = read_cache(key) or {}
+    if latest.get('at', 0) > snapshot.get('at', 0):
+        return
+    if latest.get('at') == snapshot.get('at'):
+        details = {task['id']: task['detail'] for task in latest.get('tasks', []) if task.get('detail')}
+        for task in snapshot.get('tasks', []):
+            saved = details.get(task['id']) or {}
+            current = task.get('detail') or {}
+            priority = (current.get('result') == 'read', current.get('checkedAt', 0))
+            if (saved.get('result') == 'read', saved.get('checkedAt', 0)) > priority:
+                task['detail'] = saved
+        snapshot['detailPausedUntil'] = max(snapshot.get('detailPausedUntil', 0), latest.get('detailPausedUntil', 0))
+    write_cache(key, snapshot, timeout=1800)
 
 
 def runtime_config():
@@ -110,6 +125,21 @@ def date_range(data, *, required=False):
     return {name: value.isoformat() for name, value in days.items()}
 
 
+def report_clock():
+    now = datetime.now(BEIJING)
+    return {'today': now.date().isoformat(), 'serverNow': int(now.timestamp() * 1000)}
+
+
+def report_range(data, today, *, required=False):
+    first = today.replace(day=1)
+    if data.get('preset') == 'thisMonth':
+        return {'from': first.isoformat(), 'to': today.isoformat()}
+    if data.get('preset') == 'lastMonth':
+        last = first - timedelta(days=1)
+        return {'from': last.replace(day=1).isoformat(), 'to': last.isoformat()}
+    return date_range(data, required=required)
+
+
 def publish_permission(request, membership):
     return is_owner(request.user) or bool(
         membership and 'feishu_attendance_publish' in (membership.permissions or [])
@@ -142,7 +172,7 @@ class StatusView(TeamView):
         return Response({
             'importExport': user_has_capability(request.user, self.membership, 'data'),
             'publish': publish_permission(request, self.membership),
-            'serverNow': int(time.time() * 1000),
+            **report_clock(),
         })
 
 
@@ -150,7 +180,8 @@ class TaskView(TeamView):
     person_detail = False
 
     def get(self, request):
-        params = date_range(request.query_params)
+        day = datetime.now(BEIJING).date()
+        params = report_range(request.query_params, day)
         for key in ('person', 'group', 'id'):
             value = request.query_params.get(key, '')
             if len(value) > 160:
@@ -165,29 +196,36 @@ class TaskView(TeamView):
                     params[key] = value
         if request.query_params.get('fresh') == '1':
             params['fresh'] = '1'
-        scope = [params.get(key, '') for key in ('from', 'to', 'group')]
-        key = self.cache_key('tasks:delivery-v2:' + json.dumps(scope))
+        if request.query_params.get('evidence') == '1':
+            params['evidence'] = '1'
+        key = self.cache_key('tasks:ledger-v3')
         snapshot = read_cache(key)
         result = bridge('task-person' if self.person_detail else 'task-overview', params=params, snapshot=snapshot)
         if result.get('changed', snapshot is None):
-            write_cache(key, result['snapshot'], timeout=900)
-        return Response(result['body'])
+            save_task_snapshot(key, result['snapshot'])
+        return Response({**result['body'], **report_clock()})
 
 
 class AttendanceView(TeamView):
     def get(self, request):
-        dates = date_range(request.query_params, required=True)
+        day = datetime.now(BEIJING).date()
+        dates = report_range(request.query_params, day, required=True)
         start, end = (date.fromisoformat(dates[name]) for name in ('from', 'to'))
-        if end > datetime.now(BEIJING).date():
+        if end > day:
             raise ValidationError('考勤结束日期不能晚于北京时间今天')
         if (end - start).days >= 93:
             raise ValidationError('考勤一次最多查询 93 天，请缩小区间')
-        key = self.cache_key(f"attendance:coverage-v2:{dates['from']}:{dates['to']}")
-        result = None if request.query_params.get('fresh') == '1' else read_cache(key)
+        key = self.cache_key(f"attendance:daily-v3:{dates['from']}:{dates['to']}")
+        force = request.query_params.get('fresh') == '1'
+        result = None if force else read_cache(key)
         if result is None:
-            result = bridge('attendance', **dates)
-            write_cache(key, result)
-        return Response({'ok': True, **result})
+            roster_key = self.cache_key('attendance:roster-v1')
+            result = bridge('attendance', roster=read_cache(roster_key), **dates)
+            roster = result.pop('roster', None)
+            if roster is not None:
+                write_cache(roster_key, roster, timeout=180)
+            write_cache(key, result, timeout=30 if end == day else 120)
+        return Response({'ok': True, **result, **report_clock()})
 
 
 class AttendanceRow(serializers.Serializer):

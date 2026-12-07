@@ -1,5 +1,6 @@
 import os
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -68,6 +69,23 @@ class FeishuTeamTest(TestCase):
         self.assertEqual(self.client.post('/api/feishu-team/attendance/publish/', {}).status_code, 403)
         self.client.force_authenticate(None)
         self.assertEqual(self.client.get('/api/feishu-team/tasks/').status_code, 401)
+
+    @patch('apps.erp.feishu_team.datetime')
+    @patch('apps.erp.feishu_team.bridge')
+    def test_month_range_uses_beijing_day_for_both_reports(self, bridge, clock):
+        clock.now.side_effect = lambda zone: datetime(2026, 12, 6, 18, tzinfo=timezone.utc).astimezone(zone)
+        bridge.side_effect = [
+            {'body': {'ok': True}, 'snapshot': {}},
+            {'matrix': [], 'roster': {'members': []}},
+        ]
+        query = {'from': '2026-12-01', 'to': '2026-12-06', 'preset': 'thisMonth'}
+        tasks = self.client.get('/api/feishu-team/tasks/', query)
+        self.assertEqual(tasks.data['today'], '2026-12-07')
+        self.assertEqual(bridge.call_args.kwargs['params']['to'], '2026-12-07')
+        attendance = self.client.get('/api/feishu-team/attendance/', query)
+        self.assertEqual(attendance.status_code, 200)
+        self.assertEqual(bridge.call_args.kwargs['to'], '2026-12-07')
+        self.assertNotIn('roster', attendance.data)
 
     @patch.dict(os.environ, {'FEISHU_ATTENDANCE_BITABLE_APP_TOKEN': 'fixture', 'FEISHU_ATTENDANCE_TABLE_ID': 'tblFixture'})
     @patch('apps.erp.feishu_team.bridge')

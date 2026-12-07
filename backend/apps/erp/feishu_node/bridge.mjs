@@ -86,7 +86,7 @@ export async function publishAttendance(action, data, call) {
 
 export async function dispatch(action, data) {
   if (action === 'task-overview' || action === 'task-person') return taskStats(action, data.params, data.snapshot)
-  if (action === 'attendance') return pullAttendance(data.from, data.to)
+  if (action === 'attendance') return pullAttendance(data.from, data.to, data.roster)
   if (action !== 'publish-preview' && action !== 'publish') throw new BoardError('invalid', '操作无效')
   publicationTarget()
   const keys = loadCredentials()

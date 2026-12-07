@@ -7,11 +7,11 @@ const API = 'https://open.feishu.cn/open-apis'
 const SOURCE_TTL = 60_000
 const DETAIL_TTL = 5 * 60_000
 const MAX_RECORDS = 5000
-const MAX_DETAILS_PER_READ = 40
+const MAX_DETAILS_PER_READ = 12
 const GUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
 
 const statusKeys = [
-  'onTime', 'lateDone', 'overdueOpen', 'open', 'completedNoDue', 'unverified', 'sharedOpen', 'sharedDone',
+  'onTime', 'lateDone', 'overdueOpen', 'open', 'completed',
 ]
 
 class SourceError extends Error {
@@ -81,7 +81,8 @@ export function normalizeTask(record, observedAt) {
   const fields = record.fields || {}
   const sourceId = textOf(fields['任务 ID']).trim()
   const link = taskLink(fields['任务标题'])
-  const linkedGuid = link ? new URL(link).searchParams.get('guid') : ''
+  const linkParams = link ? new URL(link).searchParams : null
+  const linkedGuid = linkParams?.get('guid') || linkParams?.get('task_guid') || ''
   const due = toMs(fields['截止时间'])
   const allDay = typeof fields['是否全天'] === 'boolean'
     ? fields['是否全天']
@@ -149,7 +150,7 @@ async function readLedger(token, path, expires, previous) {
     if (!pageToken || seenPages.has(pageToken)) throw new SourceError('飞书任务台账分页不完整，请刷新重试', 'incomplete')
     seenPages.add(pageToken)
   }
-  return { at: Date.now(), tasks: [...tasks.values()], scopeKey: '' }
+  return { at: Date.now(), tasks: [...tasks.values()], detailPausedUntil: previous?.detailPausedUntil || 0 }
 }
 
 function datePrecision(task) {
@@ -168,7 +169,7 @@ function scopeAnchor(task) {
 function parseScope(params) {
   const from = params.from ? beijingDayStart(params.from) : 0
   const to = params.to ? beijingDayStart(params.to) + DAY_MS - 1 : 0
-  return { from, to, group: params.group || '', key: JSON.stringify([params.from || '', params.to || '', params.group || '']) }
+  return { from, to, group: params.group || '' }
 }
 
 function scopedTasks(tasks, scope) {
@@ -209,16 +210,16 @@ async function enrichTasks(tasks, token, expires) {
     .slice(0, MAX_DETAILS_PER_READ)
   let index = 0
   let nextRequest = now
-  let limited = false
-  const detailEnd = Math.min(expires, now + 10_000)
+  let pause = 0
+  const detailEnd = Math.min(expires, now + 4000)
   async function worker() {
-    while (!limited && index < queue.length && Date.now() < detailEnd - 300) {
+    while (!pause && index < queue.length && Date.now() < detailEnd - 300) {
       const task = queue[index++]
       const start = Math.max(nextRequest, Date.now())
       if (start >= detailEnd - 300) return
       nextRequest = start + 160
       if (start > Date.now()) await wait(start - Date.now())
-      if (limited) return
+      if (pause) return
       const checkedAt = Date.now()
       try {
         const data = await get(token, '/task/v2/tasks/' + encodeURIComponent(task.guid), {
@@ -226,7 +227,9 @@ async function enrichTasks(tasks, token, expires) {
         }, detailEnd, '读取成员完成时间')
         const native = data.task
         const nativeCompletedAt = toMs(native?.completed_at)
-        const sameDue = native && toMs(native.due?.timestamp) === task.due
+        const nativeDue = toMs(native?.due?.timestamp)
+        const sameDue = nativeDue && (nativeDue === task.due ||
+          (native.due.is_all_day && beijingDay(nativeDue) === beijingDay(task.due)))
         const sameCompletion = native && Boolean(nativeCompletedAt) === task.done &&
           (!task.completedAt || Math.floor(nativeCompletedAt / 1000) === Math.floor(task.completedAt / 1000))
         const matching = sameDue && sameCompletion
@@ -248,13 +251,15 @@ async function enrichTasks(tasks, token, expires) {
         }
       } catch (error) {
         const code = Number(error.code)
-        if ([99991668, 99991400, 99991672, 99991679].includes(code) || error.httpStatus === 429) limited = true
+        if ([99991668, 99991400].includes(code) || error.httpStatus === 429) pause = 60_000
+        if ([99991672, 99991679].includes(code)) pause = DETAIL_TTL
         if (task.detail?.result === 'read') task.detail.checkedAt = checkedAt
         else task.detail = { checkedAt, result: error.denied || code === 1470403 ? 'restricted' : 'unavailable' }
       }
     }
   }
   await Promise.all(Array.from({ length: Math.min(4, queue.length) }, worker))
+  return pause ? Date.now() + pause : 0
 }
 
 function outcome(status, done, completedAt = 0, evidence = '') {
@@ -263,8 +268,7 @@ function outcome(status, done, completedAt = 0, evidence = '') {
 
 function completedOutcome(task, completedAt, evidence) {
   const due = deadline(task)
-  if (!due) return outcome('completedNoDue', true, completedAt, evidence)
-  if (!completedAt) return outcome('unverified', true, 0, evidence)
+  if (!due || !completedAt) return outcome('completed', true, completedAt, evidence)
   return outcome(completedAt <= due ? 'onTime' : 'lateDone', true, completedAt, evidence)
 }
 
@@ -284,21 +288,19 @@ export function memberOutcome(task, personId, now) {
   // In a multi-owner or-sign task, only a single, identifiable finisher earns individual credit.
   const knownSharedFinisher = task.finishers.length === 1 && task.assignees.some(person => person.id === task.finishers[0].id)
   if (isAny(task) && !single) {
-    if (!task.done) return outcome('sharedOpen', false, 0, 'shared')
-    if (!knownSharedFinisher) return outcome('unverified', false, 0, 'attribution')
-    if (!credited) return outcome('sharedDone', false, 0, 'shared')
+    if (!task.done || !knownSharedFinisher || !credited) return null
     return completedOutcome(task, recorded || finishedAt, 'sharedFinisher')
   }
   if (recorded) return completedOutcome(task, recorded, 'member')
   if (task.done && single) return completedOutcome(task, finishedAt, 'soleAssignee')
 
   if (credited || (task.done && isAll(task))) {
-    if (!due) return outcome('completedNoDue', true)
+    if (!due) return outcome('completed', true)
     if ((task.done && finishedAt && finishedAt <= due) ||
         (task.observedAt && task.observedAt <= due)) return outcome('onTime', true, 0, 'confirmedBeforeDeadline')
-    return outcome('unverified', true, 0, 'missingMemberTime')
+    return outcome('completed', true, 0, 'ledger')
   }
-  if (task.done) return outcome('unverified', false, 0, 'attribution')
+  if (task.done) return null
   return outcome(due && now > due ? 'overdueOpen' : 'open', false)
 }
 
@@ -317,7 +319,7 @@ function summarize(data) {
   const assessable = data.onTime + overdue
   const ratio = count => assessable ? Math.round(1000 * count / assessable) / 10 : null
   return {
-    ...data, overdue, assessable, other: data.completedNoDue + data.unverified + data.sharedOpen + data.sharedDone,
+    ...data, overdue, assessable, incomplete: data.open + data.overdueOpen,
     doneRate: data.total ? Math.round(1000 * data.done / data.total) / 10 : null,
     onTimeRate: ratio(data.onTime),
     overdueRate: ratio(overdue),
@@ -367,8 +369,9 @@ export function buildTaskReport(tasks, params = {}, now = Date.now()) {
     }
     const missing = []
     for (const person of task.assignees) {
-      if (!people.has(person.id)) people.set(person.id, { id: person.id, name: person.name, ...bucket() })
       const own = memberOutcome(task, person.id, now)
+      if (!own) continue
+      if (!people.has(person.id)) people.set(person.id, { id: person.id, name: person.name, ...bucket() })
       count(people.get(person.id), own)
       if (person.id === personId) details[own.status].push(taskRow(task, own, now))
       if (own.status === 'overdueOpen') missing.push({ id: person.id, name: person.name })
@@ -394,11 +397,7 @@ export function buildTaskReport(tasks, params = {}, now = Date.now()) {
     people: rows,
     overdueMissing: { tasks: missingTasks.sort(sortDetails) },
     daily: [...daily.values()].map(summarize),
-    evidence: {
-      unverified: rows.reduce((sum, row) => sum + row.unverified, 0),
-      unassigned: scoped.filter(task => !task.assignees.length).length,
-      restricted: scoped.some(task => task.detail?.result === 'restricted'),
-    },
+    evidence: { unassigned: scoped.filter(task => !task.assignees.length).length },
   }
 }
 
@@ -414,22 +413,24 @@ export async function taskStats(action, params, snapshot) {
   let token
   const current = Boolean(snapshot?.at && Array.isArray(snapshot.tasks))
   const scope = parseScope(params)
-  const matchingDetail = action === 'task-person' && current && snapshot.scopeKey === scope.key
-  const reload = !current || params.fresh === '1' || (!matchingDetail && Date.now() - snapshot.at >= SOURCE_TTL)
+  const matchingDetail = action === 'task-person' && current && toMs(params.read_at) === snapshot.at
+  const enrichment = params.evidence === '1'
+  const reload = !current || params.fresh === '1' ||
+    (!enrichment && !matchingDetail && Date.now() - snapshot.at >= SOURCE_TTL)
   let source = snapshot
   if (reload) {
     token = await tenantToken(appId, secret)
     const path = '/bitable/v1/apps/' + encodeURIComponent(appToken) + '/tables/' + encodeURIComponent(tableId)
     source = await readLedger(token, path, expires, current ? snapshot : null)
   }
-  const scopeChanged = source.scopeKey !== scope.key
-  if (scopeChanged || reload) {
-    const tasks = scopedTasks(source.tasks, scope)
-    if (tasks.some(task => shouldFetchDetail(task, Date.now()))) {
-      token ||= await tenantToken(appId, secret)
-      await enrichTasks(tasks, token, expires)
-    }
-    source.scopeKey = scope.key
+  const tasks = scopedTasks(source.tasks, scope).filter(task =>
+    action !== 'task-person' || task.assignees.some(person => person.id === params.id))
+  const hasDetails = () => !((source.detailPausedUntil || 0) > Date.now()) &&
+    tasks.some(task => shouldFetchDetail(task, Date.now()))
+  const collected = enrichment && hasDetails()
+  if (collected) {
+    token ||= await tenantToken(appId, secret)
+    source.detailPausedUntil = await enrichTasks(tasks, token, expires)
   }
   const now = Date.now()
   const requestedAt = toMs(params.as_of)
@@ -443,5 +444,7 @@ export async function taskStats(action, params, snapshot) {
     readAt: source.at,
     asOf,
   }
-  return { body, snapshot: source, changed: reload || scopeChanged }
+  body.evidence = { ...body.evidence, more: hasDetails() }
+  const changed = reload || collected
+  return { body, snapshot: changed ? source : null, changed }
 }

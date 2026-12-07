@@ -4,21 +4,33 @@
   let gateway;
   let root;
   let currentKey = '';
-  let clockOffset = 0;
+  let clock;
+  const listeners = new Set();
   const h = React.createElement;
   const Tasks = __taskStats();
   const Attendance = __attendanceBoard.createPage();
 
   function request(path, options) {
-    return gateway.request('/feishu-team/' + path, options);
+    return gateway.request('/feishu-team/' + path, options).then(payload => {
+      if (Number.isFinite(payload?.serverNow) && (!clock || payload.serverNow > clock.epoch)) {
+        const previous = beijingToday();
+        clock = { epoch: payload.serverNow, receivedAt: Date.now() };
+        const today = beijingToday();
+        if (today !== previous) listeners.forEach(listener => listener(today));
+      }
+      return payload;
+    });
+  }
+
+  function beijingToday() {
+    const now = Date.now();
+    const epoch = clock ? clock.epoch + Math.max(0, now - clock.receivedAt) : now;
+    return new Date(epoch + 8 * 3600000).toISOString().slice(0, 10);
   }
 
   function beijingCalendarDate() {
-    const parts = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Shanghai', year: 'numeric', month: 'numeric', day: 'numeric'
-    }).formatToParts(new Date(Date.now() + clockOffset));
-    const read = name => Number(parts.find(item => item.type === name).value);
-    return new Date(read('year'), read('month') - 1, read('day'));
+    const [year, month, day] = beijingToday().split('-').map(Number);
+    return new Date(year, month - 1, day);
   }
 
   function isoDate(date) {
@@ -27,10 +39,14 @@
   }
 
   function useDateRange() {
-    const [today, setToday] = React.useState(() => isoDate(beijingCalendarDate()));
+    const [today, setToday] = React.useState(beijingToday);
     const [preset, setPreset] = React.useState('thisMonth');
     const [custom, setCustom] = React.useState(null);
-    useVisibleRefresh(() => setToday(isoDate(beijingCalendarDate())), true, 30_000);
+    useVisibleRefresh(() => setToday(beijingToday()), true, 30_000);
+    React.useEffect(() => {
+      listeners.add(setToday);
+      return () => listeners.delete(setToday);
+    }, []);
     const [year, month] = today.split('-').map(Number);
     const range = preset === 'custom' ? custom : preset === 'all' ? { from: '', to: '' }
       : preset === 'lastMonth' ? { from: isoDate(new Date(year, month - 2, 1)), to: isoDate(new Date(year, month - 1, 0)) }
@@ -73,7 +89,6 @@
       setState({ pending: true });
       request('status/').then(permissions => {
         if (mounted) {
-          if (Number.isFinite(permissions.serverNow)) clockOffset = permissions.serverNow - Date.now();
           setState({ permissions });
         }
       }, error => {
@@ -106,6 +121,7 @@
       return;
     }
     if (key !== currentKey) root.render(null);
+    if (key !== currentKey) clock = undefined;
     currentKey = key;
     root.render(h(Module, { tab, key }));
   }

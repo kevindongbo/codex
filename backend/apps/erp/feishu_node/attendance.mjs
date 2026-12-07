@@ -180,7 +180,7 @@ export function buildMatrix(tasks, options = {}) {
     const person = personOf(userId, name)
     if (!person.days.has(day)) person.days.set(day, {
       punches: [], results: new Set(), shift: '', work: [], scheduled: [],
-      leave: [], approvedWork: [], overtime: [], upstreamPending: false, hasResult: false,
+      leave: [], approvedWork: [], overtime: [], upstreamPending: false, incompletePunch: false, hasResult: false,
     })
     return person.days.get(day)
   }
@@ -202,6 +202,8 @@ export function buildMatrix(tasks, options = {}) {
       }
       const first = record.check_in_record
       const last = record.check_out_record
+      if ((clockText(first?.check_time) && record.check_out_result === 'Todo') ||
+          (clockText(last?.check_time) && record.check_in_result === 'Todo')) bucket.incompletePunch = true
       const unconfirmed = [first, last].some(punch => punch?.check_result === 'PendingApproval') ||
         [record.check_in_result_supplement, record.check_out_result_supplement].includes('CardReplacementApplication')
       if (unconfirmed) bucket.upstreamPending = true
@@ -270,6 +272,7 @@ export function buildMatrix(tasks, options = {}) {
         overtime: data.overtime,
         hasResult: data.hasResult,
         upstreamPending: data.upstreamPending,
+        incompletePunch: data.incompletePunch,
       }
     }
     facts.push(lookup)
@@ -295,13 +298,7 @@ export function buildMatrix(tasks, options = {}) {
   }
 }
 
-export async function pullAttendance(from, to) {
-  const credentials = loadCredentials()
-  if (!credentials.appId || !credentials.appSecret) {
-    throw Object.assign(new Error('考勤同步所用的飞书应用凭证尚未配置'), { code: 'credentials' })
-  }
-  const token = await tenantToken(credentials.appId, credentials.appSecret)
-
+async function readAttendanceRoster(token) {
   // Keep the existing access boundary: only users returned by this application's contact scope.
   const openIds = new Set()
   const seenPages = new Set()
@@ -339,9 +336,21 @@ export async function pullAttendance(from, to) {
     const data = await feishu(token, '/contact/v3/departments/batch' + query)
     for (const department of data.items || []) departmentNames.set(department.open_department_id, department.name)
   }
-  const directory = new Map(employees.map(user => [user.user_id, {
+  const members = employees.map(user => [user.user_id, {
     name: user.name, department: (user.department_ids || []).map(id => departmentNames.get(id)).filter(Boolean).join(' / '),
-  }]))
+  }])
+  return { members, hasIndirectScope, omittedPeople: Math.max(0, openIds.size - members.length) }
+}
+
+export async function pullAttendance(from, to, roster) {
+  const credentials = loadCredentials()
+  if (!credentials.appId || !credentials.appSecret) {
+    throw Object.assign(new Error('考勤同步所用的飞书应用凭证尚未配置'), { code: 'credentials' })
+  }
+  const token = await tenantToken(credentials.appId, credentials.appSecret)
+  const cachedRoster = Array.isArray(roster?.members) && roster.members.length > 0
+  const directorySnapshot = cachedRoster ? roster : await readAttendanceRoster(token)
+  const directory = new Map(directorySnapshot.members)
 
   const tasks = []
   const remedies = new Map()
@@ -351,61 +360,65 @@ export async function pullAttendance(from, to) {
     token, '/attendance/v1/' + endpoint + '/query?employee_type=employee_id' + suffix,
     { method: 'POST', body: JSON.stringify(payload) },
   )
-  for (const dates of chunks(calendarDays(from, to), 31)) {
+  async function readBatch(dates, batch) {
     const rangeStart = Math.floor(beijingDayStart(dates[0]) / 1000)
     const rangeEnd = Math.floor((beijingDayStart(dates.at(-1)) + DAY_MS - 1) / 1000)
     const queryDates = { check_date_from: toDayNumber(dates[0]), check_date_to: toDayNumber(dates.at(-1)) }
-    for (const batch of chunks([...directory.keys()], 50)) {
-      const result = await query('user_tasks', {
-        user_ids: batch, ...queryDates, need_overtime_result: false,
-      }, '&ignore_invalid_users=true')
-      if (result.user_task_results != null && !Array.isArray(result.user_task_results)) {
-        throw Object.assign(new Error('飞书没有返回完整的打卡结果，请重试'), { code: 'incomplete' })
-      }
-      const excluded = new Set([...(result.invalid_user_ids || []), ...(result.unauthorized_user_ids || [])])
-      const valid = batch.filter(id => !excluded.has(id))
-      const visible = new Set(valid)
-      for (const id of batch) if (excluded.has(id)) unavailable.add(id)
-      tasks.push(...(result.user_task_results || []).filter(item => visible.has(item.user_id)))
-      if (!valid.length) continue
-      const [remedyData, approvalData] = await Promise.all([
-        query('user_task_remedys', {
-          user_ids: valid, check_time_from: String(rangeStart), check_time_to: String(rangeEnd),
-          check_date_type: 'PeriodTime', status: 2,
-        }),
-        query('user_approvals', { user_ids: valid, ...queryDates, check_date_type: 'PeriodTime', status: 2 }),
-      ])
-      for (const remedy of remedyData.user_remedys || []) {
-        if (!visible.has(remedy.user_id)) continue
-        const key = remedy.user_id + '|' + remedy.remedy_date
-        if (!remedies.has(key)) remedies.set(key, [])
-        remedies.get(key).push({
-          workType: remedy.work_type, time: clockText(remedy.time) || clockText(remedy.remedy_time),
-        })
-      }
-      for (const record of approvalData.user_approvals || []) {
-        if (!visible.has(record.user_id)) continue
-        const key = record.user_id + '|' + Number(record.date)
-        const combined = approvals.get(key) || { outs: [], leaves: [], trips: [], overtime: [] }
-        for (const [key, source] of [['outs', 'outs'], ['trips', 'trips'], ['overtime', 'overtime_works'], ['leaves', 'leaves']]) {
-          for (const item of record[source] || []) {
-            const name = source === 'leaves' ? item.i18n_names?.ch || '' : ''
-            combined[key].push({ id: item.approval_id, start: item.start_time, end: item.end_time, name })
-          }
-        }
-        approvals.set(key, combined)
-      }
+    const result = await query('user_tasks', {
+      user_ids: batch, ...queryDates, need_overtime_result: false,
+    }, '&ignore_invalid_users=true')
+    if (result.user_task_results != null && !Array.isArray(result.user_task_results)) {
+      throw Object.assign(new Error('飞书没有返回完整的打卡结果，请重试'), { code: 'incomplete' })
     }
+    const excluded = new Set([...(result.invalid_user_ids || []), ...(result.unauthorized_user_ids || [])])
+    const valid = batch.filter(id => !excluded.has(id))
+    const visible = new Set(valid)
+    for (const id of batch) if (excluded.has(id)) unavailable.add(id)
+    tasks.push(...(result.user_task_results || []).filter(item => visible.has(item.user_id)))
+    if (!valid.length) return
+    const [remedyData, approvalData] = await Promise.all([
+      query('user_task_remedys', {
+        user_ids: valid, check_time_from: String(rangeStart), check_time_to: String(rangeEnd),
+        check_date_type: 'PeriodTime', status: 2,
+      }),
+      query('user_approvals', { user_ids: valid, ...queryDates, check_date_type: 'PeriodTime', status: 2 }),
+    ])
+    for (const remedy of remedyData.user_remedys || []) {
+      if (!visible.has(remedy.user_id)) continue
+      const key = remedy.user_id + '|' + remedy.remedy_date
+      if (!remedies.has(key)) remedies.set(key, [])
+      remedies.get(key).push({
+        workType: remedy.work_type, time: clockText(remedy.time) || clockText(remedy.remedy_time),
+      })
+    }
+    for (const record of approvalData.user_approvals || []) {
+      if (!visible.has(record.user_id)) continue
+      const key = record.user_id + '|' + Number(record.date)
+      const combined = approvals.get(key) || { outs: [], leaves: [], trips: [], overtime: [] }
+      for (const [key, source] of [['outs', 'outs'], ['trips', 'trips'], ['overtime', 'overtime_works'], ['leaves', 'leaves']]) {
+        for (const item of record[source] || []) {
+          const name = source === 'leaves' ? item.i18n_names?.ch || '' : ''
+          combined[key].push({ id: item.approval_id, start: item.start_time, end: item.end_time, name })
+        }
+      }
+      approvals.set(key, combined)
+    }
+  }
+  const batches = chunks(calendarDays(from, to), 31).flatMap(dates =>
+    chunks([...directory.keys()], 50).map(batch => [dates, batch]))
+  for (const group of chunks(batches, 3)) {
+    await Promise.all(group.map(([dates, batch]) => readBatch(dates, batch)))
   }
   const built = buildMatrix(tasks, { from, to, people: directory, remedies, approvals })
   return {
     ...built,
     meta: {
       ...built.meta,
-      unavailablePeople: unavailable.size + Math.max(0, openIds.size - directory.size),
-      hasIndirectScope,
+      unavailablePeople: unavailable.size + directorySnapshot.omittedPeople,
+      hasIndirectScope: directorySnapshot.hasIndirectScope,
       pulledAt: new Date().toISOString(),
     },
+    roster: cachedRoster ? undefined : directorySnapshot,
   }
 }
 
