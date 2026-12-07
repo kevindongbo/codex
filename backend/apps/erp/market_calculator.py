@@ -13,6 +13,9 @@ from rest_framework import serializers
 
 CURRENCIES = {"MY": "MYR", "US": "USD", "MX": "MXN"}
 RULE_VERSION = "camera-scenario-2026-10-27-v1"
+US_RULE_VERSION = "us-camera-warehouse-2026-12-07"
+US_REFERRAL_RATE = Decimal("6")
+US_WAREHOUSES = {"nj": "美东 · 新泽西", "colton": "美西 · 科尔顿"}
 SOURCES = {
     "US": "https://seller-us.tiktok.com/university/essay?knowledge_id=5988482086864682",
     "MX": "https://seller-mx.tiktok.com/university/essay?knowledge_id=309514093152016",
@@ -66,6 +69,21 @@ def amount(required=True, **kwargs):
 
 def percent(required=True, **kwargs):
     return serializers.DecimalField(max_digits=7, decimal_places=4, min_value=ZERO, max_value=Decimal(100), required=required, **kwargs)
+
+
+def rule_version(country):
+    return US_RULE_VERSION if country == "US" else RULE_VERSION
+
+
+def validate_warehouse(data):
+    if data.get("us_warehouse") and (data["country"] != "US" or data["fulfillment_service"] == "platform_warehouse"):
+        raise serializers.ValidationError({"us_warehouse": "新泽西和科尔顿仅适用于美国自有仓履约"})
+
+
+class TransferInput(StrictSerializer):
+    batch_cost = amount()
+    batch_units = serializers.IntegerField(min_value=1, max_value=1000000)
+    source = serializers.CharField(max_length=200)
 
 
 class ItemInput(StrictSerializer):
@@ -140,6 +158,8 @@ class CalculationInput(StrictSerializer):
     packages = PackageInput(many=True, allow_empty=False)
     shipping_quote_id = serializers.UUIDField(required=False, allow_null=True)
     exchange_rate_set_id = serializers.UUIDField(required=False, allow_null=True)
+    us_warehouse = serializers.ChoiceField(choices=US_WAREHOUSES, required=False)
+    us_transfer = TransferInput(required=False)
     buyer_shipping = amount(False, default=ZERO)
     retained_shipping = amount(False, default=ZERO)
     subsidy = amount(False, default=ZERO)
@@ -160,6 +180,9 @@ class CalculationInput(StrictSerializer):
             raise serializers.ValidationError("单次最多100个SKU和包裹")
         if attrs["fulfillment_service"] == "platform_warehouse" and country == "MX":
             raise serializers.ValidationError({"fulfillment_service": "墨西哥平台仓尚未核验，当前不可用"})
+        validate_warehouse(attrs)
+        if attrs.get("us_transfer") and not attrs.get("us_warehouse"):
+            raise serializers.ValidationError({"us_transfer": "请选择迈阿密调拨的目的仓"})
         if attrs["sfp"] and country != "MX":
             raise serializers.ValidationError({"sfp": "SFP仅适用于墨西哥已开通店铺"})
         if country == "US" and attrs["product_tax_in_price"]:
@@ -199,10 +222,24 @@ def package_metrics(package):
 
 
 def quote_binding(data):
-    return digest({k: data.get(k) for k in ("country", "currency", "store_id", "seller_program", "fulfillment_service", "packages")})
+    binding = {k: data.get(k) for k in ("country", "currency", "store_id", "seller_program", "fulfillment_service", "packages")}
+    if data.get("us_warehouse"):
+        binding["us_warehouse"] = data["us_warehouse"]
+    return digest(binding)
+
+
+def commission_rule(country, item):
+    rate = item.get("commission_rate")
+    if country == "US" and rate is None:
+        return US_REFERRAL_RATE, SOURCES["US"]
+    return rate, item.get("commission_source")
 
 
 def calculate(data, rates, quote):
+    country = data["country"]
+    items = data["items"]
+    warehouse = US_WAREHOUSES.get(data.get("us_warehouse"))
+    transfer = data.get("us_transfer")
     missing = []
     if not rates:
         missing.append("exchange_rate_set_id：请保存当前市场的汇率快照")
@@ -212,25 +249,38 @@ def calculate(data, rates, quote):
         missing.append("fees_confirmed：确认佣金、税务及其他费用口径")
     if data["sfp"] and not data["sfp_confirmed"]:
         missing.append("sfp_confirmed：确认已开通SFP，补贴须另填实际值")
-    if data["country"] == "MX" and not data["mx_fee_units_confirmed"]:
+    if country == "MX" and not data["mx_fee_units_confirmed"]:
         missing.append("mx_fee_units_confirmed：确认本次交易的MXN6按件费用适用")
-    for item in data["items"]:
-        for field in ("product_cost_cny", "first_leg_cost_cny", "affiliate_rate", "commission_rate", "other_cost", "tax_expense", "tax_withholding"):
+    if warehouse and not transfer:
+        missing.append("请填写迈阿密至" + warehouse + "的调拨总价、可售件数及报价依据")
+    commission_rules = [commission_rule(country, item) for item in items]
+    for item, (commission_rate, commission_source) in zip(items, commission_rules):
+        for field in ("product_cost_cny", "first_leg_cost_cny", "affiliate_rate", "other_cost", "tax_expense", "tax_withholding"):
             if item.get(field) is None:
                 missing.append(item["sku_name"] + "：" + field + "未填写（确认无费用可明确填0）")
-        for field in ("commission_source", "other_cost_source", "tax_source"):
+        if commission_rate is None:
+            missing.append(item["sku_name"] + "：commission_rate 未填写")
+        if not commission_source:
+            missing.append(item["sku_name"] + "：commission_source 来源待填写")
+        for field in ("other_cost_source", "tax_source"):
             if not item.get(field):
                 missing.append(item["sku_name"] + "：" + field + "来源待填写")
     if any(p["battery_profile"] == "unknown" for p in data["packages"]):
         missing.append("电池运输属性未知")
-    context = {"rule_version": RULE_VERSION, "rule_hash": digest({"version": RULE_VERSION, "sources": SOURCES}),
+    version = rule_version(country)
+    rules = {"version": version, "sources": SOURCES}
+    if country == "US":
+        rules.update(referral_rate=US_REFERRAL_RATE, warehouses=US_WAREHOUSES)
+    context = {"rule_version": version, "rule_hash": digest(rules),
                "rate_hash": rates.content_hash if rates else None, "quote_hash": quote.content_hash if quote else None,
                "input_hash": digest(data)}
     result = {"schema_version": 2, "country": data["country"], "currency": data["currency"],
               "mode": "merchant_scenario", "calculation_status": "partial" if missing else "complete",
               "context": context, "context_hash": digest(context), "missing_inputs": missing,
               "sources": SOURCES, "packages": [package_metrics(p) for p in data["packages"]],
-              "warnings": ["商家确认情景：类目官方末级ID和店铺资格尚未核验；人工佣金／报价不是官方自动匹配价表。",
+              "warnings": [
+                           "美国站按摄像头相关收费组标准佣金试算。店铺专属费率可按实际覆盖。"
+                           if country == "US" else "商家确认情景：类目官方末级ID和店铺资格尚未核验；人工佣金／报价不是官方自动匹配价表。",
                            "税务费用与代扣按已填写依据估算；代扣仅影响预计平台回款，不能再重复扣减利润。"],
               "gross_profit": None, "gross_margin": None, "net_profit": None, "net_margin": None,
               "break_even_roi": None, "break_even_cpa": None, "platform_payout": None, "items": []}
@@ -238,7 +288,6 @@ def calculate(data, rates, quote):
         return result
     # Snapshot rates are base currency -> CNY/USD. Same rate set for all lines.
     cny, usd = Decimal(rates.payload["cny_per_base"]), Decimal(rates.payload["usd_per_base"])
-    items = data["items"]
     sales = [money((i["unit_price"] - i["seller_discount"]) * i["quantity"]) for i in items]
     product_taxes = allocation(data["product_tax_in_price"], sales)
     if any(s < t for s, t in zip(sales, product_taxes)):
@@ -258,12 +307,22 @@ def calculate(data, rates, quote):
             weights = [Decimal(p["quantity"]) for p in package["items"]]
         for idx, value in zip(indexes, allocation(Decimal(line["amount"]), weights)):
             shipping_allocations[idx] += value
+    transfer_allocations = [ZERO for _ in items]
+    if warehouse:
+        quantities = [item["quantity"] for item in items]
+        transfer_total = money(transfer["batch_cost"] * sum(quantities) / transfer["batch_units"])
+        transfer_allocations = allocation(transfer_total, quantities)
+        last_mile_total = sum(shipping_allocations, ZERO)
+        result["us_fulfillment"] = amounts(warehouse=warehouse, origin=quote.payload["origin"],
+            destination=quote.payload["destination"], last_mile=last_mile_total,
+            transfer=transfer_total, total=last_mile_total + transfer_total)
     for idx, item in enumerate(items):
         qty = item["quantity"]
         net_sales = sales[idx] - product_taxes[idx]
         fee_base = sales[idx] + fee_shipping[idx]  # US tax is separate checkout input.
-        commission = money(fee_base * item["commission_rate"] / 100)
-        fixed = money(Decimal(6) * qty) if data["country"] == "MX" else ZERO
+        commission_rate, commission_source = commission_rules[idx]
+        commission = money(fee_base * commission_rate / 100)
+        fixed = money(Decimal(6) * qty) if country == "MX" else ZERO
         sfp = money(min((sales[idx] / qty) * Decimal(".08"), Decimal(40)) * qty) if data["sfp"] else ZERO
         affiliate = money(net_sales * item["affiliate_rate"] / 100)
         product_cost = money(item["product_cost_cny"] * qty / cny)
@@ -273,7 +332,8 @@ def calculate(data, rates, quote):
         withheld = money(item["tax_withholding"] * qty)
         shipping = money(shipping_allocations[idx])
         revenue = net_sales + retained[idx] + subsidies[idx]
-        gross = money(revenue - product_cost - head - other - tax - shipping - commission - fixed - sfp - affiliate)
+        transfer_cost = transfer_allocations[idx]
+        gross = money(revenue - product_cost - head - other - tax - shipping - transfer_cost - commission - fixed - sfp - affiliate)
         platform_shipping = shipping if quote.payload["payment_channel"] == "platform" else ZERO
         # Price component remitted to government is not seller payout.
         payout = money(revenue - commission - fixed - sfp - affiliate - withheld - platform_shipping)
@@ -287,17 +347,20 @@ def calculate(data, rates, quote):
         net = money(gross - ad) if ad is not None else None
         fees = [("商品成本", product_cost, "商家输入CNY / 汇率快照"), ("头程成本", head, "商家每件确认分摊"),
                 ("其他落地／仓储／耗材／退货成本", other, item["other_cost_source"]),
-                ("当地履约", shipping, quote.payload["source"]), ("平台佣金", commission, item["commission_source"]),
+                ("当地履约", shipping, quote.payload["source"]), ("平台佣金", commission, commission_source),
                 ("售出固定费", fixed, SOURCES["MX"] if fixed else "本市场不适用"),
                 ("SFP服务费", sfp, SOURCES["MX_SFP"] if sfp else "未参加"),
                 ("达人佣金", affiliate, "商家确认"), ("不可抵扣税费", tax, item["tax_source"])]
+        if warehouse:
+            fees.insert(4, ("迈阿密调拨至" + warehouse, transfer_cost, transfer["source"]))
         result["items"].append(amounts(client_item_id=item["client_item_id"], sku_name=item["sku_name"], quantity=qty,
             sales=net_sales, revenue=revenue, platform_payout=payout, tax_withholding=withheld,
             gross_profit=gross, gross_margin=money(gross / net_sales * 100) if net_sales else None,
             break_even_roi=money(net_sales / gross) if gross > 0 and net_sales > 0 else None,
             break_even_cpa=money(gross / qty), advertising_cost=ad, net_profit=net,
             net_margin=money(net / net_sales * 100) if net is not None and net_sales else None,
-            fee_base=fee_base, fees=[{"label": label, "amount": str(value), "source": source} for label, value, source in fees]))
+            fee_base=fee_base, commission_rate=commission_rate,
+            fees=[{"label": label, "amount": str(value), "source": source} for label, value, source in fees]))
     sales_total = sum(Decimal(i["sales"]) for i in result["items"])
     gross = sum(Decimal(i["gross_profit"]) for i in result["items"])
     net = sum(Decimal(i["net_profit"]) for i in result["items"]) if all(i["net_profit"] is not None for i in result["items"]) else None

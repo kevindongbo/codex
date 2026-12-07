@@ -48,7 +48,33 @@ try {
     await page.locator('[name="item0_battery"]').selectOption('plug_in_no_battery');
     for (const name of ['eligibility','battery_accepted','surcharges','fees_confirmed',...(c === 'MX' ? ['mx_fee_confirmed'] : [])]) await page.locator('[name="' + name + '"]').check();
   }
+  const warehouse = page.locator('[name="us_warehouse_choice"]');
+  await warehouse.selectOption('custom');
   await fill('US');
+  const calculate = () => page.locator('#marketForm button[type="submit"]').click();
+  const expectGross = amount => page.waitForFunction(value => document.querySelector('#marketResults').textContent.includes('USD ' + value), amount);
+  await calculate();
+  await expectGross('53.00');
+  await warehouse.selectOption('nearest');
+  await set('item0_commission','');
+  await set('commission_source','');
+  const routeFields = {us_nj_zip:'07102',us_colton_zip:'92324',
+    us_nj_batch_cost:'200',us_nj_batch_units:'100',us_colton_batch_cost:'400',us_colton_batch_units:'100',
+    us_nj_tail_source:'新泽西尾程确认报价',us_colton_tail_source:'科尔顿尾程确认报价',
+    us_nj_transfer_source:'新泽西调拨确认报价',us_colton_transfer_source:'科尔顿调拨确认报价',
+    item0_nj_shipping:'6',item0_colton_shipping:'8'};
+  for (const [name,value] of Object.entries(routeFields)) await set(name,value);
+  await page.locator('[name="us_nj_zone"]').selectOption('2');
+  await page.locator('[name="us_colton_zone"]').selectOption('7');
+  assert.match(await page.locator('#marketUsRecommendation').innerText(), /按运区选仓.*新泽西/);
+  assert.equal(await page.locator('[data-us-warehouse=nj] [data-logistics-total]').innerText(),'$8.00');
+  assert.equal(await page.locator('[data-us-warehouse=colton] [data-logistics-total]').innerText(),'$12.00');
+  await page.locator('[data-use-us-warehouse=colton]').click();
+  assert.equal(await warehouse.inputValue(),'colton');
+  await calculate();
+  await expectGross('49.00');
+  assert.match(await page.locator('.market-us-result').innerText(), /科尔顿.*迈阿密调拨 USD 4\.00/);
+  await warehouse.selectOption('nearest');
   await page.locator('#marketSaveWorkspace').click();
   await page.waitForFunction(() => document.querySelector('#marketStatus').textContent.includes('草稿已保存'));
   await page.locator('#marketForm button[type="submit"]').click();
@@ -81,15 +107,17 @@ try {
   await page.locator('#marketSwitchDiscard').click();
   await page.waitForFunction(() => document.querySelector('#marketForm [name="item0_category"]').value.startsWith('US:'));
   assert.equal(await page.locator('[name="item0_price"]').inputValue(),'100');
+  assert.equal(await page.locator('[name="us_colton_batch_cost"]').inputValue(),'400');
   await page.reload();
   await page.waitForFunction(() => !document.querySelector('#ownerAccountActions').hidden);
   await page.locator('#profitMarketSwitch').selectOption('US');
   await page.waitForFunction(() => document.querySelector('#marketForm [name="item0_price"]')?.value === '100');
   await page.locator('[data-market-plan]').click();
   await page.waitForFunction(() => document.querySelector('#marketResults').textContent.includes('USD 53.00')).catch(async e => { console.log('Market status:',await page.locator('#marketStatus').innerText()); throw e; });
+  assert.match(await page.locator('.market-us-result').innerText(), /新泽西.*迈阿密调拨 USD 2\.00/);
   assert.equal(await page.locator('#marketSavePlan').evaluate(e => e.disabled),true);
   assert.deepEqual(errors,[]);
   assert.deepEqual(consoleErrors,[]);
   if (output) await page.screenshot({path:join(output,'market-us-desktop.png'),fullPage:true});
-  console.log('PASS real PostgreSQL/browser: account archive/cancel/restore, US/MX calculation/save/readback, country isolation, 5 widths, zero browser errors');
+  console.log('PASS browser and Django: account archive/cancel/restore, US warehouse quotes, US/MX calculation/save/readback, country isolation, 5 widths, zero browser errors');
 } finally { await browser.close(); }

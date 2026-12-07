@@ -38,7 +38,7 @@ test("serves the Dongbo cross-border Chinese operations shell", async () => {
 
 test("versions browser assets so production never mixes new markup with cached scripts", async () => {
   const html = await (await fetchPath("/index.html")).text();
-  assert.match(html, /styles\.css\?v=20261207-feishu-layout/);
+  assert.match(html, /styles\.css\?v=20261207-us-camera-warehouses/);
   assert.match(html, /feishu-team-task\.js\?v=20261207-feishu-ranges/);
   assert.match(html, /feishu-team-attendance\.js\?v=20261207-feishu-ranges/);
   assert.match(html, /feishu-team\.js\?v=20261207-feishu-ranges/);

@@ -44,9 +44,10 @@ class MarketV2Tests(TestCase):
         return self.post("exchange-rates/", {"country": c, "cny_per_base": cny, "usd_per_base": usd, "source": "测试人工汇率"}, 201)
 
     def quote(self, data, price="8", channel="offline", expected=201):
-        return self.post("shipping-quotes/", {k: v for k, v in data.items() if k in ["country", "currency", "store_id", "seller_program", "fulfillment_service", "packages"]} | {
+        return self.post("shipping-quotes/", {k: v for k, v in data.items() if k in ["country", "currency", "store_id", "seller_program", "fulfillment_service", "packages", "us_warehouse"]} | {
             "lines": [{"package_id": p["client_package_id"], "amount": price} for p in data["packages"]], "source": "仓库确认报价，含附加费",
-            "origin": "当地仓", "destination": "90210", "payment_channel": channel, "includes": ["last_mile", "surcharges"],
+            "origin": {"nj": "07102", "colton": "92324"}.get(data.get("us_warehouse"), "当地仓"),
+            "destination": "90210", "payment_channel": channel, "includes": ["last_mile", "surcharges"],
             "eligibility_confirmed": True, "battery_accepted": True, "surcharges_confirmed": True}, expected)
 
     def complete(self, data=None, price="8", channel="offline"):
@@ -89,6 +90,41 @@ class MarketV2Tests(TestCase):
         data["mx_fee_units_confirmed"] = False
         r = self.post("calculate/", data)
         self.assertEqual((r["calculation_status"], r["gross_profit"], r["break_even_roi"]), ("partial", None, None))
+
+    def test_us_warehouse_transfer_and_official_commission(self):
+        data = self.data(quantity=2)
+        data.update(us_warehouse="nj", buyer_shipping="8", checkout_sales_tax="15")
+        data["items"][0].update(commission_rate=None, commission_source="", seller_discount="10")
+        data = self.complete(data)
+        self.assertEqual(self.post("calculate/", data)["calculation_status"], "partial")
+        data["us_transfer"] = {"batch_cost": "212", "batch_units": 200, "source": "新泽西调拨报价"}
+        result = self.post("calculate/", data)
+        self.assertEqual((result["gross_profit"], result["platform_payout"]), ("94.60", "150.72"))
+        self.assertEqual(result["items"][0]["fee_base"], "188.00")
+        fees = {fee["label"]: fee for fee in result["items"][0]["fees"]}
+        self.assertEqual(fees["平台佣金"]["amount"], "11.28")
+        self.assertIn("seller-us.tiktok.com", fees["平台佣金"]["source"])
+        self.assertEqual(fees["迈阿密调拨至美东 · 新泽西"]["amount"], "2.12")
+        self.assertEqual(result["us_fulfillment"]["total"], "10.12")
+
+        data["us_warehouse"] = "colton"
+        self.post("calculate/", data, 409)
+        data["shipping_quote_id"] = self.quote(data, price="15", channel="platform")["id"]
+        data["us_transfer"] = {"batch_cost": "367", "batch_units": 200, "source": "科尔顿调拨报价"}
+        result = self.post("calculate/", data)
+        self.assertEqual((result["gross_profit"], result["platform_payout"]), ("86.05", "135.72"))
+        self.assertEqual(result["us_fulfillment"]["origin"], "92324")
+
+        data["us_transfer"]["batch_cost"] = "0"
+        data["items"][0].update(commission_rate="0", commission_source="店铺费率覆盖")
+        result = self.post("calculate/", data)
+        self.assertEqual(result["us_fulfillment"]["transfer"], "0.00")
+        self.assertEqual(result["items"][0]["commission_rate"], "0.0000")
+        data["us_transfer"]["batch_units"] = 0
+        self.post("calculate/", data, 400)
+        mx = self.data("MX") | {"us_warehouse": "nj"}
+        self.quote(mx, expected=400)
+        self.post("calculate/", mx, 400)
 
     def test_missing_is_not_zero_and_negative_margin_has_no_roi(self):
         data = self.complete()

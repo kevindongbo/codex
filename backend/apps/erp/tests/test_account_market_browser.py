@@ -15,7 +15,9 @@ from apps.erp.models import Membership, Organization, Warehouse, MarketSnapshot,
 from django.utils import timezone
 
 ROOT = Path(__file__).resolve().parents[4]
-FILES = {"index.html": "text/html", **{x: "text/javascript" for x in ["app.js", "team.js", "market-profit.js", "profit-calculator.js", "runtime-config.js", "scheduling.js"]},
+SCRIPTS = ("app.js", "team.js", "market-profit.js", "profit-calculator.js", "runtime-config.js", "scheduling.js",
+           "feishu-team-react.js", "feishu-team-react-dom.js", "feishu-team-task.js", "feishu-team-attendance.js", "feishu-team.js")
+FILES = {"index.html": "text/html", **{x: "text/javascript" for x in SCRIPTS},
          "styles.css": "text/css", "scheduling.css": "text/css"}
 
 
@@ -60,4 +62,6 @@ class AccountMarketBrowserTests(LiveServerTestCase):
         plans = MarketSnapshot.objects.filter(kind="plan")
         self.assertEqual(plans.count(), 2)
         self.assertEqual(set(plans.values_list("country", flat=True)), {"US", "MX"})
-        self.assertEqual(plans.get(country="US").payload["result"]["gross_profit"], "53.00")
+        us_result = plans.get(country="US").payload["result"]
+        self.assertEqual(us_result["gross_profit"], "53.00")
+        self.assertEqual(us_result["us_fulfillment"]["origin"], "07102")

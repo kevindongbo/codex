@@ -1,6 +1,7 @@
 """Country-scoped v2 APIs. Manual scenarios are labeled, never official quotes."""
 from datetime import timedelta
 from decimal import Decimal
+import re
 import uuid
 
 from django.conf import settings
@@ -12,8 +13,9 @@ from rest_framework.decorators import api_view
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.response import Response
 from .account_lifecycle import Conflict
-from .market_calculator import (CATEGORIES, CURRENCIES, RULE_VERSION, SOURCES, CalculationInput,
-    PackageInput, Weight, Dimensions, StrictSerializer, amount, calculate, digest, package_metrics, quote_binding)
+from .market_calculator import (CATEGORIES, CURRENCIES, SOURCES, US_REFERRAL_RATE, US_WAREHOUSES, CalculationInput,
+    PackageInput, Weight, Dimensions, StrictSerializer, amount, calculate, digest, package_metrics, quote_binding,
+    rule_version, validate_warehouse)
 from .models import MarketSnapshot, MarketWorkspace, MarketStrategy, Organization, OwnStore, SKU, SKUMarketProfile
 from .permissions import request_organization, is_owner
 from .profit_records import jsonable
@@ -72,10 +74,13 @@ def markets(request):
 def config(request):
     org = require(request)
     c = country(request)
-    return Response({"schema_version": 2, "country": c, "currency": CURRENCIES[c], "rule_version": RULE_VERSION,
+    us_config = {"us_warehouses": US_WAREHOUSES, "referral_rate": str(US_REFERRAL_RATE)} if c == "US" else {}
+    commission_hint = f"标准平台佣金 {US_REFERRAL_RATE}%，支持店铺费率覆盖" if c == "US" else "6%仅供参考；请确认实际收费组及人工佣金"
+    return Response({"schema_version": 2, "country": c, "currency": CURRENCIES[c], "rule_version": rule_version(c),
+        **us_config,
         "mode": "merchant_scenario", "sources": {k: v for k, v in SOURCES.items() if k.startswith(c)},
         "official_status": "blocked", "categories": [{"id": c + ":" + key, "label": "3C／数码 · " + label,
-            "official_leaf_id": None, "mapping_status": "pending", "commission_hint": "6%仅供参考；请确认实际收费组及人工佣金"} for key, label in CATEGORIES],
+            "official_leaf_id": None, "mapping_status": "pending", "commission_hint": commission_hint} for key, label in CATEGORIES],
         "fulfillment_services": [{"code": code, "label": label, "enabled": c == "US" or code != "platform_warehouse",
             "status": "manual_quote_required" if c == "US" or code != "platform_warehouse" else "not_verified"}
             for code, label in [("seller_shipping", "当地仓自发货"), ("platform_label_standard", "平台Standard面单"),
@@ -270,6 +275,7 @@ class QuoteInput(StrictSerializer):
     store_id = serializers.UUIDField(required=False, allow_null=True)
     seller_program = serializers.CharField(max_length=40)
     fulfillment_service = CalculationInput().fields["fulfillment_service"]
+    us_warehouse = serializers.ChoiceField(choices=US_WAREHOUSES, required=False)
     packages = PackageInput(many=True, allow_empty=False)
     lines = QuoteLine(many=True, allow_empty=False)
     source = serializers.CharField(max_length=200)
@@ -285,6 +291,12 @@ class QuoteInput(StrictSerializer):
     def validate(self, data):
         if data["currency"] != CURRENCIES[data["country"]]:
             raise ValidationError("报价国家／币种不一致")
+        validate_warehouse(data)
+        if data.get("us_warehouse"):
+            errors = {field: "请输入 5 位美国邮编" for field in ("origin", "destination")
+                      if not re.fullmatch(r"[0-9]{5}", data[field])}
+            if errors:
+                raise ValidationError(errors)
         if len(data["packages"]) > 100:
             raise ValidationError("包裹数量超限")
         ids = [p["client_package_id"] for p in data["packages"]]
@@ -315,7 +327,7 @@ def shipping_quote(request):
     data = serializer.validated_data
     check_store(org, data)
     value = jsonable(data)
-    value.update(binding_hash=quote_binding(data), source_type="merchant_manual", rule_version=RULE_VERSION)
+    value.update(binding_hash=quote_binding(data), source_type="merchant_manual", rule_version=rule_version(c))
     s = MarketSnapshot.objects.create(organization=org, country=c, currency=CURRENCIES[c], kind="quote", payload=value,
                                      content_hash=digest(value), valid_until=timezone.now() + timedelta(minutes=data["valid_for_minutes"]), created_by=request.user)
     return Response(snapshot(s), status=201)
@@ -345,7 +357,7 @@ def perform_calculation(org, raw):
     rates = resolve_snapshot(org, data["country"], data.get("exchange_rate_set_id"), "rates")
     quote = resolve_snapshot(org, data["country"], data.get("shipping_quote_id"), "quote")
     if quote and quote.payload["binding_hash"] != quote_binding(data):
-        raise Conflict("shipping_quote_mismatch", "包裹、店铺或履约方式已改变，请重新报价")
+        raise Conflict("shipping_quote_mismatch", "包裹、店铺、发货仓或履约方式已改变，请重新报价")
     return calculate(data, rates, quote)
 
 

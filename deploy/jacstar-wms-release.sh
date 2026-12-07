@@ -82,6 +82,9 @@ health() {
 verify_assets() {
   local asset expected actual path
   local assets=(index.html app.js team.js styles.css)
+  if git_app cat-file -e "$1:market-profit.js" 2>/dev/null; then
+    assets+=(market-profit.js)
+  fi
   if git_app cat-file -e "$1:feishu-team.js" 2>/dev/null; then
     assets+=(feishu-team.js feishu-team-task.js feishu-team-attendance.js feishu-team-react.js feishu-team-react-dom.js)
   fi
