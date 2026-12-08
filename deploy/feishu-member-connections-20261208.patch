@@ -1,0 +1,538 @@
+diff --git a/app.js b/app.js
+index e68e6fbb41855dc860f32968a02b32995aaa886c..aef71e9d1c6e791663acc5c3b0824e6742e90c1f 100644
+--- a/app.js
++++ b/app.js
+@@ -1672 +1672 @@ function setRoute(module, subtab) {
+-    feishuTeamTab = subtab === 'attendance' ? 'attendance' : 'tasks';
++    feishuTeamTab = ['attendance', 'connections'].includes(subtab) ? subtab : 'tasks';
+@@ -1686 +1686,4 @@ function applyHashRoute() {
+-  if (parts[0] === 'feishu-team') feishuTeamTab = parts[1] === 'attendance' ? 'attendance' : 'tasks';
++  if (parts[0] === 'feishu-team') {
++    const tab = parts[1]?.split('?')[0];
++    feishuTeamTab = ['attendance', 'connections'].includes(tab) ? tab : 'tasks';
++  }
+diff --git a/backend/apps/erp/feishu_node/tasks.mjs b/backend/apps/erp/feishu_node/tasks.mjs
+index 5f46d29cea84ea73668e31d44b7e131ca41ff18f..828fc8a4bd81c1b04b2b3be273a3f84596a7c20b 100644
+--- a/backend/apps/erp/feishu_node/tasks.mjs
++++ b/backend/apps/erp/feishu_node/tasks.mjs
+@@ -182,0 +183,7 @@ function ledgerCompletionRecords(value, assignees) {
++function ledgerMemberTimes(fields, assignees, completedAt) {
++  const times = ledgerCompletionRecords(fields['个人完成记录'], assignees)
++  const copied = Object.keys(times).filter(id => completedAt > 0 && times[id] === completedAt)
++  if (copied.length > 1) for (const id of copied) delete times[id]
++  return times
++}
++
+@@ -195,0 +203 @@ export function normalizeTask(record, observedAt) {
++  const completedAt = toMs(fields['完成时间'])
+@@ -206 +214 @@ export function normalizeTask(record, observedAt) {
+-    completedAt: toMs(fields['完成时间']),
++    completedAt,
+@@ -214 +222 @@ export function normalizeTask(record, observedAt) {
+-    ledgerTimes: ledgerCompletionRecords(fields['个人完成记录'], assignees),
++    ledgerTimes: ledgerMemberTimes(fields, assignees, completedAt),
+@@ -325 +333 @@ async function readAccountTasks(account, expires, previous) {
+-      const task = { ...taskFromList(item, '', at), accountTask: true }
++      const task = { ...taskFromList(item, '', at), accountTask: true, accountKey: account.key || '' }
+@@ -338,0 +347,33 @@ async function readAccountTasks(account, expires, previous) {
++async function readConnectedAccounts(connection, expires, previous) {
++  if (!connection.sources) return readAccountTasks(connection, expires, previous)
++  const parts = {}
++  const lists = []
++  const sources = connection.sources
++  for (let index = 0; index < sources.length; index += 4) {
++    const batch = await Promise.all(sources.slice(index, index + 4).map(async account =>
++      [account.key, await readAccountTasks(account, expires, previous?.parts?.[account.key])]))
++    for (const [key, part] of batch) {
++      if (key) parts[key] = part
++      if (part.list) lists.push(part.list)
++    }
++  }
++  const ordered = lists.sort((left, right) => Number(Boolean(left.stale)) - Number(Boolean(right.stale)) || right.at - left.at)
++  const freshest = new Map()
++  for (const list of ordered) {
++    for (const task of list.tasks) {
++      const selected = freshest.get(task.guid)
++      if (!selected || (Boolean(list.stale) === Boolean(selected.list.stale) && task.updatedAt > selected.task.updatedAt)) {
++        freshest.set(task.guid, { list, task })
++      }
++    }
++  }
++  const uniqueLists = ordered.map(list => ({ ...list,
++    tasks: list.tasks.filter(task => freshest.get(task.guid).list === list) }))
++  const states = Object.values(parts).map(part => part.state)
++  const state = !sources.length ? 'off' : states.includes('ready') ? 'ready' :
++    states.includes('cached') ? 'cached' : states.includes('restricted') ? 'restricted' :
++      sources.every(account => account.state === 'reauthorize') ? 'reauthorize' : 'unavailable'
++  return { state, parts, lists: uniqueLists, list: ordered.length ? { at: Math.max(...ordered.map(list => list.at)),
++    tasks: [...freshest.keys()].map(guid => ({ guid })) } : undefined }
++}
++
+@@ -419 +460,3 @@ function mergeTaskSources(ledger, native, account, previous) {
+-  if (account.list) lists.push(account.list)
++  const accountLists = account.lists || (account.list ? [account.list] : [])
++  lists.push(...accountLists)
++  let readingAccount = false
+@@ -421 +464,4 @@ function mergeTaskSources(ledger, native, account, previous) {
+-    if (list === account.list) seen.clear()
++    if (!readingAccount && accountLists.includes(list)) {
++      readingAccount = true
++      seen.clear()
++    }
+@@ -428 +474,4 @@ function mergeTaskSources(ledger, native, account, previous) {
+-        if (item.accountTask) saved.accountTask = true
++        if (item.accountTask) {
++          saved.accountTask = true
++          saved.accountKey = item.accountKey
++        }
+@@ -508 +557,4 @@ function knownMemberTime(task, id) {
+-  return native ?? task.ledgerTimes?.[id] ?? (task.finishers.find(person => person.id === id)?.completedAt || undefined)
++  const finish = task.finishers.find(person => person.id === id)?.completedAt || undefined
++  // Old finisher lists can carry the shared task time on every row.
++  return native ?? task.ledgerTimes?.[id] ??
++    (task.assignees.length > 1 && finish === task.completedAt ? undefined : finish)
+@@ -638 +689,0 @@ export function memberOutcome(task, personId, now) {
+-  if (task.assignees.length > 1 && isAny(task)) return done ? completedOutcome(task, finishedAt, 'shared') : pending
+@@ -639,0 +691,4 @@ export function memberOutcome(task, personId, now) {
++  if (task.assignees.length > 1 && isAny(task)) {
++    if (recorded) return completedOutcome(task, recorded, 'member')
++    return done ? completedOutcome(task, finishedAt, 'shared') : pending
++  }
+@@ -687 +742,2 @@ function taskSigning(task) {
+-  const signerIds = new Set(sameCompletion ? task.finishers.map(person => person.id) : [])
++  const finisherIds = new Set(sameCompletion ? task.finishers.map(person => person.id) : [])
++  const signerIds = any && finisherIds.size > 1 ? new Set() : finisherIds
+@@ -833 +889 @@ async function refreshSources(snapshot, authenticate, path, expires, connection)
+-    readAccountTasks(connection, Math.min(expires, Date.now() + 8500), snapshot?.account),
++    readConnectedAccounts(connection, Math.min(expires, Date.now() + 8500), snapshot?.account),
+@@ -884 +940,3 @@ export async function taskStats(action, params, snapshot, connection = { state:
+-  const accountState = connection.token ? 'ready' : connection.state
++  const connections = connection.sources || [connection]
++  const tokens = new Map(connections.filter(account => account.token).map(account => [account.key || '', account.token]))
++  const accountState = tokens.size ? 'ready' : connections.length === 1 ? connections[0].state : connections.length ? 'unavailable' : 'off'
+@@ -913 +971 @@ export async function taskStats(action, params, snapshot, connection = { state:
+-  const accountReadable = Boolean(connection.token && source.account?.state === 'ready')
++  const accountReadable = tokens.size > 0 && source.account?.state === 'ready'
+@@ -916 +974,2 @@ export async function taskStats(action, params, snapshot, connection = { state:
+-    (needsApplicationDetail() || (accountReadable && tasks.some(task => task.accountTask && shouldFetchDetail(task, Date.now()))))
++    (needsApplicationDetail() || (accountReadable && tasks.some(task => task.accountTask &&
++      tokens.has(task.accountKey || '') && shouldFetchDetail(task, Date.now()))))
+@@ -935 +994 @@ export async function taskStats(action, params, snapshot, connection = { state:
+-    const tokenFor = task => task.accountTask ? (accountReadable ? connection.token : '') : token
++    const tokenFor = task => task.accountTask ? (accountReadable ? tokens.get(task.accountKey || '') : '') : token
+diff --git a/backend/apps/erp/feishu_task_oauth.py b/backend/apps/erp/feishu_task_oauth.py
+index 1bece2c8c2f8518cc75f9aabcf628a045dac49e4..815847dcd86803c95d9d5cf3174ece043a3e28a8 100644
+--- a/backend/apps/erp/feishu_task_oauth.py
++++ b/backend/apps/erp/feishu_task_oauth.py
+@@ -23 +23 @@ from .feishu_settings import FeishuConfigError, NoRedirect, load_feishu_config,
+-from .models import FeishuTaskConnection
++from .models import FeishuMemberTaskConnection, FeishuTaskConnection
+@@ -25 +25 @@ from .secure_config import decrypt_secret, encrypt_secret
+-from .single_tenant import internal_organization
++from .single_tenant import active_internal_membership, internal_organization
+@@ -105,0 +106,13 @@ def _store_tokens(row, result):
++def _account_rows(organization, user):
++    if user.is_superuser:
++        return FeishuTaskConnection.objects.filter(organization=organization)
++    return FeishuMemberTaskConnection.objects.filter(organization=organization, user=user)
++
++
++def _member_rows(organization):
++    return FeishuMemberTaskConnection.objects.filter(
++        organization=organization, user__is_active=True, user__erp_memberships__organization=organization,
++        user__erp_memberships__active=True, user__erp_memberships__employment_status='employed',
++    )
++
++
+@@ -116 +129,3 @@ def begin(organization, owner):
+-        row, _ = FeishuTaskConnection.objects.select_for_update().get_or_create(organization=organization)
++        row, _ = _account_rows(organization, owner).select_for_update().get_or_create(
++            defaults={'organization': organization, **({} if owner.is_superuser else {'user': owner})},
++        )
+@@ -127,2 +142,2 @@ def begin(organization, owner):
+-def disconnect(organization):
+-    FeishuTaskConnection.objects.filter(organization=organization).delete()
++def disconnect(organization, user):
++    _account_rows(organization, user).delete()
+@@ -132,3 +147,3 @@ def still_connected(organization, generation):
+-    return FeishuTaskConnection.objects.filter(
+-        organization=organization, generation=generation, refresh_expires_at__gt=timezone.now(),
+-    ).exclude(credentials='').exists()
++    rows = (FeishuTaskConnection.objects.filter(organization=organization), _member_rows(organization))
++    return any(query.filter(generation=generation, refresh_expires_at__gt=timezone.now())
++               .exclude(credentials='').exists() for query in rows)
+@@ -144 +159,8 @@ def _complete(request):
+-        row = FeishuTaskConnection.objects.select_for_update().filter(organization=organization).first()
++        state_hash = _digest(state)
++        row = FeishuTaskConnection.objects.select_for_update().filter(
++            organization=organization, pending__state=state_hash,
++        ).first()
++        if not row:
++            row = FeishuMemberTaskConnection.objects.select_for_update().filter(
++                organization=organization, pending__state=state_hash,
++            ).first()
+@@ -160,2 +182,5 @@ def _complete(request):
+-        owner = get_user_model().objects.filter(pk=pending['owner'], is_active=True, is_superuser=True).first()
+-        if not owner:
++        owner = get_user_model().objects.filter(pk=pending['owner'], is_active=True).first()
++        if not owner or (isinstance(row, FeishuTaskConnection) and not owner.is_superuser) or (
++            isinstance(row, FeishuMemberTaskConnection) and
++            (owner.pk != row.user_id or not active_internal_membership(owner))
++        ):
+@@ -194 +219 @@ def callback(request):
+-    response = HttpResponseRedirect('/#feishu-team/tasks?feishu_connection=' + outcome)
++    response = HttpResponseRedirect('/#feishu-team/connections?feishu_connection=' + outcome)
+@@ -206,2 +231 @@ def _expired(row, now):
+-def connection_status(organization):
+-    row = FeishuTaskConnection.objects.filter(organization=organization).first()
++def _status(row, app_id):
+@@ -209,0 +234,5 @@ def connection_status(organization):
++    needs_consent = row.app_id != app_id or _expired(row, timezone.now())
++    return {'state': 'reauthorize' if needs_consent else 'connected', 'name': row.name}
++
++
++def connection_status(organization, user):
+@@ -211 +240 @@ def connection_status(organization):
+-        needs_consent = row.app_id != _app_config()['FEISHU_APP_ID'] or _expired(row, timezone.now())
++        app_id = _app_config()['FEISHU_APP_ID']
+@@ -213,2 +242,22 @@ def connection_status(organization):
+-        needs_consent = True
+-    return {'state': 'reauthorize' if needs_consent else 'connected', 'name': row.name}
++        app_id = ''
++    row = _account_rows(organization, user).first()
++    result = _status(row, app_id)
++    if user.is_superuser:
++        result['accounts'] = ([{'erpName': user.get_username(), **result}] if row and row.app_id else []) + [
++            {'erpName': member.user.get_username(), **_status(member, app_id)}
++            for member in _member_rows(organization).exclude(app_id='').select_related('user').order_by('user_id')
++        ]
++    return result
++
++
++def task_accounts(organization):
++    sources = []
++    queries = [FeishuTaskConnection.objects.filter(organization=organization)]
++    queries.extend(FeishuMemberTaskConnection.objects.filter(pk=pk)
++                   for pk in _member_rows(organization).exclude(app_id='').order_by('user_id').values_list('pk', flat=True))
++    for query in queries:
++        generation, source = _task_account(query)
++        if source['state'] != 'off':
++            sources.append({'key': generation, **source})
++    generations = [source['key'] for source in sources if source['key']]
++    return generations, sources
+@@ -217,0 +267,4 @@ def task_account(organization):
++    return _task_account(FeishuTaskConnection.objects.filter(organization=organization))
++
++
++def _task_account(rows):
+@@ -219 +271,0 @@ def task_account(organization):
+-    rows = FeishuTaskConnection.objects.filter(organization=organization)
+diff --git a/backend/apps/erp/feishu_team.py b/backend/apps/erp/feishu_team.py
+index e56b686e926be8b591a0a77077bfeb1ee4472aed..230b69546ca6a78c630c1a7fd667db4bc42cdc26 100644
+--- a/backend/apps/erp/feishu_team.py
++++ b/backend/apps/erp/feishu_team.py
+@@ -175 +174,0 @@ class StatusView(TeamView):
+-            'manageTaskConnection': is_owner(request.user),
+@@ -181,5 +179,0 @@ class TaskConnectionView(TeamView):
+-    def initial(self, request, *args, **kwargs):
+-        super().initial(request, *args, **kwargs)
+-        if not is_owner(request.user):
+-            raise PermissionDenied('请由 ERP 主账号管理飞书连接')
+-
+@@ -187 +181 @@ class TaskConnectionView(TeamView):
+-        return Response(feishu_task_oauth.connection_status(self.organization))
++        return Response(feishu_task_oauth.connection_status(self.organization, request.user))
+@@ -202 +196 @@ class TaskConnectionView(TeamView):
+-        feishu_task_oauth.disconnect(self.organization)
++        feishu_task_oauth.disconnect(self.organization, request.user)
+@@ -229,2 +223,2 @@ class TaskView(TeamView):
+-        generation, account = feishu_task_oauth.task_account(self.organization)
+-        key = self.cache_key('tasks:ledger-and-native-v1' + (':' + generation if generation else ''))
++        generations, accounts = feishu_task_oauth.task_accounts(self.organization)
++        key = self.cache_key('tasks:members-v2:' + ','.join(generations))
+@@ -232,2 +226,2 @@ class TaskView(TeamView):
+-        result = bridge(action, params=params, snapshot=snapshot, account=account)
+-        if generation and not feishu_task_oauth.still_connected(self.organization, generation):
++        result = bridge(action, params=params, snapshot=snapshot, account={'sources': accounts})
++        if any(not feishu_task_oauth.still_connected(self.organization, generation) for generation in generations):
+diff --git a/backend/apps/erp/migrations/0047_feishu_member_task_connection.py b/backend/apps/erp/migrations/0047_feishu_member_task_connection.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..66ade297f4d1038fe7acc6cb6f3e83bd5f9d605e
+--- /dev/null
++++ b/backend/apps/erp/migrations/0047_feishu_member_task_connection.py
+@@ -0,0 +1,33 @@
++import django.db.models.deletion
++import uuid
++from django.conf import settings
++from django.db import migrations, models
++
++
++class Migration(migrations.Migration):
++
++    dependencies = [
++        ('auth', '0012_alter_user_first_name_max_length'),
++        ('erp', '0046_feishu_task_connection'),
++    ]
++
++    operations = [
++        migrations.CreateModel(
++            name='FeishuMemberTaskConnection',
++            fields=[
++                ('generation', models.UUIDField(default=uuid.uuid4, editable=False)),
++                ('app_id', models.CharField(blank=True, max_length=128)),
++                ('open_id', models.CharField(blank=True, max_length=128)),
++                ('name', models.CharField(blank=True, max_length=120)),
++                ('credentials', models.TextField(blank=True)),
++                ('access_expires_at', models.DateTimeField(blank=True, null=True)),
++                ('refresh_expires_at', models.DateTimeField(blank=True, null=True)),
++                ('pending', models.JSONField(blank=True, default=dict)),
++                ('user', models.OneToOneField(on_delete=django.db.models.deletion.CASCADE, primary_key=True, serialize=False, to=settings.AUTH_USER_MODEL)),
++                ('organization', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to='erp.organization')),
++            ],
++            options={
++                'abstract': False,
++            },
++        ),
++    ]
+diff --git a/backend/apps/erp/models.py b/backend/apps/erp/models.py
+index c520b5af6fa33aa77047d224743740a00862113a..d619183628b02593ce83d31021931693b1325670 100644
+--- a/backend/apps/erp/models.py
++++ b/backend/apps/erp/models.py
+@@ -46,2 +46 @@ class Organization(TimeStampedModel):
+-class FeishuTaskConnection(models.Model):
+-    organization = models.OneToOneField(Organization, primary_key=True, on_delete=models.CASCADE)
++class FeishuTaskCredentials(models.Model):
+@@ -56,0 +56,12 @@ class FeishuTaskConnection(models.Model):
++    class Meta:
++        abstract = True
++
++
++class FeishuTaskConnection(FeishuTaskCredentials):
++    organization = models.OneToOneField(Organization, primary_key=True, on_delete=models.CASCADE)
++
++
++class FeishuMemberTaskConnection(FeishuTaskCredentials):
++    organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
++    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, primary_key=True)
++
+diff --git a/backend/apps/erp/tests/test_feishu_task_oauth.py b/backend/apps/erp/tests/test_feishu_task_oauth.py
+index dd709ab00d8b8a5ca5f2342fd63bbcb18963e3b9..b3604a5fe4795414953efa611ad3be06fcc5c2d5 100644
+--- a/backend/apps/erp/tests/test_feishu_task_oauth.py
++++ b/backend/apps/erp/tests/test_feishu_task_oauth.py
+@@ -53 +53 @@ class TaskAuthorizationTests(TestCase):
+-        self.assertEqual(result['Location'], '/#feishu-team/tasks?feishu_connection=connected')
++        self.assertEqual(result['Location'], '/#feishu-team/connections?feishu_connection=connected')
+@@ -63 +63 @@ class TaskAuthorizationTests(TestCase):
+-    def test_owner_can_connect_once_and_member_can_only_see_team_report(self, provider):
++    def test_members_manage_their_own_connection_and_owner_can_view_all(self, provider):
+@@ -70 +70,4 @@ class TaskAuthorizationTests(TestCase):
+-        self.assertEqual(status.data, {'state': 'connected', 'name': '飞书主账号'})
++        self.assertEqual(status.data['state'], 'connected')
++        self.assertEqual(status.data['accounts'], [
++            {'state': 'connected', 'name': '飞书主账号', 'erpName': self.owner.username},
++        ])
+@@ -78,2 +81 @@ class TaskAuthorizationTests(TestCase):
+-        for verb in (self.client.get, self.client.post, self.client.delete):
+-            self.assertEqual(verb(CONNECTION).status_code, 403)
++        self.assertEqual(self.client.get(CONNECTION).data, {'state': 'off', 'name': ''})
+@@ -85 +87 @@ class TaskAuthorizationTests(TestCase):
+-            self.assertEqual(bridge.call_args.kwargs['account']['token'], TOKENS['access_token'])
++            self.assertEqual(bridge.call_args.kwargs['account']['sources'][0]['token'], TOKENS['access_token'])
+@@ -86,0 +89,8 @@ class TaskAuthorizationTests(TestCase):
++        self.connect(provider)
++        self.assertNotIn('accounts', self.client.get(CONNECTION).data)
++        self.client.force_authenticate(self.owner)
++        self.assertEqual(len(self.client.get(CONNECTION).data['accounts']), 2)
++        self.client.force_authenticate(member)
++        self.assertEqual(self.client.delete(CONNECTION).status_code, 204)
++        self.client.force_authenticate(self.owner)
++        self.assertEqual(len(self.client.get(CONNECTION).data['accounts']), 1)
+diff --git a/deploy/ERP_FEISHU_TEAM_RELEASE.md b/deploy/ERP_FEISHU_TEAM_RELEASE.md
+index cb7eb1ccfad473b62d80f182f0aefe1610e12a48..037fd17f0505f7692f10cf21ba1c41216dd699a0 100644
+--- a/deploy/ERP_FEISHU_TEAM_RELEASE.md
++++ b/deploy/ERP_FEISHU_TEAM_RELEASE.md
+@@ -31 +31 @@
+-发布本版后，用 ERP 主账号在「飞书团队 → 任务统计」点「连接飞书」，在飞书确认授权后自动回到 ERP。团队成员创建任务时可把该飞书账号加为关注人。ERP 分页读取该账号负责和关注的任务，仅将实际负责人纳入任务考核，按任务 GUID 与台账、工作清单去重。会签详情使用任务接口返回的个人时间。打开任务统计时页面每分钟尝试更新，点「刷新」可立即发起请求。主账号可以断开连接或重新授权。
++在「飞书团队 → 账号连接」连接自己的飞书账号。主账号在同页查看团队已连接的账号和状态。已经连接的主账号可继续使用。ERP 合并这些账号负责和关注的任务，按飞书任务 GUID 去重。会签用个人签署时间统计，每位负责人点完成后独立计入。缺少可核对的个人时间时，保留能核实的完成状态，明细留空个人时间。
+@@ -35 +35 @@
+-本版迁移 `erp.0046_feishu_task_connection` 只新增连接表。发布脚本先备份数据库，再应用迁移。脚本输出的回滚命令恢复上版代码与服务，保留该表及原业务数据。需要停用授权时，可在回滚前用「断开连接」删除 ERP 中的授权。
++本版迁移 `erp.0047_feishu_member_task_connection` 新增成员连接表，保留现有主账号连接。发布脚本先备份数据库，再应用迁移。脚本输出的回滚命令恢复上版代码与服务并保留原有业务数据。需要撤销某个账号的同步时，由该账号在「账号连接」确认断开。
+diff --git a/deploy/jacstar-wms-release.sh b/deploy/jacstar-wms-release.sh
+index b9b61f0661df1d63086c5b4718cdf87fd2c2d8ce..e87776a68f047466072571ee0d09939eefcefcdb 100644
+--- a/deploy/jacstar-wms-release.sh
++++ b/deploy/jacstar-wms-release.sh
+@@ -25 +25 @@ stop_wms_worker=0
+-feishu_task_migration=0
++feishu_task_migration=''
+@@ -187 +187,2 @@ case "$migration_diff" in
+-  $'A\tbackend/apps/erp/migrations/0046_feishu_task_connection.py') feishu_task_migration=1 ;;
++  $'A\tbackend/apps/erp/migrations/0046_feishu_task_connection.py') feishu_task_migration=0046_feishu_task_connection ;;
++  $'A\tbackend/apps/erp/migrations/0047_feishu_member_task_connection.py') feishu_task_migration=0047_feishu_member_task_connection ;;
+@@ -193 +194 @@ manage_as "$service_user" "$python" manage.py migrate --check
+-if ((feishu_task_migration)); then
++if [[ -n "$feishu_task_migration" ]]; then
+@@ -237,2 +238,2 @@ manage_as "$service_user" "$python" manage.py makemigrations --check --dry-run
+-if ((feishu_task_migration)); then
+-  manage_as "$service_user" "$python" manage.py migrate erp 0046_feishu_task_connection --noinput
++if [[ -n "$feishu_task_migration" ]]; then
++  manage_as "$service_user" "$python" manage.py migrate erp "$feishu_task_migration" --noinput
+diff --git a/feishu-team-task.js b/feishu-team-task.js
+index fd48dcbfda156c5d755e1b6e00445335d304a7b5..e49ebb0fbb9f459c94a25490cc0c39a93b0ecd02 100644
+--- a/feishu-team-task.js
++++ b/feishu-team-task.js
+@@ -595,0 +596 @@ function __taskStats() {
++  const connectionRoute = '#feishu-team/connections';
+@@ -603,0 +605,4 @@ function __taskStats() {
++  const signatureTime = new Intl.DateTimeFormat('zh-CN', {
++    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
++    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
++  });
+@@ -627 +632 @@ function __taskStats() {
+-    if (task.completedAt) return inputDate(task.completedAt);
++    if (task.completedAt) return task.evidence === 'member' ? signatureTime.format(task.completedAt) : inputDate(task.completedAt);
+@@ -677 +682 @@ function __taskStats() {
+-        person.completedAt ? h('time', { dateTime: new Date(person.completedAt).toISOString() }, inputDate(person.completedAt)) : null))));
++        person.completedAt ? h('time', { dateTime: new Date(person.completedAt).toISOString() }, signatureTime.format(person.completedAt)) : null))));
+@@ -968 +973 @@ function __taskStats() {
+-  function TaskConnection({ hash, account, onChange }) {
++  function TaskConnection() {
+@@ -978 +983,2 @@ function __taskStats() {
+-      const status = hash?.startsWith(teamRoute + '?') && new URLSearchParams(hash.split('?')[1]).get('feishu_connection');
++      const hash = window.location.hash;
++      const status = hash.startsWith(connectionRoute + '?') && new URLSearchParams(hash.split('?')[1]).get('feishu_connection');
+@@ -988 +994 @@ function __taskStats() {
+-        window.history.replaceState(null, '', teamRoute);
++        window.history.replaceState(null, '', connectionRoute);
+@@ -1018 +1024,2 @@ function __taskStats() {
+-        setConnection({ state: 'off' });
++        setConnection(null);
++        setAttempt(value => value + 1);
+@@ -1021 +1027,0 @@ function __taskStats() {
+-        onChange();
+@@ -1028,3 +1034,6 @@ function __taskStats() {
+-    const reconnect = connection?.state === 'reauthorize' ||
+-      (connection?.state === 'connected' && ['restricted', 'reauthorize'].includes(account?.state));
+-    return h('div', { className: 'dsh-ts-muted-panel' },
++    const reconnect = connection?.state !== 'off';
++    const labels = { connected: '已连接', reauthorize: '需重新授权' };
++    return h('div', { className: 'dsh-ts-root' },
++      h('style', null, STYLE),
++      h('header', { className: 'dsh-ts-head' }, h('h1', null, '账号连接')),
++      h('section', { className: 'dsh-ts-muted-panel' },
+@@ -1033 +1042 @@ function __taskStats() {
+-          h('b', null, connection?.name && !reconnect ? '已连接飞书账号 · ' + connection.name : '飞书账号同步'),
++          h('b', null, connection?.name ? (labels[connection.state] || '飞书账号') + ' · ' + connection.name : '我的飞书账号'),
+@@ -1036 +1045 @@ function __taskStats() {
+-          connection ? (connection.state !== 'connected' || reconnect) && h('button', {
++          connection ? h('button', {
+@@ -1046 +1055,9 @@ function __taskStats() {
+-      error ? h('p', { role: 'alert' }, error) : null);
++      error ? h('p', { role: 'alert' }, error) : null),
++      connection?.accounts ? h('section', { className: 'dsh-ts-card' },
++        h('header', { className: 'dsh-ts-section-head' }, h('h2', null, '已连接账号')),
++        connection.accounts.length ? h('div', { className: 'dsh-ts-ranking' },
++          h('table', null, h('thead', null, h('tr', null,
++            ['ERP 账号', '飞书账号', '授权状态'].map(label => h('th', { key: label }, label)))),
++          h('tbody', null, connection.accounts.map(row => h('tr', { key: row.erpName },
++            h('td', null, row.erpName), h('td', null, row.name || '—'), h('td', null, labels[row.state] || '—'))))))
++          : h('p', { className: 'dsh-ts-empty' }, '暂无已连接账号。')) : null);
+@@ -1049 +1066 @@ function __taskStats() {
+-  function Board({ hash, manageTaskConnection }) {
++  function Board({ hash }) {
+@@ -1160,2 +1176,0 @@ function __taskStats() {
+-      manageTaskConnection ? h(TaskConnection, { hash, account: failure?.data?.source?.account || source.account,
+-        onChange: () => { setResult(null); refreshNow(); } }) : null,
+@@ -1204 +1219,3 @@ function __taskStats() {
+-  return props => h(Boundary, null, h(Board, props));
++  const Page = props => h(Boundary, null, h(Board, props));
++  Page.Connection = props => h(Boundary, null, h(TaskConnection, props));
++  return Page;
+diff --git a/feishu-team.js b/feishu-team.js
+index ccc16e5f1243e248f6c6d056f410a5079e182f9c..d861c683a9f81daea40d6ef77720abc9d09b0f07 100644
+--- a/feishu-team.js
++++ b/feishu-team.js
+@@ -102,2 +102,2 @@
+-    return tab === 'attendance' ? h(Attendance, { permissions: state.permissions })
+-      : h(Tasks, { hash, manageTaskConnection: state.permissions.manageTaskConnection });
++    if (tab === 'connections') return h(Tasks.Connection);
++    return tab === 'attendance' ? h(Attendance, { permissions: state.permissions }) : h(Tasks, { hash });
+diff --git a/index.html b/index.html
+index 52678684618b831607076fe22365da593649aaea..71805392578867985c458e05f4bacf4eea3640d9 100644
+--- a/index.html
++++ b/index.html
+@@ -93,0 +94 @@
++          <button class="side-link" type="button" data-side-link data-feishu-tab="connections"><span>账号连接</span></button>
+@@ -1532 +1533 @@
+-  <script src="feishu-team-task.js?v=20261208-task-connection"></script>
++  <script src="feishu-team-task.js?v=20261208-member-signing"></script>
+@@ -1534,2 +1535,2 @@
+-  <script src="feishu-team.js?v=20261208-task-connection"></script>
+-  <script src="app.js?v=20261205-feishu-team-1"></script>
++  <script src="feishu-team.js?v=20261208-member-signing"></script>
++  <script src="app.js?v=20261208-member-signing"></script>
+diff --git a/tests/browser/feishu-team.test.mjs b/tests/browser/feishu-team.test.mjs
+index 31b15a23fbd0289dcbea5f5630663bf474d9c618..bcd0d532e1c9fccac7fb699b125576ba535a4a85 100644
+--- a/tests/browser/feishu-team.test.mjs
++++ b/tests/browser/feishu-team.test.mjs
+@@ -156 +156,2 @@ try {
+-      return route.fulfill({ json: { state: connectionState, name: connectionState === 'off' ? '' : '样例飞书账号' } });
++      return route.fulfill({ json: { state: connectionState, name: connectionState === 'off' ? '' : '样例飞书账号',
++        ...(manageConnection ? { accounts: [{ state: 'connected', erpName: '成员账号', name: '成员飞书账号' }] } : {}) } });
+@@ -362 +363,3 @@ try {
+-  await page.evaluate(() => { teamGateway.user = { id: 'connection-owner', is_owner: true }; setRoute('feishu-team', 'tasks'); });
++  await page.evaluate(() => { teamGateway.user = { id: 'connection-owner', is_owner: true }; setRoute('feishu-team', 'connections'); });
++  await tasks.getByRole('heading', { name: '账号连接', exact: true }).waitFor();
++  await tasks.getByText('成员飞书账号', { exact: true }).waitFor();
+@@ -371 +374 @@ try {
+-  await page.evaluate(() => { location.hash = '#feishu-team/tasks?feishu_connection=connected'; });
++  await page.evaluate(() => { location.hash = '#feishu-team/connections?feishu_connection=connected'; });
+@@ -373 +376 @@ try {
+-  await tasks.getByText('已连接飞书账号 · 样例飞书账号', { exact: true }).waitFor();
++  await tasks.getByText('已连接 · 样例飞书账号', { exact: true }).waitFor();
+diff --git a/tests/feishu-team-reporting.test.mjs b/tests/feishu-team-reporting.test.mjs
+index c42308281ad395de575c15e789ab4592d8040356..12d0a2429290344cc8209a724f07bdca69a4aaf3 100644
+--- a/tests/feishu-team-reporting.test.mjs
++++ b/tests/feishu-team-reporting.test.mjs
+@@ -78,0 +79,6 @@ test('owner authorization imports followed and assigned tasks and reads real ass
++
++  const multiple = await taskStats('task-overview', {}, null, { sources: [
++    { ...account, key: 'first-connection' }, { ...account, key: 'second-connection' },
++  ] })
++  assert.equal(multiple.body.company.total, 2)
++  assert.equal(multiple.body.source.account.count, 2)
+@@ -127,0 +134,22 @@ test('reports task signer counts without treating missing records as unsigned',
++test('legacy copies of the overall time do not become personal timestamps; verified individual clicks count before closure', () => {
++  const mirrored = normalizeTask(taskRecord('会签历史台账', {
++    '任务完成状态': true,
++    '完成时间': after,
++    '任务已完成人员': [{ ...first, completed_at: after }, { ...second, completed_at: after }],
++    '个人完成记录': JSON.stringify([{ id: first.id, completed_at: after }, { id: second.id, completed_at: after }]),
++  }), asOf)
++  assert.equal(memberOutcome(mirrored, first.id, asOf).completedAt, 0)
++  assert.equal(memberOutcome(mirrored, first.id, asOf).status, 'completed')
++  const live = { ...mirrored, done: false, completedAt: 0, finishers: [], detail: {
++    result: 'read', done: false, mode: 1, memberTimes: { [first.id]: before, [second.id]: 0 },
++  } }
++  assert.equal(memberOutcome(live, first.id, asOf).completedAt, before)
++  assert.equal(memberOutcome(live, first.id, asOf).status, 'onTime')
++  assert.equal(memberOutcome(live, second.id, asOf).status, 'overdueOpen')
++  const real = { ...mirrored, detail: { result: 'read', done: true, completedAt: after,
++    memberTimes: { [first.id]: before, [second.id]: after },
++  } }
++  assert.equal(memberOutcome(real, first.id, asOf).status, 'onTime')
++  assert.equal(memberOutcome(real, second.id, asOf).status, 'lateDone')
++})
++
+diff --git a/tests/site.test.mjs b/tests/site.test.mjs
+index 1253924e376e72acb7d1f95201494ade4f2124d6..ad4f17774c383711870eba7dff5477f2d7fa3e99 100644
+--- a/tests/site.test.mjs
++++ b/tests/site.test.mjs
+@@ -42 +42 @@ test("versions browser assets so production never mixes new markup with cached s
+-  assert.match(html, /feishu-team-task\.js\?v=20261208-task-connection/);
++  assert.match(html, /feishu-team-task\.js\?v=20261208-member-signing/);
+@@ -44 +44 @@ test("versions browser assets so production never mixes new markup with cached s
+-  assert.match(html, /feishu-team\.js\?v=20261208-task-connection/);
++  assert.match(html, /feishu-team\.js\?v=20261208-member-signing/);
+@@ -49 +49 @@ test("versions browser assets so production never mixes new markup with cached s
+-  assert.match(html, /app\.js\?v=20261205-feishu-team-1/);
++  assert.match(html, /app\.js\?v=20261208-member-signing/);
