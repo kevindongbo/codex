@@ -1,0 +1,400 @@
+diff --git a/backend/apps/erp/feishu_node/tasks.mjs b/backend/apps/erp/feishu_node/tasks.mjs
+index eee1ba8bb6900676bb127c0327dc48f44792bd52..6b136da584c4962f59d2e6e224856449ca77eef7 100644
+--- a/backend/apps/erp/feishu_node/tasks.mjs
++++ b/backend/apps/erp/feishu_node/tasks.mjs
+@@ -162,7 +162,7 @@ export function completionRecords(value, assignees) {
+ 
+ export function nativeMemberTimes(item, assignees) {
+   const times = completionRecords(item.assignee_related, assignees)
+-  removeCopiedCompletion(times, toMs(item.completed_at))
++  removeCopiedCompletion(times, toMs(item.completed_at), Number(item.mode) === 1 ? assignees.length : 0)
+   if (Number(item.mode) === 1 && (item.completed_at === '0' || item.completed_at === 0) &&
+       assignees.length > 1 && assignees.filter(person => times[person.id] > 0).length === assignees.length - 1) {
+     // With all other signatures known, an open all-sign task identifies the last pending assignee.
+@@ -182,15 +182,36 @@ function ledgerCompletionRecords(value, assignees) {
+   }
+ }
+ 
+-function ledgerMemberTimes(fields, assignees, completedAt) {
++function ledgerMemberTimes(fields, assignees, completedAt, isCountersign) {
+   const times = ledgerCompletionRecords(fields['个人完成记录'], assignees)
+-  removeCopiedCompletion(times, completedAt)
++  removeCopiedCompletion(times, completedAt, isCountersign ? assignees.length : 0)
+   return times
+ }
+ 
+-function removeCopiedCompletion(times, completedAt) {
+-  const copied = Object.keys(times).filter(id => completedAt > 0 && times[id] === completedAt)
+-  if (copied.length > 1) for (const id of copied) delete times[id]
++function sameCompletionSecond(left, right) {
++  return left > 0 && right > 0 && Math.floor(left / 1000) === Math.floor(right / 1000)
++}
++
++function copiedCompletionIds(times, completedAt, rosterSize) {
++  if (!completedAt) return []
++  const signed = Object.keys(times).filter(id => times[id] > 0)
++  const matchingClose = signed.filter(id => sameCompletionSecond(times[id], completedAt))
++  if (matchingClose.length > 1) return matchingClose
++  // Different Feishu feeds can disagree on the parent close time. A full roster
++  // with the same displayed second is ambiguous even when that feed differs.
++  if (rosterSize > 1 && signed.length === rosterSize &&
++      signed.every(id => sameCompletionSecond(times[id], times[signed[0]]))) return signed
++  return []
++}
++
++function removeCopiedCompletion(times, completedAt, rosterSize) {
++  for (const id of copiedCompletionIds(times, completedAt, rosterSize)) delete times[id]
++}
++
++function preferEarlierSignature(previous, incoming, closedAt) {
++  return previous > 0 && (incoming == null ||
++    (sameCompletionSecond(incoming, closedAt) && previous < incoming &&
++      !sameCompletionSecond(previous, closedAt)))
+ }
+ 
+ export function normalizeTask(record, observedAt) {
+@@ -207,12 +228,18 @@ export function normalizeTask(record, observedAt) {
+   const observed = toMs(observedAt)
+   const assignees = peopleOf(fields['负责人'])
+   const completedAt = toMs(fields['完成时间'])
++  const mode = textOf(fields['任务完成方式']).trim()
++  const countersign = mode === '1' || mode.startsWith('会签')
++  const finishers = peopleOf(fields['任务已完成人员'])
++  const finisherTimes = Object.fromEntries(assignees.map(({ id }) =>
++    [id, finishers.find(person => person.id === id)?.completedAt]))
++  const copied = new Set(copiedCompletionIds(finisherTimes, completedAt, countersign ? assignees.length : 0))
+   return {
+     id: sourceId || guid || record.record_id,
+     guid,
+     title: textOf(fields['任务标题']) || '未命名任务',
+     link,
+-    mode: textOf(fields['任务完成方式']).trim(),
++    mode,
+     group: textOf(fields['自定义分组']).trim(),
+     due,
+     allDay,
+@@ -223,9 +250,9 @@ export function normalizeTask(record, observedAt) {
+     observedAt: observed,
+     done: fields['任务完成状态'] === true,
+     assignees,
+-    finishers: peopleOf(fields['任务已完成人员']),
++    finishers: finishers.map(person => copied.has(person.id) ? { ...person, completedAt: 0 } : person),
+     finishersReported: Array.isArray(fields['任务已完成人员']),
+-    ledgerTimes: ledgerMemberTimes(fields, assignees, completedAt),
++    ledgerTimes: ledgerMemberTimes(fields, assignees, completedAt, countersign),
+   }
+ }
+ 
+@@ -554,21 +581,37 @@ function mergeTaskSources(ledger, native, account, previous) {
+       merged.set(item.guid, task)
+     }
+   }
+-  for (const [guid, task] of merged) retainMemberTimes(task, old.get(guid))
++  for (const [guid, task] of merged) {
++    discardMergedClosureTimes(task)
++    retainMemberTimes(task, old.get(guid))
++  }
+   return [...merged.values()]
+ }
+ 
++function discardMergedClosureTimes(task) {
++  if (modeLabel(task) !== '会签' || !taskDone(task)) return
++  const combined = { ...(currentLedgerState(task) ? task.ledgerTimes : {}), ...task.detail?.memberTimes }
++  const copied = copiedCompletionIds(combined, task.detail?.completedAt || task.completedAt, task.assignees.length)
++  if (!copied.length) return
++  task.ledgerTimes = { ...task.ledgerTimes }
++  if (task.detail?.memberTimes) task.detail = { ...task.detail, memberTimes: { ...task.detail.memberTimes } }
++  for (const id of copied) {
++    if (sameCompletionSecond(task.ledgerTimes[id], combined[id])) delete task.ledgerTimes[id]
++    if (sameCompletionSecond(task.detail?.memberTimes?.[id], combined[id])) delete task.detail.memberTimes[id]
++  }
++}
++
+ function retainMemberTimes(task, previous) {
+   if (!previous || isAny(task) || task.assignees.length < 2 ||
+       (previous.createdAt && task.createdAt && previous.createdAt !== task.createdAt) ||
+-      (taskDone(previous) && (!taskDone(task) || (previous.detail?.completedAt || previous.completedAt) !==
+-        (task.detail?.completedAt || task.completedAt)))) return
++      (taskDone(previous) && (!taskDone(task) || !sameCompletionSecond(previous.detail?.completedAt || previous.completedAt,
++        task.detail?.completedAt || task.completedAt)))) return
+   const reported = { ...task.ledgerTimes, ...task.detail?.memberTimes }
+   const completion = task.detail?.completedAt || task.completedAt
+   const retained = {}
+   for (const person of task.assignees) {
+     const time = knownMemberTime(previous, person.id)
+-    if (time > 0 && reported[person.id] == null && (!completion || time <= completion)) retained[person.id] = time
++    if (preferEarlierSignature(time, reported[person.id], completion) && (!completion || time <= completion)) retained[person.id] = time
+   }
+   if (Object.keys(retained).length) task.retainedTimes = retained
+ }
+@@ -623,12 +666,17 @@ function currentLedgerState(task) {
+ }
+ 
+ function knownMemberTime(task, id) {
+-  const native = task.childSigning?.memberTimes?.[id] ?? task.detail?.memberTimes?.[id]
+-  if (!currentLedgerState(task)) return native ?? task.retainedTimes?.[id]
+-  const finish = task.finishers.find(person => person.id === id)?.completedAt || undefined
+-  // Old finisher lists can carry the shared task time on every row.
+-  return native ?? task.ledgerTimes?.[id] ??
+-    task.retainedTimes?.[id] ?? (task.assignees.length > 1 && finish === task.completedAt ? undefined : finish)
++  const child = task.childSigning?.memberTimes?.[id]
++  if (child != null) return child
++  const closedAt = task.detail?.completedAt ?? task.completedAt
++  let reported = task.detail?.memberTimes?.[id]
++  if (reported == null && currentLedgerState(task)) {
++    const finish = task.finishers.find(person => person.id === id)?.completedAt || undefined
++    reported = task.ledgerTimes?.[id] ??
++      (task.assignees.length > 1 && sameCompletionSecond(finish, closedAt) ? undefined : finish)
++  }
++  const retained = task.retainedTimes?.[id]
++  return preferEarlierSignature(retained, reported, closedAt) ? retained : reported
+ }
+ 
+ function signingSnapshot(task) {
+@@ -644,11 +692,18 @@ function attachStoredSignatures(task, saved) {
+   if (!saved || modeLabel(task) !== '会签') return task
+   const state = signingSnapshot(task)
+   if ((saved.createdAt && state.createdAt && saved.createdAt !== state.createdAt) ||
+-      saved.completed && (!state.completed || (saved.closedAt && state.closedAt && saved.closedAt !== state.closedAt))) return task
++      saved.completed && (!state.completed ||
++        (saved.closedAt && state.closedAt && !sameCompletionSecond(saved.closedAt, state.closedAt)))) return task
++  const oldTimes = Object.fromEntries(task.assignees.flatMap(({ id }) => {
++    const member = saved.members?.[id]
++    return member && member.source !== 'childSync' ? [[id, toMs(member.at)]] : []
++  }))
++  const doubtful = new Set(copiedCompletionIds(oldTimes, saved.closedAt, task.assignees.length))
+   const retained = { ...task.retainedTimes }
+   for (const { id } of task.assignees) {
+     const time = toMs(saved.members?.[id]?.at)
+-    if (time && knownMemberTime(task, id) == null && (!state.closedAt || time <= state.closedAt)) retained[id] = time
++    if (!doubtful.has(id) && preferEarlierSignature(time, knownMemberTime(task, id), state.closedAt) &&
++        (!state.closedAt || time <= state.closedAt)) retained[id] = time
+   }
+   return { ...task, retainedTimes: retained }
+ }
+@@ -728,7 +783,7 @@ function nativeTaskDetail(task, native, checkedAt) {
+   const current = sameRoster && ((sameDue && sameCompletion) || (updatedAt && updatedAt >= task.updatedAt))
+   const memberTimes = current && Array.isArray(native.members)
+     ? nativeMemberTimes(native, task.assignees) : completionRecords(native.assignee_related, task.assignees)
+-  removeCopiedCompletion(memberTimes, completedAt)
++  removeCopiedCompletion(memberTimes, completedAt, Number(native.mode) === 1 || modeLabel(task) === '会签' ? task.assignees.length : 0)
+   if (!current) {
+     // A mirrored deadline can differ even when both sources describe the same completion.
+     // Accept the actual clicks in that case and keep the selected deadline for scoring.
+@@ -784,6 +839,7 @@ async function enrichTasks(tasks, tokenFor, expires) {
+           const previous = { ...task }
+           task.detail = detail
+           delete task.retainedTimes
++          discardMergedClosureTimes(task)
+           retainMemberTimes(task, previous)
+         }
+         else task.detail.checkedAt = checkedAt
+@@ -876,8 +932,7 @@ function taskSigning(task) {
+   const signerIds = any && finisherIds.size > 1 ? new Set() : finisherIds
+   const counts = { signed: 0, unsigned: 0, unknown: 0 }
+   const members = task.assignees.map(person => {
+-    let at = task.childSigning?.memberTimes?.[person.id] ?? task.detail?.memberTimes?.[person.id] ??
+-      (sameCompletion || task.retainedTimes?.[person.id] ? knownMemberTime(task, person.id) : undefined)
++    let at = knownMemberTime(task, person.id)
+     let state = 'unknown'
+     if (at === 0) state = 'unsigned'
+     else if (at || (!task.childSigning && signerIds.has(person.id)) || (done && single)) {
+@@ -899,6 +954,7 @@ function taskRow(task, item, now) {
+     id: task.id, title: task.title, link: task.link, group: task.group, mode: modeLabel(task),
+     deadline: due, allDay: datePrecision(task), completedAt: item.completedAt,
+     status: item.status, evidence: item.evidence, delayMs, signing: taskSigning(task),
++    taskCompletedAt: taskDone(task) ? task.childSigning?.finishedAt ?? task.detail?.completedAt ?? task.completedAt : 0,
+     statusAt: Math.min(now, task.staleAt || now),
+     completion: item.done && (task.assignees.length === 1 || isAny(task)) ? sharedCompletion(task) : undefined,
+   }
+@@ -1095,6 +1151,12 @@ export async function taskStats(action, params, snapshot, connection = { state:
+         if (task.detail && needsDetails(task)) task.detail = { ...task.detail, checkedAt: 0 }
+       }
+     }
++  } else {
++    source = { ...source, tasks: source.tasks.map(task => {
++      const current = { ...task }
++      discardMergedClosureTimes(current)
++      return current
++    }) }
+   }
+   if (!source.ledger.at && !source.native.lists.length && !source.account?.list) return unavailableReport(source, reload)
+ 
+diff --git a/feishu-team-task.js b/feishu-team-task.js
+index cc7a549d7d237faaaa018291e637c1b59cbdda71..696b8a3c7d592838162a96ba6ab270620b5c35e2 100644
+--- a/feishu-team-task.js
++++ b/feishu-team-task.js
+@@ -595,19 +595,14 @@ function __taskStats() {
+   const teamRoute = '#feishu-team/tasks';
+   const connectionRoute = '#feishu-team/connections';
+   const memberRoute = teamRoute + '/person/';
+-  const chinaTime = new Intl.DateTimeFormat('zh-CN', {
+-    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+-    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+-  });
+-  const chinaDate = new Intl.DateTimeFormat('zh-CN', {
+-    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+-  });
+-  const signatureTime = new Intl.DateTimeFormat('zh-CN', {
+-    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+-    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+-  });
++  const beijingOffset = 8 * 60 * 60 * 1000;
++  function formatBeijing(value, precision = 16) {
++    const milliseconds = Number(value);
++    if (!Number.isSafeInteger(milliseconds) || milliseconds <= 0 || milliseconds >= 253402214400000 - beijingOffset) return '—';
++    return new Date(milliseconds + beijingOffset).toISOString().slice(0, precision).replaceAll('-', '/').replace('T', ' ');
++  }
+   const number = value => value ?? 0;
+-  const inputDate = value => value ? chinaTime.format(value) : '—';
++  const inputDate = value => formatBeijing(value);
+   const percent = value => Number.isFinite(value) ? Math.round(value * 10) / 10 + '%' : '—';
+ 
+   function request(path, params) {
+@@ -616,7 +611,7 @@ function __taskStats() {
+ 
+   function dueLabel(task) {
+     if (!task.deadline) return '无截止';
+-    return task.allDay ? chinaDate.format(task.deadline) + ' 当天结束' : inputDate(task.deadline);
++    return task.allDay ? formatBeijing(task.deadline, 10) + ' 当天结束' : inputDate(task.deadline);
+   }
+ 
+   function delayLabel(ms) {
+@@ -629,7 +624,7 @@ function __taskStats() {
+   }
+ 
+   function completionLabel(task) {
+-    if (task.completedAt) return signatureTime.format(task.completedAt);
++    if (task.completedAt) return formatBeijing(task.completedAt, 19);
+     return task.completion ? '暂无整项完成时间' : '飞书未返回个人时间';
+   }
+ 
+@@ -691,7 +686,7 @@ function __taskStats() {
+         return h('li', { key: person.id },
+           h('b', null, person.name || '姓名未返回'),
+           h('span', { className: tone }, label),
+-          person.completedAt ? h('time', { dateTime: new Date(person.completedAt).toISOString() }, signatureTime.format(person.completedAt)) : null);
++          person.completedAt ? h('time', { dateTime: new Date(person.completedAt).toISOString() }, formatBeijing(person.completedAt, 19)) : null);
+       })));
+   }
+ 
+@@ -879,6 +874,8 @@ function __taskStats() {
+                 h('span', null, '截止 ', h('b', null, dueLabel(task))),
+                 ['completed', 'onTime', 'lateDone'].includes(task.status)
+                   ? h('span', null, task.completion ? '整项完成 ' : '本人完成 ', h('b', null, completionLabel(task))) : null,
++                !task.completion && task.taskCompletedAt && task.mode === '会签'
++                  ? h('span', null, '整项完成 ', h('b', null, formatBeijing(task.taskCompletedAt, 19))) : null,
+                 task.delayMs > 0 ? h('span', { className: 'bad' }, '逾期 ' + delayLabel(task.delayMs)) : null),
+               h(TaskSigners, { task })))
+               : h('p', { className: 'dsh-ts-empty muted' }, '此类任务没有记录。'))),
+@@ -1187,7 +1184,8 @@ function __taskStats() {
+           loading && data ? '正在同步飞书任务…' : readAt ? '最近成功读取 ' + inputDate(readAt) : '',
+           source.account?.state === 'ready' ? ' · 飞书账号任务 ' + source.account.count + ' 项' : '',
+           source.native?.state === 'ready' ? ' · 原生清单 ' + source.native.listCount + ' 个' : '',
+-          source.lastSyncedAt ? ' · 台账最近更新 ' + inputDate(source.lastSyncedAt) : '')),
++          source.lastSyncedAt ? ' · 台账最近更新 ' + inputDate(source.lastSyncedAt) : '',
++          readAt || source.lastSyncedAt ? ' · 北京时间' : '')),
+       h('div', { className: 'dsh-ts-toolbar' },
+         h('div', { className: 'dsh-ts-range' },
+           [['thisMonth', '本月'], ['lastMonth', '上月'], ['all', '全部']].map(([key, label]) =>
+diff --git a/index.html b/index.html
+index 9fd4df6658ce0309e694995113ce8d089325a398..891e0682254f2fd38cb315a501df1871b8cee8b7 100644
+--- a/index.html
++++ b/index.html
+@@ -1530,7 +1530,7 @@
+   <script src="market-profit.js?v=20261207-us-camera-warehouses"></script>
+   <script src="feishu-team-react.js?v=18.3.1"></script>
+   <script src="feishu-team-react-dom.js?v=18.3.1"></script>
+-  <script src="feishu-team-task.js?v=20261208-signing-attendance"></script>
++  <script src="feishu-team-task.js?v=20261209-signature-clock"></script>
+   <script src="feishu-team-attendance.js?v=20261208-signing-attendance"></script>
+   <script src="feishu-team.js?v=20261208-member-signing"></script>
+   <script src="app.js?v=20261208-member-signing"></script>
+diff --git a/tests/browser/feishu-team.test.mjs b/tests/browser/feishu-team.test.mjs
+index fee2ce7bcd1525b9fbf3ea8f17a1141af62afa8c..56eb2ee81373cd7c204a461c5b465ce839230ca1 100644
+--- a/tests/browser/feishu-team.test.mjs
++++ b/tests/browser/feishu-team.test.mjs
+@@ -64,6 +64,7 @@ try {
+   const deadline = Date.parse('2026-12-06T17:00:00+08:00');
+   const completed = {
+     id: 'late-fixture', title: '示例逾期任务', deadline, completedAt: deadline + 90 * 60000, delayMs: 90 * 60000, status: 'lateDone', mode: '会签',
++    taskCompletedAt: Date.parse('2026-12-06T20:15:00+08:00'),
+   };
+   const stillOpen = { id: 'open-fixture', title: '示例仍未完成任务', deadline, statusAt: serverNow,
+     delayMs: 120 * 60000, status: 'overdueOpen', mode: '会签',
+@@ -99,7 +100,7 @@ try {
+     employee_name: '演示成员 ' + String(index + 1).padStart(2, '0'),
+   })));
+   punches.push({ ...punches[1], day: 20261101 }, { ...punches[1], day: 20261130 });
+-  const source = { recordCount: 2, readAt: serverNow - 1000, asOf: serverNow };
++  const source = { recordCount: 2, readAt: serverNow - 1000, lastSyncedAt: serverNow - 90 * 60000, asOf: serverNow };
+   await page.route('**/api/**', async route => {
+     const url = new URL(route.request().url());
+     const path = url.pathname;
+@@ -189,6 +190,8 @@ try {
+   await tasks.getByRole('button', { name: '重试', exact: true }).click();
+   const lateCount = tasks.getByRole('button', { name: '任务样例员工 逾期完成 2' });
+   await lateCount.waitFor();
++  assert.match(await tasks.locator('.dsh-ts-meta').innerText(),
++    /最近成功读取\s+2026\/12\/07\s+01:59.*台账最近更新\s+2026\/12\/07\s+00:30.*北京时间/);
+   assert.equal(await tasks.getByLabel('结束', { exact: true }).inputValue(), '2026-12-07');
+   await tasks.getByLabel('类型', { exact: true }).selectOption('部门任务');
+   await tasks.getByRole('img', { name: '七天任务到期数量和按时率' }).waitFor();
+@@ -203,6 +206,7 @@ try {
+   assert.equal(await tasks.getByRole('heading', { name: '人员完成度排行' }).count(), 0);
+   assert.match(await tasks.innerText(), /截止\s+2026\/12\/06\s+17:00/);
+   assert.match(await tasks.innerText(), /本人完成\s+2026\/12\/06\s+18:30/);
++  assert.match(await tasks.innerText(), /整项完成\s+2026\/12\/06\s+20:15:00/);
+   assert.match(await tasks.innerText(), /逾期 1小时30分钟/);
+   await tasks.getByText('逾期完成 · 仍未完成', { exact: true }).waitFor();
+   const signerPanel = tasks.locator('.dsh-ts-task').filter({ hasText: stillOpen.title }).locator('details');
+diff --git a/tests/feishu-team-reporting.test.mjs b/tests/feishu-team-reporting.test.mjs
+index 295843ad197a71c63325401180be3dfe41e124bf..131b805d8cc9d9be69f0d01c73b33b780ee567ba 100644
+--- a/tests/feishu-team-reporting.test.mjs
++++ b/tests/feishu-team-reporting.test.mjs
+@@ -692,15 +692,29 @@ test('native task closure with copied team timestamps retains the earlier indivi
+   assert.equal(initial.body.groups.onTime[0].completedAt, before)
+   assert.deepEqual(initial.signatureEvidence[taskGuid].members[first.id], { at: before, source: 'native' })
+   now += 60001
+-  task = { ...open, updated_at: String(after), completed_at: String(after),
+-    assignee_related: [first, second].map(person => ({ id: person.id, completed_at: String(after) })) }
++  task = { ...open, updated_at: String(after + 700), completed_at: String(after + 700),
++    assignee_related: [first, second].map((person, index) => ({ id: person.id, completed_at: String(after + (index + 1) * 200) })) }
+   const closed = await taskStats('task-person', { id: first.id, evidence: '1' }, initial.snapshot)
+-  const signing = closed.body.groups.onTime[0].signing
++  const row = closed.body.groups.onTime[0]
++  const signing = row.signing
++  assert.equal(row.completedAt, before)
++  assert.equal(row.taskCompletedAt, after + 700)
+   assert.equal(signing.members.find(person => person.id === first.id).completedAt, before)
+   assert.equal(signing.members.find(person => person.id === second.id).completedAt, 0)
+   const afterCacheExpiry = await taskStats('task-person', { id: first.id }, undefined, undefined, undefined,
+     initial.signatureEvidence)
+   assert.equal(afterCacheExpiry.body.groups.onTime[0].completedAt, before)
++  const outdatedEvidence = { ...closed.signatureEvidence[taskGuid], members: {
++    [first.id]: { at: after + 200, source: 'native' }, [second.id]: { at: after + 400, source: 'native' },
++  } }
++  const withOldCopies = await taskStats('task-person', { id: first.id }, undefined, undefined, undefined,
++    { [taskGuid]: outdatedEvidence })
++  assert.equal(withOldCopies.body.groups.completed[0].completedAt, 0)
++  assert.equal(withOldCopies.body.groups.completed[0].taskCompletedAt, after + 700)
++  task = { ...task, assignee_related: [{ id: first.id, completed_at: String(after + 200) }] }
++  const incompleteResponse = await taskStats('task-person', { id: first.id }, undefined, undefined, undefined,
++    initial.signatureEvidence)
++  assert.equal(incompleteResponse.body.groups.onTime[0].completedAt, before)
+   task = { ...open, updated_at: String(now), assignee_related: [{ id: first.id, completed_at: '0' }] }
+   const reopened = await taskStats('task-person', { id: first.id }, undefined, undefined, undefined,
+     closed.signatureEvidence)
+diff --git a/tests/site.test.mjs b/tests/site.test.mjs
+index 4e6841ab25a8d53f575670e18f2126b66052945c..1e554ef3980054b252e2a29bc7e62b491a71c65f 100644
+--- a/tests/site.test.mjs
++++ b/tests/site.test.mjs
+@@ -39,7 +39,7 @@ test("serves the Dongbo cross-border Chinese operations shell", async () => {
+ test("versions browser assets so production never mixes new markup with cached scripts", async () => {
+   const html = await (await fetchPath("/index.html")).text();
+   assert.match(html, /styles\.css\?v=20261207-us-camera-warehouses/);
+-  assert.match(html, /feishu-team-task\.js\?v=20261208-signing-attendance/);
++  assert.match(html, /feishu-team-task\.js\?v=20261209-signature-clock/);
+   assert.match(html, /feishu-team-attendance\.js\?v=20261208-signing-attendance/);
+   assert.match(html, /feishu-team\.js\?v=20261208-member-signing/);
+   assert.match(html, /team\.js\?v=20261203-erp-catalog-1/);
