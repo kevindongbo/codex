@@ -190,6 +190,7 @@ test('task overview and filters load before native detail requests and share the
   assert.equal(filtered.body.company.total, 3)
   assert.equal(requests.length, 3)
   const result = await taskStats('task-overview', { evidence: '1' }, initial.snapshot)
+  assert.equal(result.body.evidence.taskAccessRejected, 1)
   assert.equal(result.body.people.find(person => person.id === second.id).lateDone, 1)
   assert.equal(result.body.people.find(person => person.id === second.id).done, 2)
   assert.equal(result.snapshot.tasks[0].detail.memberTimes['unrelated-fixture'], undefined)
@@ -244,6 +245,43 @@ const openNativeTask = {
   members: [...nativeMembers, { id: 'cli_fixture', type: 'app', role: 'assignee' }],
 }
 const feishuPage = data => Response.json({ code: 0, data })
+
+test('multiple completed tasks keep their own member times when the mirror deadline differs', async t => {
+  withSyntheticEnv(t, ['FEISHU_APP_ID', 'FEISHU_APP_SECRET', 'FEISHU_TASKSTATS_APP_TOKEN', 'FEISHU_TASKSTATS_TABLE_ID'])
+  t.mock.method(Date, 'now', () => asOf)
+  const secondGuid = taskGuid.replace(/1$/, '2')
+  const differentCompletionGuid = taskGuid.replace(/1$/, '3')
+  const changedRosterGuid = taskGuid.replace(/1$/, '4')
+  const ids = [taskGuid, secondGuid, differentCompletionGuid, changedRosterGuid]
+  const earlierByTask = new Map([[taskGuid, before], [secondGuid, before + 60_000]])
+  t.mock.method(globalThis, 'fetch', async input => {
+    const path = new URL(input).pathname
+    if (path.includes('/auth/')) return Response.json({ code: 0, tenant_access_token: 'fixture' })
+    if (path.endsWith('/records')) return feishuPage({ items: ids.map(id => taskRecord(id, {
+      '任务 GUID': id, '任务完成状态': true, '完成时间': after, '更新时间': after + 60_000,
+    })) })
+    if (path.endsWith('/tasklists')) return feishuPage({ items: [] })
+    const guid = path.split('/').at(-1)
+    assert.ok(ids.includes(guid))
+    return feishuPage({ task: {
+      guid, mode: 1, due: { timestamp: String(due - 2 * 60 * 60_000), is_all_day: false },
+      updated_at: String(after), completed_at: String(guid === differentCompletionGuid ? after - 10_000 : after),
+      members: guid === changedRosterGuid ? [nativeMembers[0]] : nativeMembers,
+      assignee_related: [
+        { id: first.id, completed_at: String(earlierByTask.get(guid) || before) },
+        { id: second.id, completed_at: String(after) },
+      ],
+    } })
+  })
+  const result = await taskStats('task-person', { id: first.id, evidence: '1' })
+  assert.equal(result.body.person.onTime, 2)
+  assert.deepEqual(result.body.groups.onTime.map(row => row.completedAt).sort(), [before, before + 60_000])
+  assert.ok(result.body.groups.onTime.every(row => row.deadline === due))
+  assert.equal(result.body.groups.completed.length, 2)
+  const other = await taskStats('task-person', { id: second.id }, result.snapshot)
+  assert.equal(other.body.person.lateDone, 2)
+  assert.ok(other.body.groups.lateDone.every(row => row.completedAt === after))
+})
 
 test('manual refresh finds a new native task before the Base row exists and deduplicates it when the row arrives', async t => {
   withSyntheticEnv(t, ['FEISHU_APP_ID', 'FEISHU_APP_SECRET', 'FEISHU_TASKSTATS_APP_TOKEN', 'FEISHU_TASKSTATS_TABLE_ID'])

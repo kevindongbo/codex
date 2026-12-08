@@ -684,7 +684,8 @@ function __taskStats() {
     const messages = [];
     if (missingTime) messages.push(missingTime + ' 项已完成记录没有可用的完成时间。');
     if (evidence?.scopeMissing) messages.push('读取会签个人时间需要 ERP 应用的「查看任务信息」权限（task:task:read）。');
-    else if (evidence?.restricted) messages.push('部分任务的详情读取被飞书拒绝，请核对这些任务所属清单的协作者。');
+    if (evidence?.taskAccessRejected) messages.push('飞书拒绝读取 ' + evidence.taskAccessRejected + ' 项任务的详情（1470403）。请让任务清单所有者将 ERP 对接应用加为可阅读协作者。');
+    else if (!evidence?.scopeMissing && evidence?.restricted) messages.push('部分任务的详情读取被飞书拒绝，请核对这些任务所属清单的协作者。');
     if (evidence?.connection || evidence?.unavailable) messages.push('部分个人完成时间暂未读取成功，可刷新重试。');
     return messages.length ? h('p', { className: 'dsh-ts-note' }, messages.join(' ')) : null;
   }

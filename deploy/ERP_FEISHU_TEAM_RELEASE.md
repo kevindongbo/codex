@@ -22,6 +22,16 @@
 
 从 GitHub 发布分支取已审核的完整提交号和 `deploy/jacstar-wms-release.sh`。在阿里云交互终端执行 `sudo bash "$release" feishu "$sha"`。该模式先做原发布预检，再补齐飞书配置并验证应用鉴权，然后备份、切换和重启。部署后检查运行中的 ERP 服务是否加载到配置。成功会打印 `Verified ERP release` 和回滚命令。应用鉴权不会读取任务、考勤或通讯录内容，数据可见范围仍需在授权 ERP 页面分别验收。
 
+## 会签任务个人完成时间验收
+
+由飞书工作清单所有者在飞书 API 调试台选择用户身份，调用 `POST /open-apis/task/v2/tasklists/{tasklist_guid}/add_members`。用应用 ID 指定 ERP 当前使用的对接应用，将角色设为 `viewer`。ERP 应用需要「查看任务信息」与「查看任务清单」的应用身份权限。`1470403` 表示调用身份缺少对应任务或清单的访问权限。
+
+```json
+{"members":[{"id":"ERP 应用的 App ID","type":"app","role":"viewer"}]}
+```
+
+把一项双人会签测试任务加入授权清单。先让一人在截止前点完成，再让另一人在截止后点完成。回到 ERP「飞书团队 → 任务统计」点刷新，打开两人的个人明细，确认各自显示点击完成的时间和对应状态。
+
 ## 旧离线包
 
 使用交付的 `deploy-feishu-team.sh` 和 `dongbo-erp-feishu-team.bundle`。它们应放在同一个 ECS 目录。在 ECS 上先运行下列命令。实时健康检查、Git 基线、静态构建依赖与数据库迁移状态都通过后会显示 `Preflight verified`。这一步不会切换 ERP 版本。

@@ -493,7 +493,17 @@ function nativeTaskDetail(task, native, checkedAt) {
   const sameRoster = !Array.isArray(native.members) ||
     (roster.size === task.assignees.length && task.assignees.every(person => roster.has(person.id)))
   const current = sameRoster && ((sameDue && sameCompletion) || (updatedAt && updatedAt >= task.updatedAt))
-  if (!current) return { checkedAt, result: 'sourceDisagrees' }
+  const memberTimes = completionRecords(native.assignee_related, task.assignees)
+  if (!current) {
+    // A mirrored deadline can differ even when both sources describe the same completion.
+    // Accept the actual clicks in that case and keep the selected deadline for scoring.
+    if (sameRoster && Array.isArray(native.members) && task.assignees.length > 1 && !isAny(task) &&
+        Number(native.mode) === 1 && task.done && task.completedAt && sameCompletion && completedAt) {
+      const verifiedTimes = Object.fromEntries(Object.entries(memberTimes).filter(([, time]) => time > 0 && time <= completedAt))
+      if (Object.keys(verifiedTimes).length) return { checkedAt, result: 'read', memberTimes: verifiedTimes }
+    }
+    return { checkedAt, result: 'sourceDisagrees' }
+  }
   return {
     checkedAt,
     result: 'read',
@@ -503,7 +513,7 @@ function nativeTaskDetail(task, native, checkedAt) {
     createdAt: toMs(native.created_at),
     completedAt: knownCompletion ? completedAt : undefined,
     done: knownCompletion ? Boolean(completedAt) : undefined,
-    memberTimes: completionRecords(native.assignee_related, task.assignees),
+    memberTimes,
   }
 }
 
@@ -684,6 +694,7 @@ export function buildTaskReport(tasks, params = {}, now = Date.now()) {
   const evidence = {
     restricted: relevant.filter(task => task.detail?.result === 'restricted').length,
     scopeMissing: relevant.some(task => task.detail?.reason === 'scope'),
+    taskAccessRejected: relevant.filter(task => Number(task.detail?.code) === 1470403).length,
     unavailable: relevant.filter(task => task.detail?.result === 'unavailable').length,
   }
   if (personId) {
