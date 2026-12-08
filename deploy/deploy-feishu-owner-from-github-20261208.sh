@@ -16,9 +16,8 @@ bundle="$work/release.bundle"
 release="$work/release.sh"
 repo="$work/source"
 
-curl --fail --silent --show-error --proto '=https' --max-time 30 \
-  'https://raw.githubusercontent.com/kevindongbo/codex/88b60ab5579013108e0591cd3b2a2fa68a920d01/deploy/feishu-owner-oauth-20261208.patch' \
-  --output "$patch"
+# The deployment command fetches the release branch from the ERP GitHub origin.
+git -C "$app" show '88b60ab5579013108e0591cd3b2a2fa68a920d01:deploy/feishu-owner-oauth-20261208.patch' > "$patch"
 printf '%s  %s\n' 'c6eb4dc0b6f3641c30682402281dc4766270dc104d9e572daf2e78cb3eca13a8' "$patch" | sha256sum -c -
 
 git -C "$app" merge-base --is-ancestor HEAD "$base" || {
