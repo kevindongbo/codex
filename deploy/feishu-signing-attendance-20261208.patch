@@ -1,0 +1,1717 @@
+diff --git a/backend/apps/erp/feishu_node/attendance.mjs b/backend/apps/erp/feishu_node/attendance.mjs
+index 9660efaeaf7130aae5578ced876a8509dc233eb7..1c6a1958e342437067d65d5c5d64c9b7d7b0fa5c 100644
+--- a/backend/apps/erp/feishu_node/attendance.mjs
++++ b/backend/apps/erp/feishu_node/attendance.mjs
+@@ -1,8 +1,9 @@
+ import { createHash } from 'node:crypto'
+-import { beijingDayStart, calendarDays, DAY_MS } from './report_dates.mjs'
++import { BEIJING_TIME_ZONE, beijingDayStart, calendarDays, DAY_MS, sourceDateTime } from './report_dates.mjs'
+ 
+ // Adapted from kevindongbo/deekpseek-FSZY, attendance-board/index.js.
+ const DEFAULT_BASE = 'https://open.feishu.cn/open-apis'
++const MAKEUP_OUTING = '补时长专用'
+ 
+ const RESULT_LABELS = {
+   Normal: '正常',
+@@ -138,16 +139,10 @@ function punchInterval(start, end, workDate) {
+   return interval[0] >= -1440 && interval[1] <= 2880 ? interval : null
+ }
+ 
+-function approvalTime(value) {
+-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(value)) return NaN
+-  const iso = value.replace(' ', 'T')
+-  return Date.parse(/(?:Z|[+-]\d{2}:?\d{2})$/.test(iso) ? iso : iso + '+08:00')
+-}
+-
+-function approvalPortion(item, day) {
++function approvalPortion(item, day, interval = [0, 1440]) {
+   const midnight = beijingDayStart(day)
+-  const start = Math.max(midnight, approvalTime(item.start))
+-  const end = Math.min(midnight + DAY_MS, approvalTime(item.end))
++  const start = Math.max(midnight + interval[0] * 60000, item.startAt)
++  const end = Math.min(midnight + interval[1] * 60000, item.endAt)
+   return end > start ? [(start - midnight) / 60000, (end - midnight) / 60000] : null
+ }
+ 
+@@ -181,7 +176,7 @@ export function buildMatrix(tasks, options = {}) {
+     const person = personOf(userId, name)
+     if (!person.days.has(day)) person.days.set(day, {
+       punches: [], results: new Set(), shift: '', work: [], scheduled: [],
+-      leave: [], approvedWork: [], overtime: [], upstreamPending: false, incompletePunch: false, hasResult: false,
++      leave: [], approvedWork: [], makeupWork: [], overtime: [], upstreamPending: false, incompletePunch: false, hasResult: false,
+     })
+     return person.days.get(day)
+   }
+@@ -226,13 +221,26 @@ export function buildMatrix(tasks, options = {}) {
+     const [userId] = key.split('|')
+     for (const [type, label] of [['outs', '外出'], ['trips', '出差'], ['overtime', '加班'], ['leaves', '请假']]) {
+       for (const item of record[type] || []) {
+-        const identity = JSON.stringify([userId, type, item.id || '', item.start, item.end, item.name || ''])
+-        allApprovals.set(identity, { ...item, userId, type, label: item.name || label })
++        const startAt = sourceDateTime(item.start, item.timeZone)
++        const endAt = sourceDateTime(item.end, item.timeZone)
++        if (!(endAt > startAt)) continue
++        const identity = JSON.stringify([userId, type, item.id || '', item.typeId || '', startAt, endAt, item.name || ''])
++        const makeup = type === 'outs' && item.name?.trim() === MAKEUP_OUTING
++        allApprovals.set(identity, { userId, type, startAt, endAt, makeup, label: type === 'leaves' && item.name || label })
+       }
+     }
+   }
+   for (const item of allApprovals.values()) {
+     for (const day of days) {
++      if (item.makeup) {
++        const existing = people.get(item.userId)?.days.get(day)
++        const intervals = existing?.scheduled.length ? existing.scheduled : [undefined]
++        for (const interval of intervals) {
++          const portion = approvalPortion(item, dayIso(day), interval)
++          if (portion) bucketOf(item.userId, '', day).makeupWork.push(portion)
++        }
++        continue
++      }
+       const portion = approvalPortion(item, dayIso(day))
+       if (!portion) continue
+       const bucket = bucketOf(item.userId, '', day)
+@@ -265,13 +273,14 @@ export function buildMatrix(tasks, options = {}) {
+     personKeys.push(createHash('sha256').update(String(id)).digest('hex').slice(0, 24))
+     const lookup = {}
+     for (const [day, data] of person.days) {
+-      if (!data.hasResult && !data.upstreamPending && !data.scheduled.length && !data.results.size) continue
++      if (!data.hasResult && !data.upstreamPending && !data.scheduled.length && !data.results.size && !data.makeupWork.length) continue
+       returnedDays.add(day)
+       lookup[dayIso(day)] = {
+         work: data.work,
+         scheduled: data.scheduled,
+         leave: data.leave,
+         approvedWork: data.approvedWork,
++        makeupWork: data.makeupWork,
+         overtime: data.overtime,
+         hasResult: data.hasResult,
+         upstreamPending: data.upstreamPending,
+@@ -358,6 +367,18 @@ export async function pullAttendance(from, to, roster) {
+   const tasks = []
+   const remedies = new Map()
+   const approvals = new Map()
++  const groups = new Map()
++  function groupTimeZone(group) {
++    if (!group) return BEIJING_TIME_ZONE
++    if (!groups.has(group)) {
++      const endpoint = '/attendance/v1/groups/' + encodeURIComponent(group) + '?employee_type=employee_id&dept_type=open_id'
++      groups.set(group, feishu(token, endpoint, { noRetry: true }).then(data => {
++        new Intl.DateTimeFormat('en', { timeZone: data.time_zone })
++        return data.time_zone || BEIJING_TIME_ZONE
++      }).catch(() => BEIJING_TIME_ZONE))
++    }
++    return groups.get(group)
++  }
+   const unavailable = new Set()
+   const query = (endpoint, payload, suffix = '') => feishu(
+     token, '/attendance/v1/' + endpoint + '/query?employee_type=employee_id' + suffix,
+@@ -377,7 +398,8 @@ export async function pullAttendance(from, to, roster) {
+     const valid = batch.filter(id => !excluded.has(id))
+     const visible = new Set(valid)
+     for (const id of batch) if (excluded.has(id)) unavailable.add(id)
+-    tasks.push(...(result.user_task_results || []).filter(item => visible.has(item.user_id)))
++    const records = (result.user_task_results || []).filter(item => visible.has(item.user_id))
++    tasks.push(...records)
+     if (!valid.length) return
+     const [remedyData, approvalData] = await Promise.all([
+       query('user_task_remedys', {
+@@ -394,14 +416,22 @@ export async function pullAttendance(from, to, roster) {
+         workType: remedy.work_type, time: clockText(remedy.time) || clockText(remedy.remedy_time),
+       })
+     }
+-    for (const record of approvalData.user_approvals || []) {
+-      if (!visible.has(record.user_id)) continue
++    const currentGroups = new Map()
++    for (const record of records) {
++      const previous = currentGroups.get(record.user_id)
++      if (record.group_id && (!previous || Number(record.day) >= Number(previous.day))) currentGroups.set(record.user_id, record)
++    }
++    const approved = (approvalData.user_approvals || []).filter(record => visible.has(record.user_id))
++    const timeZones = new Map(await Promise.all([...new Set(approved.map(record => record.user_id))].map(async id =>
++      [id, await groupTimeZone(currentGroups.get(id)?.group_id)])))
++    for (const record of approved) {
+       const key = record.user_id + '|' + Number(record.date)
+       const combined = approvals.get(key) || { outs: [], leaves: [], trips: [], overtime: [] }
+-      for (const [key, source] of [['outs', 'outs'], ['trips', 'trips'], ['overtime', 'overtime_works'], ['leaves', 'leaves']]) {
++      for (const [kind, source] of [['outs', 'outs'], ['trips', 'trips'], ['overtime', 'overtime_works'], ['leaves', 'leaves']]) {
+         for (const item of record[source] || []) {
+-          const name = source === 'leaves' ? item.i18n_names?.ch || '' : ''
+-          combined[key].push({ id: item.approval_id, start: item.start_time, end: item.end_time, name })
++          const name = ['outs', 'leaves'].includes(source) ? item.i18n_names?.ch || '' : ''
++          combined[kind].push({ id: item.approval_id, typeId: item.uniq_id, start: item.start_time, end: item.end_time,
++            name, timeZone: timeZones.get(record.user_id) })
+         }
+       }
+       approvals.set(key, combined)
+diff --git a/backend/apps/erp/feishu_node/bridge.mjs b/backend/apps/erp/feishu_node/bridge.mjs
+index 4f80a41c0e890b84b5fb16135e7c18bc960f2a85..8bf62f3317e791e7373df2d786bf5307a2597744 100644
+--- a/backend/apps/erp/feishu_node/bridge.mjs
++++ b/backend/apps/erp/feishu_node/bridge.mjs
+@@ -1,6 +1,7 @@
+ import { createHash } from 'node:crypto'
+ import { buildShareRecords, feishu, loadCredentials, pullAttendance, tenantToken } from './attendance.mjs'
+ import { taskStats } from './tasks.mjs'
++import { syncTaskSigning } from './task_signing.mjs'
+ 
+ export class BoardError extends Error {
+   constructor(code, message) {
+@@ -85,7 +86,8 @@ export async function publishAttendance(action, data, call) {
+ }
+ 
+ export async function dispatch(action, data) {
+-  if (action === 'task-overview' || action === 'task-person') return taskStats(action, data.params, data.snapshot, data.account)
++  if (action === 'task-overview' || action === 'task-person') return taskStats(action, data.params, data.snapshot, data.account, data.pilot, data.stored)
++  if (action === 'task-signing-sync') return syncTaskSigning(data)
+   if (action === 'attendance') return pullAttendance(data.from, data.to, data.roster)
+   if (action !== 'publish-preview' && action !== 'publish') throw new BoardError('invalid', '操作无效')
+   publicationTarget()
+diff --git a/backend/apps/erp/feishu_node/report_dates.mjs b/backend/apps/erp/feishu_node/report_dates.mjs
+index 2032f5f1cc3c263cd3a4a08ed27e288ef822ae3b..207154b23e41c6cb32a46f2707556264f2793079 100644
+--- a/backend/apps/erp/feishu_node/report_dates.mjs
++++ b/backend/apps/erp/feishu_node/report_dates.mjs
+@@ -1,4 +1,5 @@
+ export const DAY_MS = 86400000
++export const BEIJING_TIME_ZONE = 'Asia/Shanghai'
+ const BEIJING_OFFSET_MS = 8 * 3600000
+ 
+ export function beijingDay(ms) {
+@@ -9,6 +10,20 @@ export function beijingDayStart(day) {
+   return Date.parse(day + 'T00:00:00+08:00')
+ }
+ 
++export function sourceDateTime(value, timeZone = BEIJING_TIME_ZONE) {
++  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(value)) return NaN
++  const time = value.replace(' ', 'T')
++  if (/(?:Z|[+-]\d{2}:?\d{2})$/.test(time)) return Date.parse(time)
++  if (timeZone === BEIJING_TIME_ZONE) return Date.parse(time + '+08:00')
++  const civil = Date.parse(time + 'Z')
++  if (!Number.isFinite(civil)) return NaN
++  const formatter = new Intl.DateTimeFormat('en', { timeZone, timeZoneName: 'longOffset' })
++  const offsetAt = instant => formatter.formatToParts(instant)
++    .find(part => part.type === 'timeZoneName').value.slice(3) || 'Z'
++  const first = Date.parse(time + offsetAt(civil))
++  return Date.parse(time + offsetAt(first))
++}
++
+ export function calendarDays(from, to) {
+   const dates = []
+   const end = beijingDayStart(to)
+diff --git a/backend/apps/erp/feishu_node/task_signing.mjs b/backend/apps/erp/feishu_node/task_signing.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..9680b4e909c7ab24d60d0f2c469f699289ce90c3
+--- /dev/null
++++ b/backend/apps/erp/feishu_node/task_signing.mjs
+@@ -0,0 +1,175 @@
++import { setTimeout as wait } from 'node:timers/promises'
++import { beijingDayStart } from './report_dates.mjs'
++import {
++  GUID, RELATED_TASKS, assigneeMembers, get, nativeMemberTimes, nativePages, readFeishu,
++  signingChildExtra, signingChildKey, signingChildMember, toMs,
++} from './tasks.mjs'
++
++const ID_FORMAT = { user_id_type: 'open_id' }
++const OMITTED = Symbol('omitted')
++const stage = '同步飞书会签子任务'
++
++function taskPath(guid) {
++  return '/task/v2/tasks/' + encodeURIComponent(guid)
++}
++
++function dueOf(task) {
++  const timestamp = toMs(task.due?.timestamp)
++  return timestamp ? { timestamp: String(timestamp), is_all_day: task.due?.is_all_day === true } : null
++}
++
++function sameDue(left, right) {
++  return left?.timestamp === right?.timestamp && left?.is_all_day === right?.is_all_day
++}
++
++function membersOf(task) {
++  return [...new Map(assigneeMembers(task.members)
++    .filter(person => /^ou_[A-Za-z0-9_-]+$/.test(person.id)).map(person => [person.id, person])).values()]
++}
++
++function sameMembers(task, assignees) {
++  const ids = membersOf(task).map(person => person.id)
++  return ids.length === assignees.length && assignees.every(person => ids.includes(person.id))
++}
++
++function signedChildTime(child, member) {
++  if (!child || Number(child.mode) !== 1 || !sameMembers(child, [member])) return undefined
++  return nativeMemberTimes(child, [member])[member.id]
++}
++
++export async function syncTaskSigning({ account, startDate, previous = {}, apply = false, limit = 12 }) {
++  const since = beijingDayStart(startDate)
++  if (!Number.isFinite(since) || !account?.token || !account.openId ||
++      (apply && !account.canWrite)) throw Object.assign(new Error('请先核对试点日期和主账号的飞书任务授权'), { code: 'credentials' })
++  const expires = Date.now() + 19_000
++  const read = (path, query = ID_FORMAT) => get(account.token, path, query, expires, stage)
++  let nextWrite = 0
++  async function write(path, method, payload) {
++    if (!apply) throw new Error('试点预览只读取任务')
++    const delay = nextWrite - Date.now()
++    if (delay > 0) await wait(delay)
++    nextWrite = Date.now() + 150
++    const response = await readFeishu(path, ID_FORMAT, {
++      method,
++      headers: { Authorization: 'Bearer ' + account.token, 'Content-Type': 'application/json; charset=utf-8' },
++      body: JSON.stringify(payload),
++    }, expires, stage, { retry: false })
++    return response.data?.task
++  }
++  const patchTask = (guid, fields) => write(taskPath(guid), 'PATCH', { task: fields, update_fields: Object.keys(fields) })
++  const source = await nativePages(account.token, RELATED_TASKS, expires, 5000, stage)
++  const parents = Object.create(null)
++  const checked = Object.create(null)
++  const candidates = new Map()
++  for (const task of source) {
++    if (!GUID.test(task?.guid) || task.parent_task_guid || task.repeat_rule ||
++        toMs(task.created_at) < since || Number(task.mode) === 2 ||
++        (task.creator?.id && task.creator.id !== account.openId)) continue
++    const id = task.guid.toLowerCase()
++    candidates.set(id, task)
++    if (previous.parents?.[id]) parents[id] = previous.parents[id]
++    if (previous.checked?.[id]) checked[id] = previous.checked[id]
++  }
++  const summary = { eligible: 0, needed: 0, created: 0, closed: 0, unverified: 0, failed: 0 }
++  const queue = [...candidates].filter(([id, item]) => parents[id] || !toMs(item.completed_at))
++    .sort(([left], [right]) => (checked[left] || 0) - (checked[right] || 0))
++    .slice(0, limit)
++  const generated = new Set(previous.children || [])
++
++  async function inspect(guid) {
++    const parent = (await read(taskPath(guid))).task
++    if (!parent || !GUID.test(parent.guid) || parent.guid.toLowerCase() !== guid ||
++        Number(parent.mode) !== 1 || parent.creator?.id !== account.openId ||
++        parent.parent_task_guid || parent.repeat_rule || toMs(parent.created_at) < since) return
++    const assignees = membersOf(parent)
++    if (assignees.length < 2 || assignees.length !== assigneeMembers(parent.members).length) return
++    const memberTimes = nativeMemberTimes(parent, assignees)
++    if (!parents[guid] && (toMs(parent.completed_at) || assignees.every(person => memberTimes[person.id] != null))) return
++    summary.eligible++
++    const path = taskPath(guid) + '/subtasks'
++    const due = dueOf(parent)
++    const children = await nativePages(account.token, path, expires, 500, stage)
++    const byMember = new Map()
++    for (const child of children) {
++      if (!GUID.test(child?.guid) || child.parent_task_guid?.toLowerCase() !== guid) continue
++      const member = signingChildMember(child)
++      if (!member) continue
++      generated.add(child.guid.toLowerCase())
++      byMember.set(member, byMember.has(member) ? OMITTED : child)
++    }
++
++    const progress = Object.create(null)
++    for (const person of assignees) {
++      let child = byMember.get(person.id)
++      const nativeTime = memberTimes[person.id]
++      if (!child && nativeTime > 0) {
++        progress[person.id] = nativeTime
++        continue
++      }
++      if (!child && !toMs(parent.completed_at)) {
++        summary.needed++
++        if (apply) {
++          parents[guid] ||= { assigneeIds: assignees.map(person => person.id), memberTimes: {}, finishedAt: 0, checkedAt: Date.now() }
++          child = await write(path, 'POST', {
++            summary: ('个人签到 · ' + (parent.summary || '飞书任务')).slice(0, 255),
++            members: [{ id: person.id, type: 'user', role: 'assignee' }],
++            ...(due && { due }),
++            extra: signingChildExtra(guid, person.id),
++            client_token: signingChildKey(guid, person.id),
++          })
++          if (!GUID.test(child?.guid)) throw new Error('飞书未确认已创建子任务')
++          generated.add(child.guid.toLowerCase())
++          byMember.set(person.id, child)
++          summary.created++
++        }
++      }
++      if (child === OMITTED || (child && !sameMembers(child, [person]))) {
++        if (nativeTime > 0) progress[person.id] = nativeTime
++        summary.unverified++
++        continue
++      }
++      if (!child) continue
++      if (!toMs(child.completed_at) && apply) {
++        const updates = {}
++        if (Number(child.mode) !== 1) updates.mode = 1
++        if (!sameDue(dueOf(child), due)) updates.due = due
++        if (Object.keys(updates).length) {
++          const updated = await patchTask(child.guid, updates)
++          if (updated) child = updated
++        }
++      }
++      const checkedChild = toMs(child.completed_at) || Number(child.mode) !== 1
++        ? (await read(taskPath(child.guid))).task : child
++      const time = signedChildTime(checkedChild, person)
++      if (time > 0 || nativeTime > 0) progress[person.id] = Math.min(time || Infinity, nativeTime || Infinity)
++      else if (checkedChild && Number(checkedChild.mode) === 1 && sameMembers(checkedChild, [person]) &&
++          ['0', 0].includes(checkedChild.completed_at)) progress[person.id] = 0
++      else summary.unverified++
++    }
++
++    if (!byMember.size && !parents[guid]) return
++    const finishedAt = assignees.every(person => progress[person.id] > 0)
++      ? Math.max(...Object.values(progress)) : 0
++    parents[guid] = { assigneeIds: assignees.map(person => person.id), memberTimes: progress, finishedAt, checkedAt: Date.now() }
++    if (apply && finishedAt && !toMs(parent.completed_at)) {
++      const current = (await read(taskPath(guid))).task
++      if (current && Number(current.mode) === 1 && current.creator?.id === account.openId &&
++          sameMembers(current, assignees) && !toMs(current.completed_at) && sameDue(dueOf(current), due)) {
++        await patchTask(guid, { completed_at: String(finishedAt) })
++        summary.closed++
++      }
++    }
++  }
++
++  for (const [guid] of queue) {
++    if (Date.now() > expires - 2000) break
++    checked[guid] = Date.now()
++    try {
++      await inspect(guid)
++    } catch (error) {
++      summary.failed++
++      if ([429, 401].includes(error.httpStatus) || Number(error.code) === 99991672) break
++    }
++  }
++  return { summary, snapshot: { parents, children: [...generated].slice(-5000), checked } }
++}
+diff --git a/backend/apps/erp/feishu_node/tasks.mjs b/backend/apps/erp/feishu_node/tasks.mjs
+index 828fc8a4bd81c1b04b2b3be273a3f84596a7c20b..eee1ba8bb6900676bb127c0327dc48f44792bd52 100644
+--- a/backend/apps/erp/feishu_node/tasks.mjs
++++ b/backend/apps/erp/feishu_node/tasks.mjs
+@@ -1,4 +1,5 @@
+ // Combine Bitable history, application tasklists, and the connected owner's tasks.
++import { createHash } from 'node:crypto'
+ import { setTimeout as wait } from 'node:timers/promises'
+ import { beijingDay, beijingDayStart, calendarDays, DAY_MS } from './report_dates.mjs'
+ 
+@@ -8,11 +9,11 @@ const DETAIL_TTL = 5 * 60_000
+ const MAX_RECORDS = 5000
+ const MAX_DETAILS_PER_READ = 12
+ const TASKLISTS = '/task/v2/tasklists'
+-const RELATED_TASKS = '/task/v2/task_v2/list_related_task'
++export const RELATED_TASKS = '/task/v2/task_v2/list_related_task'
+ const FALLBACK_AGE = 15 * 60_000
+ const LEDGER_REQUEST_TIMEOUT = 5500
+ const LEDGER_READ_TIMEOUT = 12_000
+-const GUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
++export const GUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
+ 
+ const statusKeys = [
+   'onTime', 'lateDone', 'overdueOpen', 'open', 'completed',
+@@ -44,7 +45,7 @@ function temporaryError(error) {
+     error.httpStatus >= 500 || Number(error.code) === 1470500
+ }
+ 
+-async function readFeishu(path, query, options, expires, stage, { retry = true, requestTimeout = 2750 } = {}) {
++export async function readFeishu(path, query, options, expires, stage, { retry = true, requestTimeout = 2750 } = {}) {
+   const url = new URL(API + path)
+   url.search = new URLSearchParams(query)
+   async function attempt() {
+@@ -78,7 +79,7 @@ async function readFeishu(path, query, options, expires, stage, { retry = true,
+   }
+ }
+ 
+-async function get(token, path, query, expires, stage, limits) {
++export async function get(token, path, query, expires, stage, limits) {
+   const body = await readFeishu(path, query, { headers: { Authorization: 'Bearer ' + token } }, expires, stage, limits)
+   if (!body.data || typeof body.data !== 'object' || Array.isArray(body.data)) {
+     throw new SourceError('飞书返回了无效响应', 'incomplete', stage)
+@@ -128,7 +129,7 @@ function taskLink(value) {
+   return ''
+ }
+ 
+-function toMs(value) {
++export function toMs(value) {
+   const number = Number(value)
+   return Number.isSafeInteger(number) && number > 0 && number < 253402214400000 ? number : 0
+ }
+@@ -143,7 +144,7 @@ function peopleOf(value) {
+   return [...people.values()]
+ }
+ 
+-function completionRecords(value, assignees) {
++export function completionRecords(value, assignees) {
+   const allowed = new Set(assignees.map(person => person.id))
+   const times = Object.create(null)
+   const conflicts = new Set()
+@@ -159,8 +160,9 @@ function completionRecords(value, assignees) {
+   return times
+ }
+ 
+-function nativeMemberTimes(item, assignees) {
++export function nativeMemberTimes(item, assignees) {
+   const times = completionRecords(item.assignee_related, assignees)
++  removeCopiedCompletion(times, toMs(item.completed_at))
+   if (Number(item.mode) === 1 && (item.completed_at === '0' || item.completed_at === 0) &&
+       assignees.length > 1 && assignees.filter(person => times[person.id] > 0).length === assignees.length - 1) {
+     // With all other signatures known, an open all-sign task identifies the last pending assignee.
+@@ -182,9 +184,13 @@ function ledgerCompletionRecords(value, assignees) {
+ 
+ function ledgerMemberTimes(fields, assignees, completedAt) {
+   const times = ledgerCompletionRecords(fields['个人完成记录'], assignees)
++  removeCopiedCompletion(times, completedAt)
++  return times
++}
++
++function removeCopiedCompletion(times, completedAt) {
+   const copied = Object.keys(times).filter(id => completedAt > 0 && times[id] === completedAt)
+   if (copied.length > 1) for (const id of copied) delete times[id]
+-  return times
+ }
+ 
+ export function normalizeTask(record, observedAt) {
+@@ -193,7 +199,7 @@ export function normalizeTask(record, observedAt) {
+   const link = taskLink(fields['任务链接']) || taskLink(fields['任务标题'])
+   const linkParams = link ? new URL(link).searchParams : null
+   const guid = [textOf(fields['任务 GUID']).trim(), sourceId, linkParams?.get('guid'), linkParams?.get('task_guid')]
+-    .find(value => value && GUID.test(value)) || ''
++    .find(value => value && GUID.test(value))?.toLowerCase() || ''
+   const due = toMs(fields['截止时间'])
+   const allDay = typeof fields['是否全天'] === 'boolean'
+     ? fields['是否全天']
+@@ -273,10 +279,29 @@ function taskKey(task) {
+   return task.guid ? task.guid.toLowerCase() : task.id
+ }
+ 
+-function assigneeMembers(members) {
++export function assigneeMembers(members) {
+   return (Array.isArray(members) ? members : []).filter(member => member?.role === 'assignee' && member.type !== 'app')
+ }
+ 
++export function signingChildKey(parent, member) {
++  return createHash('sha256').update(JSON.stringify([parent.toLowerCase(), member])).digest('hex')
++}
++
++export function signingChildExtra(parent, member) {
++  return Buffer.from(JSON.stringify(['dongbo.erp.signing.v1', signingChildKey(parent, member), member])).toString('base64')
++}
++
++export function signingChildMember(task) {
++  if (!GUID.test(task.parent_task_guid) || typeof task.extra !== 'string' || task.extra.length > 512) return ''
++  try {
++    const [kind, key, member] = JSON.parse(Buffer.from(task.extra, 'base64').toString('utf8'))
++    return kind === 'dongbo.erp.signing.v1' && typeof member === 'string' &&
++      key === signingChildKey(task.parent_task_guid, member) ? member : ''
++  } catch {
++    return ''
++  }
++}
++
+ function taskFromList(item, group, observedAt) {
+   const guid = typeof item.guid === 'string' && GUID.test(item.guid) ? item.guid.toLowerCase() : ''
+   if (!guid) throw new SourceError('原生清单返回了无效的任务标识', 'incomplete')
+@@ -284,6 +309,7 @@ function taskFromList(item, group, observedAt) {
+   const completedAt = toMs(item.completed_at)
+   return {
+     native: true, id: guid, guid, group, observedAt, title: textOf(item.summary).trim() || '未命名任务',
++    generatedSignature: Boolean(signingChildMember(item)),
+     link: 'https://applink.feishu.cn/client/todo/detail?guid=' + guid + '&mode=app',
+     due: toMs(item.due?.timestamp), allDay: item.due?.is_all_day === true,
+     explicitAllDay: typeof item.due?.is_all_day === 'boolean',
+@@ -293,7 +319,7 @@ function taskFromList(item, group, observedAt) {
+   }
+ }
+ 
+-async function nativePages(token, path, expires, maxItems, stage = '读取原生任务清单') {
++export async function nativePages(token, path, expires, maxItems, stage = '读取原生任务清单') {
+   const items = []
+   const pages = new Set()
+   let page = ''
+@@ -359,8 +385,13 @@ async function readConnectedAccounts(connection, expires, previous) {
+   }
+   const ordered = lists.sort((left, right) => Number(Boolean(left.stale)) - Number(Boolean(right.stale)) || right.at - left.at)
+   const freshest = new Map()
++  const copies = new Map()
+   for (const list of ordered) {
+     for (const task of list.tasks) {
++      if (!list.stale) {
++        if (!copies.has(task.guid)) copies.set(task.guid, [])
++        copies.get(task.guid).push(task)
++      }
+       const selected = freshest.get(task.guid)
+       if (!selected || (Boolean(list.stale) === Boolean(selected.list.stale) && task.updatedAt > selected.task.updatedAt)) {
+         freshest.set(task.guid, { list, task })
+@@ -368,7 +399,23 @@ async function readConnectedAccounts(connection, expires, previous) {
+     }
+   }
+   const uniqueLists = ordered.map(list => ({ ...list,
+-    tasks: list.tasks.filter(task => freshest.get(task.guid).list === list) }))
++    tasks: list.tasks.filter(task => freshest.get(task.guid).list === list).map(task => {
++      if (list.stale) return task
++      const times = { ...task.ledgerTimes }
++      const conflicts = new Set()
++      const ids = new Set(task.assignees.map(person => person.id))
++      for (const copy of copies.get(task.guid) || []) {
++        if (copy === task || !task.updatedAt || copy.updatedAt !== task.updatedAt || copy.mode !== task.mode ||
++            copy.done !== task.done || copy.completedAt !== task.completedAt) continue
++        for (const [id, time] of Object.entries(copy.ledgerTimes)) {
++          if (!ids.has(id)) continue
++          if (Object.hasOwn(times, id) && times[id] !== time) conflicts.add(id)
++          else times[id] = time
++        }
++      }
++      for (const id of conflicts) delete times[id]
++      return { ...task, ledgerTimes: times }
++    }) }))
+   const states = Object.values(parts).map(part => part.state)
+   const state = !sources.length ? 'off' : states.includes('ready') ? 'ready' :
+     states.includes('cached') ? 'cached' : states.includes('restricted') ? 'restricted' :
+@@ -487,7 +534,7 @@ function mergeTaskSources(ledger, native, account, previous) {
+         ...item, assignees, id: saved?.id || item.id, group: saved?.group || item.group,
+         staleAt: list.stale ? list.at : 0,
+         createdAt: item.createdAt || saved?.createdAt || 0, mode: item.mode || saved?.mode || '',
+-        finishers: sameCompletion ? saved.finishers.filter(person => ids.has(person.id)) : [],
++        finishers: sameCompletion ? saved.finishers : [],
+         finishersReported: Boolean(sameCompletion && saved.finishersReported &&
+           assignees.length === saved.assignees.length && saved.assignees.every(person => ids.has(person.id))),
+         ledgerTimes: {
+@@ -507,9 +554,25 @@ function mergeTaskSources(ledger, native, account, previous) {
+       merged.set(item.guid, task)
+     }
+   }
++  for (const [guid, task] of merged) retainMemberTimes(task, old.get(guid))
+   return [...merged.values()]
+ }
+ 
++function retainMemberTimes(task, previous) {
++  if (!previous || isAny(task) || task.assignees.length < 2 ||
++      (previous.createdAt && task.createdAt && previous.createdAt !== task.createdAt) ||
++      (taskDone(previous) && (!taskDone(task) || (previous.detail?.completedAt || previous.completedAt) !==
++        (task.detail?.completedAt || task.completedAt)))) return
++  const reported = { ...task.ledgerTimes, ...task.detail?.memberTimes }
++  const completion = task.detail?.completedAt || task.completedAt
++  const retained = {}
++  for (const person of task.assignees) {
++    const time = knownMemberTime(previous, person.id)
++    if (time > 0 && reported[person.id] == null && (!completion || time <= completion)) retained[person.id] = time
++  }
++  if (Object.keys(retained).length) task.retainedTimes = retained
++}
++
+ function datePrecision(task) {
+   return typeof task.detail?.allDay === 'boolean' ? task.detail.allDay : task.allDay
+ }
+@@ -549,15 +612,82 @@ function modeLabel(task) {
+ }
+ 
+ function taskDone(task) {
++  if (task.childSigning) return task.childSigning.finishedAt > 0
+   return task.detail?.done ?? task.done
+ }
+ 
++function currentLedgerState(task) {
++  const nativeCompletedAt = task.detail?.completedAt
++  return (task.detail?.done ?? task.done) === task.done &&
++    (!nativeCompletedAt || !task.completedAt || Math.floor(nativeCompletedAt / 1000) === Math.floor(task.completedAt / 1000))
++}
++
+ function knownMemberTime(task, id) {
+-  const native = task.detail?.memberTimes?.[id]
++  const native = task.childSigning?.memberTimes?.[id] ?? task.detail?.memberTimes?.[id]
++  if (!currentLedgerState(task)) return native ?? task.retainedTimes?.[id]
+   const finish = task.finishers.find(person => person.id === id)?.completedAt || undefined
+   // Old finisher lists can carry the shared task time on every row.
+   return native ?? task.ledgerTimes?.[id] ??
+-    (task.assignees.length > 1 && finish === task.completedAt ? undefined : finish)
++    task.retainedTimes?.[id] ?? (task.assignees.length > 1 && finish === task.completedAt ? undefined : finish)
++}
++
++function signingSnapshot(task) {
++  return {
++    createdAt: task.detail?.createdAt || task.createdAt || 0,
++    completed: taskDone(task),
++    closedAt: task.childSigning?.finishedAt ?? task.detail?.completedAt ?? task.completedAt,
++    updatedAt: Math.max(task.updatedAt || 0, task.detail?.updatedAt || 0),
++  }
++}
++
++function attachStoredSignatures(task, saved) {
++  if (!saved || modeLabel(task) !== '会签') return task
++  const state = signingSnapshot(task)
++  if ((saved.createdAt && state.createdAt && saved.createdAt !== state.createdAt) ||
++      saved.completed && (!state.completed || (saved.closedAt && state.closedAt && saved.closedAt !== state.closedAt))) return task
++  const retained = { ...task.retainedTimes }
++  for (const { id } of task.assignees) {
++    const time = toMs(saved.members?.[id]?.at)
++    if (time && knownMemberTime(task, id) == null && (!state.closedAt || time <= state.closedAt)) retained[id] = time
++  }
++  return { ...task, retainedTimes: retained }
++}
++
++function snapshotSignatures(task, saved, now) {
++  if (!task.guid || task.staleAt || modeLabel(task) !== '会签') return undefined
++  const state = signingSnapshot(task)
++  if (saved?.updatedAt && state.updatedAt < saved.updatedAt) return undefined
++  const members = Object.create(null)
++  for (const { id } of task.assignees) {
++    const at = knownMemberTime(task, id)
++    if (!(at > 0) || (state.closedAt && at > state.closedAt)) continue
++    const source = task.childSigning?.memberTimes?.[id] === at ? 'childSync' :
++      task.detail?.memberTimes?.[id] === at || (task.native && task.ledgerTimes?.[id] === at) ? 'native' :
++        saved?.members?.[id]?.at === at ? saved.members[id].source : 'ledger'
++    members[id] = { at, source }
++  }
++  const ids = Object.keys(members)
++  if (!saved && !ids.length) return undefined
++  if (saved && state.createdAt === saved.createdAt && state.completed === saved.completed &&
++      state.closedAt === saved.closedAt && state.updatedAt === saved.updatedAt &&
++      ids.length === Object.keys(saved.members || {}).length &&
++      ids.every(id => members[id].at === saved.members[id]?.at)) return undefined
++  const observedAt = Math.min(now, Math.max(task.detail?.checkedAt || 0, task.observedAt || 0,
++    task.childSigning?.checkedAt || 0))
++  return observedAt ? { ...state, members, observedAt } : undefined
++}
++
++function sharedCompletion(task) {
++  const completedAt = task.detail?.completedAt ?? task.completedAt
++  const finishers = task.done && completedAt === task.completedAt
++    ? task.finishers.filter(person => !person.completedAt || person.completedAt === completedAt) : []
++  const members = task.assignees.filter(person => {
++    const time = knownMemberTime(task, person.id)
++    return time > 0 && time === completedAt
++  })
++  const candidates = new Map([...finishers, ...members].map(person => [person.id, person]))
++  const actor = candidates.size === 1 ? [...candidates.values()][0] : null
++  return { completedAt, actor: actor && actor.name !== actor.id ? actor.name : '' }
+ }
+ 
+ function needsDetails(task) {
+@@ -569,7 +699,7 @@ function needsDetails(task) {
+   const done = taskDone(task)
+   if (done && !(detail?.completedAt || task.completedAt)) return true
+   if (task.native && task.assignees.length > 1 && !detail?.mode && !task.mode) return true
+-  if (task.assignees.length < 2 || isAny(task)) return false
++  if (task.assignees.length < 2 || isAny(task)) return done && !sharedCompletion(task).actor && detail?.result !== 'read'
+   return task.assignees.some(person => {
+     const time = knownMemberTime(task, person.id)
+     return time == null || (!done && time === 0)
+@@ -598,6 +728,7 @@ function nativeTaskDetail(task, native, checkedAt) {
+   const current = sameRoster && ((sameDue && sameCompletion) || (updatedAt && updatedAt >= task.updatedAt))
+   const memberTimes = current && Array.isArray(native.members)
+     ? nativeMemberTimes(native, task.assignees) : completionRecords(native.assignee_related, task.assignees)
++  removeCopiedCompletion(memberTimes, completedAt)
+   if (!current) {
+     // A mirrored deadline can differ even when both sources describe the same completion.
+     // Accept the actual clicks in that case and keep the selected deadline for scoring.
+@@ -615,6 +746,7 @@ function nativeTaskDetail(task, native, checkedAt) {
+     allDay: typeof native.due?.is_all_day === 'boolean' ? native.due.is_all_day : undefined,
+     mode: [1, 2].includes(Number(native.mode)) ? Number(native.mode) : undefined,
+     createdAt: toMs(native.created_at),
++    updatedAt,
+     completedAt: knownCompletion ? completedAt : undefined,
+     done: knownCompletion ? Boolean(completedAt) : undefined,
+     memberTimes,
+@@ -624,7 +756,8 @@ function nativeTaskDetail(task, native, checkedAt) {
+ async function enrichTasks(tasks, tokenFor, expires) {
+   const now = Date.now()
+   const queue = tasks.filter(task => tokenFor(task) && shouldFetchDetail(task, now))
+-    .map(task => ({ task, priority: ['onTime', 'open'].includes(teamOutcome(task, now).status) ? 1 : 0 }))
++    .map(task => ({ task, priority: modeLabel(task) === '会签' ?
++      Number(['onTime', 'open'].includes(teamOutcome(task, now).status)) : 2 }))
+     .sort((a, b) => (a.task.detail?.checkedAt || 0) - (b.task.detail?.checkedAt || 0) ||
+       a.priority - b.priority || scopeAnchor(b.task) - scopeAnchor(a.task))
+     .slice(0, MAX_DETAILS_PER_READ)
+@@ -647,14 +780,23 @@ async function enrichTasks(tasks, tokenFor, expires) {
+           user_id_type: 'open_id',
+         }, detailEnd, '读取成员完成时间', { retry: false })
+         const detail = nativeTaskDetail(task, data.task, checkedAt)
+-        if (detail.result === 'read' || task.detail?.result !== 'read') task.detail = detail
++        if (detail.result === 'read' || task.detail?.result !== 'read') {
++          const previous = { ...task }
++          task.detail = detail
++          delete task.retainedTimes
++          retainMemberTimes(task, previous)
++        }
+         else task.detail.checkedAt = checkedAt
+       } catch (error) {
+         const code = Number(error.code)
+         if (rateLimited(error)) pause = Math.max(pause, 60_000)
+         if ([99991672, 99991679].includes(code)) pause = DETAIL_TTL
+         const failure = failureOf(error)
+-        if (accessDenied(error)) task.detail = { checkedAt, result: 'restricted', ...failure }
++        if (accessDenied(error)) {
++          const previous = { ...task }
++          task.detail = { checkedAt, result: 'restricted', ...failure }
++          retainMemberTimes(task, previous)
++        }
+         else if (task.detail?.result === 'read') task.detail.checkedAt = checkedAt
+         else task.detail = { checkedAt, result: 'unavailable', ...failure }
+       }
+@@ -675,7 +817,7 @@ function completedOutcome(task, completedAt, evidence) {
+ }
+ 
+ export function teamOutcome(task, now) {
+-  if (taskDone(task)) return completedOutcome(task, task.detail?.completedAt ?? task.completedAt, 'task')
++  if (taskDone(task)) return completedOutcome(task, task.childSigning?.finishedAt ?? task.detail?.completedAt ?? task.completedAt, 'task')
+   const due = deadline(task)
+   const observed = Math.min(now, task.staleAt || now)
+   return outcome(due && observed > due ? 'overdueOpen' : 'open', false)
+@@ -688,24 +830,17 @@ export function memberOutcome(task, personId, now) {
+   const done = taskDone(task)
+   const finishedAt = task.detail?.completedAt ?? task.completedAt
+   const recorded = knownMemberTime(task, personId)
+-  if (task.assignees.length > 1 && isAny(task)) {
+-    if (recorded) return completedOutcome(task, recorded, 'member')
++  if (task.assignees.length === 1 || isAny(task)) {
+     return done ? completedOutcome(task, finishedAt, 'shared') : pending
+   }
+-  if (task.assignees.length === 1) {
+-    return done || recorded ? completedOutcome(task, recorded || finishedAt, 'member') : pending
+-  }
+   if (recorded === 0) return pending
+   if (recorded) return completedOutcome(task, recorded, 'member')
+-  const credited = task.finishers.find(person => person.id === personId)
++  const currentLedger = !task.childSigning && currentLedgerState(task)
++  const credited = currentLedger && task.finishers.some(person => person.id === personId)
+   if (credited || done) {
+-    const wasCompleteAtRead = Boolean(credited || task.done) && task.observedAt > 0 && task.observedAt <= due
+-    if (due && ((done && finishedAt && finishedAt <= due) || wasCompleteAtRead)) {
+-      return outcome('onTime', true, 0, 'confirmedBeforeDeadline')
+-    }
+     return outcome('completed', true, 0, 'ledger')
+   }
+-  return pending
++  return currentLedger && task.finishersReported ? pending : outcome('open', false, 0, 'unknown')
+ }
+ 
+ function bucket() {
+@@ -735,18 +870,17 @@ function taskSigning(task) {
+   const done = taskDone(task)
+   const single = task.assignees.length === 1
+   const any = isAny(task)
+-  const all = task.detail?.mode ? task.detail.mode === 1 : task.mode === '1' || task.mode.startsWith('会签')
+   const nativeCompletedAt = task.detail?.completedAt
+-  const sameCompletion = done === task.done &&
+-    (!nativeCompletedAt || !task.completedAt || Math.floor(nativeCompletedAt / 1000) === Math.floor(task.completedAt / 1000))
++  const sameCompletion = currentLedgerState(task) && done === task.done
+   const finisherIds = new Set(sameCompletion ? task.finishers.map(person => person.id) : [])
+   const signerIds = any && finisherIds.size > 1 ? new Set() : finisherIds
+   const counts = { signed: 0, unsigned: 0, unknown: 0 }
+   const members = task.assignees.map(person => {
+-    let at = task.detail?.memberTimes?.[person.id] ?? (sameCompletion ? knownMemberTime(task, person.id) : undefined)
++    let at = task.childSigning?.memberTimes?.[person.id] ?? task.detail?.memberTimes?.[person.id] ??
++      (sameCompletion || task.retainedTimes?.[person.id] ? knownMemberTime(task, person.id) : undefined)
+     let state = 'unknown'
+     if (at === 0) state = 'unsigned'
+-    else if (at || signerIds.has(person.id) || (done && (single || all))) {
++    else if (at || (!task.childSigning && signerIds.has(person.id)) || (done && single)) {
+       state = 'signed'
+       if (single && !at) at = nativeCompletedAt ?? task.completedAt
+     } else if (!done && (single || any || (sameCompletion && task.finishersReported))) state = 'unsigned'
+@@ -765,6 +899,8 @@ function taskRow(task, item, now) {
+     id: task.id, title: task.title, link: task.link, group: task.group, mode: modeLabel(task),
+     deadline: due, allDay: datePrecision(task), completedAt: item.completedAt,
+     status: item.status, evidence: item.evidence, delayMs, signing: taskSigning(task),
++    statusAt: Math.min(now, task.staleAt || now),
++    completion: item.done && (task.assignees.length === 1 || isAny(task)) ? sharedCompletion(task) : undefined,
+   }
+ }
+ 
+@@ -928,7 +1064,7 @@ function unavailableReport(source, changed) {
+     snapshot: changed ? source : null, changed }
+ }
+ 
+-export async function taskStats(action, params, snapshot, connection = { state: 'off' }) {
++export async function taskStats(action, params, snapshot, connection = { state: 'off' }, pilot = {}, stored = {}) {
+   const appId = process.env.FEISHU_APP_ID || ''
+   const secret = process.env.FEISHU_APP_SECRET || ''
+   const appToken = process.env.FEISHU_TASKSTATS_APP_TOKEN || process.env.BITABLE_APP_TOKEN || ''
+@@ -999,12 +1135,26 @@ export async function taskStats(action, params, snapshot, connection = { state:
+   const requestedAt = toMs(params.as_of)
+   const sameReading = action === 'task-person' && !reload && toMs(params.read_at) === source.at
+   const asOf = sameReading && requestedAt >= source.at && requestedAt <= now ? requestedAt : now
+-  const body = buildTaskReport(source.tasks, action === 'task-person' ? params : { ...params, id: '' }, asOf)
++  const generated = new Set(pilot.children || [])
++  const reportTasks = source.tasks.filter(task => !task.generatedSignature && !generated.has(task.guid)).map(task => {
++    const childSigning = pilot.parents?.[task.guid]
++    if (!childSigning || isAny(task) || task.assignees.length < 2 || task.assignees.length !== childSigning.assigneeIds?.length ||
++        !task.assignees.every(person => childSigning.assigneeIds.includes(person.id))) return attachStoredSignatures(task, stored[task.guid])
++    return attachStoredSignatures({ ...task, childSigning }, stored[task.guid])
++  })
++  const body = buildTaskReport(reportTasks, action === 'task-person' ? params : { ...params, id: '' }, asOf)
+   body.source = sourceInfo(source, asOf)
++  body.source.recordCount = reportTasks.length
++  body.source.account.count = source.account?.list?.tasks?.filter(task =>
++    !task.generatedSignature && !generated.has(task.guid)).length || 0
+   if (action === 'task-overview') {
+-    body.taskGroups = [...new Set(source.tasks.map(task => task.group).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-Hans-CN'))
++    body.taskGroups = [...new Set(reportTasks.map(task => task.group).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-Hans-CN'))
+   }
+   body.evidence = { ...body.evidence, more: hasDetails(), connection: detailFailure?.reason }
+   const changed = reload || collect
+-  return { body, snapshot: changed ? source : null, changed }
++  const signatureEvidence = Object.fromEntries(scopedTasks(reportTasks, scope).flatMap(task => {
++    const entry = snapshotSignatures(task, stored[task.guid], now)
++    return entry ? [[task.guid, entry]] : []
++  }))
++  return { body, snapshot: changed ? source : null, changed, signatureEvidence }
+ }
+diff --git a/backend/apps/erp/feishu_task_oauth.py b/backend/apps/erp/feishu_task_oauth.py
+index 815847dcd86803c95d9d5cf3174ece043a3e28a8..c867577072fb28f07ed904a148ffca42b78de535 100644
+--- a/backend/apps/erp/feishu_task_oauth.py
++++ b/backend/apps/erp/feishu_task_oauth.py
+@@ -1,8 +1,9 @@
+-"""Read-only Feishu task authorization for the ERP's owner-managed connection."""
++"""Feishu task authorization for the ERP's owner and member connections."""
+ 
+ import base64
+ import hashlib
+ import json
++import os
+ import secrets
+ import uuid
+ from datetime import timedelta
+@@ -32,6 +33,7 @@ EXCHANGE_URL = 'https://open.feishu.cn/open-apis/authen/v2/oauth/token'
+ REFRESH_URL = 'https://accounts.feishu.cn/oauth/v3/token'
+ USER_URL = 'https://open.feishu.cn/open-apis/authen/v1/user_info'
+ READ_SCOPE = 'task:task:read'
++WRITE_SCOPE = 'task:task:write'
+ SCOPES = READ_SCOPE + ' offline_access'
+ COOKIE = 'erp_feishu_task_authorization'
+ PENDING_SECONDS = 600
+@@ -89,7 +91,7 @@ def _store_tokens(row, result):
+     access = result.get('access_token')
+     refresh = result.get('refresh_token')
+     durations = (result.get('expires_in'), result.get('refresh_token_expires_in'))
+-    if not isinstance(scopes, str) or READ_SCOPE not in scopes.split() or not refresh:
++    if not isinstance(scopes, str) or not {READ_SCOPE, WRITE_SCOPE}.intersection(scopes.split()) or not refresh:
+         raise FeishuAuthorizationError('scope')
+     if any(not isinstance(value, str) or not value.isascii() or
+            any(ord(char) < 33 or ord(char) > 126 for char in value) or not 1 <= len(value) <= 16_384
+@@ -97,7 +99,7 @@ def _store_tokens(row, result):
+                type(duration) is not int or not 0 < duration <= 366 * 86_400 for duration in durations):
+         raise FeishuAuthorizationError()
+     now = timezone.now()
+-    row.credentials = encrypt_secret(json.dumps({'access': access, 'refresh': refresh}))
++    row.credentials = encrypt_secret(json.dumps({'access': access, 'refresh': refresh, 'scope': scopes}))
+     row.access_expires_at = now + timedelta(seconds=durations[0])
+     row.refresh_expires_at = now + timedelta(seconds=durations[1])
+     return access
+@@ -120,10 +122,11 @@ def begin(organization, owner):
+     config = _app_config()
+     state, browser, verifier = (secrets.token_urlsafe(48) for _ in range(3))
+     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('=')
++    scopes = SCOPES + ' ' + WRITE_SCOPE if owner.is_superuser and os.environ.get('FEISHU_TASK_SIGNING_PILOT_FROM') else SCOPES
+     pending = {
+         'state': _digest(state), 'browser': _digest(browser), 'verifier': encrypt_secret(verifier),
+         'at': int(timezone.now().timestamp()), 'owner': str(owner.pk), 'owner_version': validate_account(owner),
+-        'app': config['FEISHU_APP_ID'],
++        'app': config['FEISHU_APP_ID'], 'scope': scopes,
+     }
+     with transaction.atomic():
+         row, _ = _account_rows(organization, owner).select_for_update().get_or_create(
+@@ -133,7 +136,7 @@ def begin(organization, owner):
+         row.save(update_fields=['pending'])
+     url = AUTHORIZE_URL + '?' + urlencode({
+         'client_id': config['FEISHU_APP_ID'], 'response_type': 'code', 'redirect_uri': REDIRECT_URI,
+-        'scope': SCOPES, 'state': state, 'code_challenge': challenge, 'code_challenge_method': 'S256',
++        'scope': scopes, 'state': state, 'code_challenge': challenge, 'code_challenge_method': 'S256',
+         'prompt': 'consent',
+     })
+     return url, browser
+@@ -193,7 +196,7 @@ def _complete(request):
+             tokens = _provider(EXCHANGE_URL, {
+                 'grant_type': 'authorization_code', 'client_id': config['FEISHU_APP_ID'],
+                 'client_secret': config['FEISHU_APP_SECRET'], 'code': code, 'redirect_uri': REDIRECT_URI,
+-                'code_verifier': decrypt_secret(pending['verifier']), 'scope': SCOPES,
++                'code_verifier': decrypt_secret(pending['verifier']), 'scope': pending.get('scope', SCOPES),
+             })
+             access = _store_tokens(row, tokens)
+             identity = _provider(USER_URL, token=access).get('data')
+@@ -277,7 +280,8 @@ def _task_account(rows):
+         if row.app_id != config['FEISHU_APP_ID'] or _expired(row, timezone.now()):
+             return '', {'state': 'reauthorize'}
+         if row.access_expires_at and row.access_expires_at > timezone.now() + REFRESH_BUFFER:
+-            access = json.loads(decrypt_secret(row.credentials))['access']
++            credentials = json.loads(decrypt_secret(row.credentials))
++            access = credentials['access']
+         else:
+             with transaction.atomic():
+                 row = rows.select_for_update().first()
+@@ -287,10 +291,13 @@ def _task_account(rows):
+                 access = credentials['access']
+                 if not row.access_expires_at or row.access_expires_at <= timezone.now() + REFRESH_BUFFER:
+                     try:
++                        refresh_scopes = SCOPES
++                        if isinstance(row, FeishuTaskConnection) and WRITE_SCOPE in credentials.get('scope', '').split():
++                            refresh_scopes += ' ' + WRITE_SCOPE
+                         result = _provider(REFRESH_URL, {
+                             'grant_type': 'refresh_token', 'client_id': row.app_id,
+                             'client_secret': config['FEISHU_APP_SECRET'], 'refresh_token': credentials['refresh'],
+-                            'scope': SCOPES,
++                            'scope': refresh_scopes,
+                         }, form=True)
+                         access = _store_tokens(row, result)
+                     except FeishuAuthorizationError as error:
+@@ -302,6 +309,10 @@ def _task_account(rows):
+                             return str(row.generation), {'state': 'unavailable'}
+                     else:
+                         row.save(update_fields=['credentials', 'access_expires_at', 'refresh_expires_at'])
+-        return str(row.generation), {'state': 'connected', 'token': access, 'openId': row.open_id}
++                        credentials = json.loads(decrypt_secret(row.credentials))
++        account = {'state': 'connected', 'token': access, 'openId': row.open_id}
++        if isinstance(row, FeishuTaskConnection) and WRITE_SCOPE in credentials.get('scope', '').split():
++            account['canWrite'] = True
++        return str(row.generation), account
+     except (FeishuConfigError, ImproperlyConfigured, DjangoValidationError, ValueError, KeyError):
+         return '', {'state': 'reauthorize'}
+diff --git a/backend/apps/erp/feishu_team.py b/backend/apps/erp/feishu_team.py
+index 230b69546ca6a78c630c1a7fd667db4bc42cdc26..9f651f09c25ed8f110828908f004109862bc9c44 100644
+--- a/backend/apps/erp/feishu_team.py
++++ b/backend/apps/erp/feishu_team.py
+@@ -19,7 +19,7 @@ from rest_framework.views import APIView
+ 
+ from . import feishu_task_oauth
+ from .feishu_settings import FEISHU_ENV, FeishuConfigError, load_feishu_config, require_app
+-from .models import Organization
++from .models import FeishuTaskSigningEvidence, Organization
+ from .permissions import is_owner, request_organization, user_has_capability
+ from .single_tenant import active_internal_membership
+ 
+@@ -65,6 +65,29 @@ def save_task_snapshot(key, snapshot):
+     write_cache(key, snapshot, timeout=1800)
+ 
+ 
++def task_signing_cache_key(organization, owner_open_id):
++    # The same owner may renew OAuth without losing the pilot's progress.
++    namespace = [str(organization.pk), runtime_config().get('FEISHU_APP_ID', ''), owner_open_id]
++    return 'feishu-team:task-signing:' + hashlib.sha256(json.dumps(namespace).encode()).hexdigest()
++
++
++def store_task_signatures(organization, app_id, evidence):
++    if not evidence:
++        return
++    rows = FeishuTaskSigningEvidence.objects.filter(organization=organization, app_id=app_id)
++    with transaction.atomic():
++        for guid, observed in sorted(evidence.items()):
++            observed_at = observed['observedAt']
++            row, created = rows.select_for_update().get_or_create(
++                organization=organization, app_id=app_id, task_guid=guid,
++                defaults={'observed_at': observed_at, 'evidence': observed},
++            )
++            if not created and observed_at >= row.observed_at:
++                row.observed_at = observed_at
++                row.evidence = observed
++                row.save(update_fields=['observed_at', 'evidence'])
++
++
+ def runtime_config():
+     try:
+         return load_feishu_config()
+@@ -223,11 +246,21 @@ class TaskView(TeamView):
+         generations, accounts = feishu_task_oauth.task_accounts(self.organization)
+         key = self.cache_key('tasks:members-v2:' + ','.join(generations))
+         snapshot = read_cache(key)
+-        result = bridge(action, params=params, snapshot=snapshot, account={'sources': accounts})
++        args = {'params': params, 'snapshot': snapshot, 'account': {'sources': accounts}}
++        app_id = runtime_config().get('FEISHU_APP_ID', '')
++        evidence_rows = FeishuTaskSigningEvidence.objects.filter(organization=self.organization, app_id=app_id)
++        stored = {str(guid): evidence for guid, evidence in evidence_rows.values_list('task_guid', 'evidence')}
++        if stored:
++            args['stored'] = stored
++        owner = next((source for source in accounts if source.get('canWrite')), None)
++        if owner and os.environ.get('FEISHU_TASK_SIGNING_PILOT_FROM'):
++            args['pilot'] = read_cache(task_signing_cache_key(self.organization, owner['openId'])) or {}
++        result = bridge(action, **args)
+         if any(not feishu_task_oauth.still_connected(self.organization, generation) for generation in generations):
+             raise ValidationError('飞书连接已变更，请重新读取任务')
+         if result.get('changed', snapshot is None):
+             save_task_snapshot(key, result['snapshot'])
++        store_task_signatures(self.organization, app_id, result.get('signatureEvidence'))
+         return Response({**result['body'], **report_clock()}, status=result.get('status', 200))
+ 
+ 
+@@ -240,7 +273,7 @@ class AttendanceView(TeamView):
+             raise ValidationError('考勤结束日期不能晚于北京时间今天')
+         if (end - start).days >= 93:
+             raise ValidationError('考勤一次最多查询 93 天，请缩小区间')
+-        key = self.cache_key(f"attendance:daily-v4:{dates['from']}:{dates['to']}")
++        key = self.cache_key(f"attendance:daily-v5:{dates['from']}:{dates['to']}")
+         force = request.query_params.get('fresh') == '1'
+         result = None if force else read_cache(key)
+         if result is None:
+diff --git a/backend/apps/erp/management/commands/sync_feishu_task_signing.py b/backend/apps/erp/management/commands/sync_feishu_task_signing.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..438b47e02c006402f1fcae2bc9e0eaa7f2761a83
+--- /dev/null
++++ b/backend/apps/erp/management/commands/sync_feishu_task_signing.py
+@@ -0,0 +1,46 @@
++import os
++from datetime import date
++
++from django.core.management.base import BaseCommand, CommandError
++from rest_framework.exceptions import APIException
++
++from ... import feishu_task_oauth
++from ...feishu_team import bridge, read_cache, report_clock, task_signing_cache_key, write_cache
++from ...single_tenant import internal_organization
++
++
++class Command(BaseCommand):
++    help = '发现主账号的新建会签任务并同步个人子任务。默认只预览。'
++
++    def add_arguments(self, parser):
++        parser.add_argument('--apply', action='store_true', help='创建子任务或关闭已全部签到的主任务')
++
++    def handle(self, *args, **options):
++        start = os.environ.get('FEISHU_TASK_SIGNING_PILOT_FROM', '')
++        try:
++            if not start or date.fromisoformat(start).isoformat() != start or start > report_clock()['today']:
++                raise ValueError
++        except ValueError:
++            raise CommandError('请将 FEISHU_TASK_SIGNING_PILOT_FROM 设置为有效的北京时间试点开始日期') from None
++        organization = internal_organization()
++        if not organization:
++            raise CommandError('ERP 尚未配置内部组织')
++        generation, account = feishu_task_oauth.task_account(organization)
++        if not account.get('token'):
++            raise CommandError('请先在飞书团队的账号连接页授权主账号')
++        apply = options['apply']
++        if apply and not account.get('canWrite'):
++            raise CommandError('启用试点配置后，请在账号连接页重新授权主账号的飞书任务写入权限')
++        key = task_signing_cache_key(organization, account['openId'])
++        try:
++            result = bridge('task-signing-sync', account=account, startDate=start,
++                            previous=read_cache(key) or {}, apply=apply)
++        except APIException as error:
++            raise CommandError(str(error.detail)) from None
++        if apply and feishu_task_oauth.still_connected(organization, generation):
++            write_cache(key, result['snapshot'], timeout=604800)
++        summary = result['summary']
++        self.stdout.write('会签试点{}：候选 {} 项，需补 {} 条，已创建 {} 条，已关闭 {} 项，'
++                          '缺少可验证签名 {} 条，读取或写入失败 {} 项。'.format(
++                              '同步' if apply else '预览', summary['eligible'], summary['needed'],
++                              summary['created'], summary['closed'], summary['unverified'], summary['failed']))
+diff --git a/backend/apps/erp/migrations/0048_feishu_task_signing_evidence.py b/backend/apps/erp/migrations/0048_feishu_task_signing_evidence.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..5f39f215866b2ab0480b3ffeedbf52c860d8feea
+--- /dev/null
++++ b/backend/apps/erp/migrations/0048_feishu_task_signing_evidence.py
+@@ -0,0 +1,25 @@
++import django.db.models.deletion
++from django.db import migrations, models
++
++
++class Migration(migrations.Migration):
++    dependencies = [('erp', '0047_feishu_member_task_connection')]
++
++    operations = [
++        migrations.CreateModel(
++            name='FeishuTaskSigningEvidence',
++            fields=[
++                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
++                ('app_id', models.CharField(max_length=128)),
++                ('task_guid', models.UUIDField()),
++                ('observed_at', models.PositiveBigIntegerField()),
++                ('evidence', models.JSONField()),
++                ('organization', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to='erp.organization')),
++            ],
++            options={
++                'constraints': [models.UniqueConstraint(
++                    fields=('organization', 'app_id', 'task_guid'), name='uniq_feishu_task_signing_evidence',
++                )],
++            },
++        ),
++    ]
+diff --git a/backend/apps/erp/models.py b/backend/apps/erp/models.py
+index d619183628b02593ce83d31021931693b1325670..39314a4281f284c50e43bc86a903957e6d9b6e6f 100644
+--- a/backend/apps/erp/models.py
++++ b/backend/apps/erp/models.py
+@@ -66,6 +66,19 @@ class FeishuMemberTaskConnection(FeishuTaskCredentials):
+     user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, primary_key=True)
+ 
+ 
++class FeishuTaskSigningEvidence(models.Model):
++    organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
++    app_id = models.CharField(max_length=128)
++    task_guid = models.UUIDField()
++    observed_at = models.PositiveBigIntegerField()
++    evidence = models.JSONField()
++
++    class Meta:
++        constraints = [models.UniqueConstraint(
++            fields=['organization', 'app_id', 'task_guid'], name='uniq_feishu_task_signing_evidence',
++        )]
++
++
+ class Membership(TimeStampedModel):
+     class Role(models.TextChoices):
+         ADMIN = "admin", "管理员"
+diff --git a/backend/apps/erp/tests/test_feishu_task_oauth.py b/backend/apps/erp/tests/test_feishu_task_oauth.py
+index b3604a5fe4795414953efa611ad3be06fcc5c2d5..74d29f8d050b64d984e9841068542a1b1bcbc04e 100644
+--- a/backend/apps/erp/tests/test_feishu_task_oauth.py
++++ b/backend/apps/erp/tests/test_feishu_task_oauth.py
+@@ -10,7 +10,8 @@ from django.utils import timezone
+ from rest_framework.test import APIClient
+ 
+ from apps.erp import feishu_task_oauth as oauth
+-from apps.erp.models import FeishuTaskConnection, Membership, Organization
++from apps.erp.feishu_team import store_task_signatures
++from apps.erp.models import FeishuTaskConnection, FeishuTaskSigningEvidence, Membership, Organization
+ 
+ 
+ CONNECTION = '/api/feishu-team/task-connection/'
+@@ -59,6 +60,25 @@ class TaskAuthorizationTests(TestCase):
+         self.assertEqual(provider.call_args.kwargs['token'], TOKENS['access_token'])
+         return query['state'][0]
+ 
++    def test_pilot_oauth_adds_write_scope_only_to_owner(self):
++        member = get_user_model().objects.create_user(username='pilot-member')
++        Membership.objects.create(organization=self.org, user=member, role=Membership.Role.ADMIN)
++        with patch.dict('os.environ', {'FEISHU_TASK_SIGNING_PILOT_FROM': '2026-12-08'}):
++            owner_url, _ = oauth.begin(self.org, self.owner)
++            member_url, _ = oauth.begin(self.org, member)
++        self.assertIn(oauth.WRITE_SCOPE, parse_qs(urlparse(owner_url).query)['scope'][0].split())
++        self.assertNotIn(oauth.WRITE_SCOPE, parse_qs(urlparse(member_url).query)['scope'][0].split())
++
++    def test_task_evidence_keeps_the_newer_observation_for_this_app(self):
++        guid = 'b319ef59-2bcd-4ff9-938a-c284183ea820'
++        proved = {'observedAt': 200, 'members': {'ou_fixture': {'at': 150, 'source': 'native'}}}
++        stale = {'observedAt': 100, 'members': {}}
++        store_task_signatures(self.org, APP['FEISHU_APP_ID'], {guid: proved})
++        store_task_signatures(self.org, APP['FEISHU_APP_ID'], {guid: stale})
++        store_task_signatures(self.org, 'second-fixture-app', {guid: stale})
++        self.assertEqual(FeishuTaskSigningEvidence.objects.get(app_id=APP['FEISHU_APP_ID']).evidence, proved)
++        self.assertEqual(FeishuTaskSigningEvidence.objects.get(app_id='second-fixture-app').evidence, stale)
++
+     @patch.object(oauth, '_provider')
+     def test_members_manage_their_own_connection_and_owner_can_view_all(self, provider):
+         state = self.connect(provider)
+diff --git a/backend/scripts/dongbo-feishu-task-signing@.service b/backend/scripts/dongbo-feishu-task-signing@.service
+new file mode 100644
+index 0000000000000000000000000000000000000000..aaa81e2d3b6c534839a750175efdbe4a2fe48900
+--- /dev/null
++++ b/backend/scripts/dongbo-feishu-task-signing@.service
+@@ -0,0 +1,13 @@
++[Unit]
++Description=Dongbo ERP Feishu signing sync (%i)
++After=network-online.target dongbo-erp.service
++Wants=network-online.target
++
++[Service]
++Type=oneshot
++User=%i
++WorkingDirectory=/opt/dongbo/app/backend
++EnvironmentFile=/opt/dongbo/app/.env
++EnvironmentFile=-/etc/dongbo-erp/feishu-task-signing.env
++LoadCredential=feishu-team.json:/etc/dongbo-erp/feishu-team.json
++ExecStart=/opt/dongbo/venv/bin/python manage.py sync_feishu_task_signing --apply
+diff --git a/backend/scripts/dongbo-feishu-task-signing@.timer b/backend/scripts/dongbo-feishu-task-signing@.timer
+new file mode 100644
+index 0000000000000000000000000000000000000000..14dc3ec3cd27a9c90ee86e6cb2754671898effb5
+--- /dev/null
++++ b/backend/scripts/dongbo-feishu-task-signing@.timer
+@@ -0,0 +1,9 @@
++[Unit]
++Description=Sync Dongbo ERP Feishu signing tasks (%i)
++
++[Timer]
++OnBootSec=1min
++OnUnitInactiveSec=1min
++
++[Install]
++WantedBy=timers.target
+diff --git a/deploy/ERP_FEISHU_TEAM_RELEASE.md b/deploy/ERP_FEISHU_TEAM_RELEASE.md
+index 037fd17f0505f7692f10cf21ba1c41216dd699a0..d36273d0f984f718b9f7261c3738d5732b76e11d 100644
+--- a/deploy/ERP_FEISHU_TEAM_RELEASE.md
++++ b/deploy/ERP_FEISHU_TEAM_RELEASE.md
+@@ -44,6 +44,19 @@
+ 
+ 把一项双人会签测试任务加入授权清单。先让一人在截止前点完成，再让另一人在截止后点完成。回到 ERP「飞书团队 → 任务统计」点刷新，打开两人的个人明细，确认各自显示点击完成的时间和对应状态。
+ 
++## 个人会签记录和自动子任务试点
++
++迁移 `erp.0048_feishu_task_signing_evidence` 新增个人时间证据表。它按组织、飞书应用和任务 GUID 保留已核实的成员时间及来源。发布沿用脚本的数据库备份和健康检查。回滚代码及服务时保留该表及已有业务数据。
++
++先使用原生双人会签验证按时、逾期和仍未完成的显示。确认原生个人时间不足后，可为主账号开启新建任务的子任务试点。
++
++1. 在 ERP 服务与试点 worker 的环境中配置相同的 `FEISHU_TASK_SIGNING_PILOT_FROM`，值为获准开始试点的北京时间日期，格式为 `YYYY-MM-DD`。worker 模板可从 `/etc/dongbo-erp/feishu-task-signing.env` 读取该配置。
++2. 开通飞书用户身份的任务写入范围，并在 ERP「飞书团队 → 账号连接」重新授权主账号。成员连接采用自己的只读授权。
++3. 使用 ERP 服务的环境和凭据运行 `manage.py sync_feishu_task_signing` 查看候选及需创建的子任务数量。启用时由 ERP 的非 root 服务用户运行带 `--apply` 的命令。仓库附有每分钟运行的 `dongbo-feishu-task-signing@.service` 和 `dongbo-feishu-task-signing@.timer`，实例名用已核对的 ERP 服务用户名。
++4. 在飞书创建一项双人会签。确认子任务继承截止时间、刷新后不重复创建、每人签完后显示可核实的个人时间、最后一位签完才关闭主任务。若飞书只返回子任务整体关闭时间，签名保持待核实，主任务不会因此自动关闭。
++
++结束试点时停用对应 timer。已创建的子任务和已记录的个人时间保留供核对。
++
+ ## 旧离线包
+ 
+ 使用交付的 `deploy-feishu-team.sh` 和 `dongbo-erp-feishu-team.bundle`。它们应放在同一个 ECS 目录。在 ECS 上先运行下列命令。实时健康检查、Git 基线、静态构建依赖与数据库迁移状态都通过后会显示 `Preflight verified`。这一步不会切换 ERP 版本。
+diff --git a/deploy/jacstar-wms-release.sh b/deploy/jacstar-wms-release.sh
+index e87776a68f047466072571ee0d09939eefcefcdb..74904cc40713b70b113fc5acc2bd60019f825009 100644
+--- a/deploy/jacstar-wms-release.sh
++++ b/deploy/jacstar-wms-release.sh
+@@ -182,12 +182,15 @@ git_app merge-base --is-ancestor c82daec7f6a3ee733e9be396e3dc05d79f6f3f97 "$old"
+ node -e 'if (typeof fetch !== "function" || typeof AbortSignal.timeout !== "function") process.exit(1)' || fail 'Node.js 18 or newer is required by Feishu Team.'
+ git_app diff --quiet "$old" "$target" -- backend/requirements.txt || fail 'Dependencies changed. Review this upgrade path separately.'
+ migration_diff=$(git_app diff --name-status --no-renames "$old" "$target" -- backend/apps/erp/migrations)
+-case "$migration_diff" in
+-  '') ;;
+-  $'A\tbackend/apps/erp/migrations/0046_feishu_task_connection.py') feishu_task_migration=0046_feishu_task_connection ;;
+-  $'A\tbackend/apps/erp/migrations/0047_feishu_member_task_connection.py') feishu_task_migration=0047_feishu_member_task_connection ;;
+-  *) fail 'Unexpected database migrations. Review this upgrade path separately.' ;;
+-esac
++while IFS= read -r migration; do
++  case "$migration" in
++    '') ;;
++    $'A\tbackend/apps/erp/migrations/0046_feishu_task_connection.py') feishu_task_migration=0046_feishu_task_connection ;;
++    $'A\tbackend/apps/erp/migrations/0047_feishu_member_task_connection.py') feishu_task_migration=0047_feishu_member_task_connection ;;
++    $'A\tbackend/apps/erp/migrations/0048_feishu_task_signing_evidence.py') feishu_task_migration=0048_feishu_task_signing_evidence ;;
++    *) fail 'Unexpected database migrations. Review this upgrade path separately.' ;;
++  esac
++done <<< "$migration_diff"
+ nginx -t
+ health
+ manage_as "$service_user" "$python" manage.py migrate --check
+diff --git a/feishu-team-attendance.js b/feishu-team-attendance.js
+index 19e9f32eacad5fe6fd80e5b43fbfd0f701374321..7f8249606a8f605a8242429c33f942880450088c 100644
+--- a/feishu-team-attendance.js
++++ b/feishu-team-attendance.js
+@@ -1095,12 +1095,14 @@ var __attendanceBoard = (function () {
+       var crossDayLimit = 24 * 60 + (rules.crossDayEndMinutes != null ? rules.crossDayEndMinutes : 60);
+       var crossDayExceeded = false;
+       var approvedDuty = [];
++      var makeupDuty = [];
+       var intervals = [];
+       if (fact) {
+         // An approved trip or outing covers the work shift, including on a multi-day approval.
+         var shiftForDuty = fact.scheduled.length ? fact.scheduled : [[rules.startMinutes, rules.endMinutes]];
+         approvedDuty = overlapIntervals(fact.approvedWork, shiftForDuty);
+-        intervals = fact.work.concat(approvedDuty, fact.overtime);
++        makeupDuty = overlapIntervals(fact.makeupWork || [], shiftForDuty);
++        intervals = fact.work.concat(approvedDuty, makeupDuty, fact.overtime);
+       }
+       if (!rules.live && punches.length >= 2) {
+         var firstPunch = punches[0].minutes;
+@@ -1144,6 +1146,8 @@ var __attendanceBoard = (function () {
+       var dayHours = workedMinutes / 60;
+       var kind = classifyDay(tokens);
+       if (!tokens.length && punches.length) kind = 'normal';
++      var makeupDay = rules.live && makeupDuty.length > 0 && kind !== 'noNeedCheck' &&
++        (scheduled || (raw.weekdayIndex > 0 && raw.weekdayIndex < 6));
+       // A day counts as attendance at the minimum hours, or when an approved
+       // 补卡 / 外出 / 出差 / 加班 covers it.
+       var effective = rules.live ? (workedMinutes > 0 && dayHours >= minDailyHours) ||
+@@ -1151,6 +1155,7 @@ var __attendanceBoard = (function () {
+         (hasRemedy && punches.length > 0 && !tokens.some(function (token) {
+           return ['missing', 'notClocked', 'absent'].includes(token.kind);
+         })) : hasRemedy || hasCoveringApproval || dayHours >= minDailyHours;
++      if (makeupDay) effective = workedMinutes + 1e-9 >= minDailyHours * 60;
+       if (!effective && dayHours > 0 && (kind === 'normal' || kind === 'none')) kind = 'short';
+ 
+       var leaveTokens = tokens.filter(function (token) { return token.kind === 'leave'; });
+@@ -1209,6 +1214,18 @@ var __attendanceBoard = (function () {
+         }
+         if (absence) kind = 'absent';
+         else if (kind !== 'short') kind = classifyDay(tokens);
++        if (makeupDay) {
++          absence = false;
++          tokens = tokens.filter(function (token) {
++            // Out without an approval interval can be an upstream punch result for this same outing.
++            if (token.kind === 'outing' && !tokenInterval(token.detail)) return false;
++            return !['missing', 'notClocked', 'absent', 'late', 'early'].includes(token.kind);
++          });
++          kind = effective ? 'normal' : currentDay || shiftOpen ? classifyDay(tokens) : 'short';
++          if (effective && !tokens.some(function (token) { return token.kind === 'normal'; })) {
++            tokens.push({ label: '正常', kind: 'normal', detail: '' });
++          }
++        }
+       }
+ 
+       var day = {
+@@ -1226,10 +1243,11 @@ var __attendanceBoard = (function () {
+         shiftMinutes: shiftMinutes,
+         shiftStart: shiftStart,
+         shiftEnd: shiftEnd,
+-        crossDay: crossDayExceeded,
++        crossDay: crossDayExceeded && !makeupDay,
++        makeupDay: makeupDay,
+         coverage: coverage,
+-        sourceWorkday: Boolean(fact && (scheduled || fact.hasResult || fact.leave.length || approvedDuty.length)),
+-        attendanceKnown: !shiftOpen && (effective || punches.length > 0 || absence || leave > 0),
++        sourceWorkday: Boolean(fact && (scheduled || fact.hasResult || fact.leave.length || approvedDuty.length || makeupDay)),
++        attendanceKnown: !shiftOpen && (effective || punches.length > 0 || absence || leave > 0 || makeupDay),
+         accountableDays: 0,
+         attendanceCredit: 0,
+         leaveCredit: 0,
+@@ -1243,9 +1261,9 @@ var __attendanceBoard = (function () {
+       else if (dayHours > 0) person.shortDays++;
+       if (kind === 'normal') person.normalDays++;
+       var abnormal = kind === 'missing' || kind === 'notClocked' || kind === 'absent' ||
+-        kind === 'late' || kind === 'early' || kind === 'short' || crossDayExceeded;
++        kind === 'late' || kind === 'early' || kind === 'short' || day.crossDay;
+       if (abnormal) person.abnormalDays++;
+-      if (crossDayExceeded) person.crossDayDays++;
++      if (day.crossDay) person.crossDayDays++;
+       person.leaveDays += leave;
+       if (absence) person.notClocked++;
+ 
+@@ -1279,7 +1297,7 @@ var __attendanceBoard = (function () {
+         : hasSchedule ? day.scheduled : weekday;
+       if (day.coverage !== 'reported' || !accountable || day.kind === 'noNeedCheck') return;
+       person.workdays++;
+-      var present = day.present || (rules.live && day.punches.length > 0);
++      var present = day.present || (rules.live && !day.makeupDay && day.punches.length > 0);
+       if (present) person.presentWorkdays++;
+       day.leaveCredit = Math.max(0, Math.min(1, day.leaveDays));
+       day.accountableDays = 1 - day.leaveCredit;
+@@ -2221,7 +2239,7 @@ var __attendanceBoard = (function () {
+                     React.createElement('span', { className: PREFIX + '-tag' }, '飞书未返回记录')) :
+                   day.tokens.length || day.kind === 'short' || day.crossDay ? React.createElement('div', { className: PREFIX + '-day-tags' },
+                     day.tokens.map(function (token, index) { return renderTag(token, index); }),
+-                    day.kind === 'short' ? React.createElement('span', { className: PREFIX + '-tag is-short' }, t('status.short')) : null,
++                    day.kind === 'short' ? React.createElement('span', { className: PREFIX + '-tag is-short' }, day.makeupDay ? '工时不足' : t('status.short')) : null,
+                     day.crossDay ? React.createElement('span', { className: PREFIX + '-tag is-crossDay' }, t('status.crossDay')) : null) : null);
+                 })) : React.createElement('div', { className: PREFIX + '-day-times' }, t('table.noDaily')))));
+ 
+diff --git a/feishu-team-task.js b/feishu-team-task.js
+index e49ebb0fbb9f459c94a25490cc0c39a93b0ecd02..cc7a549d7d237faaaa018291e637c1b59cbdda71 100644
+--- a/feishu-team-task.js
++++ b/feishu-team-task.js
+@@ -629,8 +629,8 @@ function __taskStats() {
+   }
+ 
+   function completionLabel(task) {
+-    if (task.completedAt) return task.evidence === 'member' ? signatureTime.format(task.completedAt) : inputDate(task.completedAt);
+-    return task.evidence === 'shared' ? '暂无整项完成时间' : '飞书未返回个人时间';
++    if (task.completedAt) return signatureTime.format(task.completedAt);
++    return task.completion ? '暂无整项完成时间' : '飞书未返回个人时间';
+   }
+ 
+   function readMemberRoute(route) {
+@@ -667,19 +667,32 @@ function __taskStats() {
+       : task.title;
+   }
+ 
+-  function TaskSigners({ signing }) {
++  function TaskSigners({ task }) {
++    const { signing } = task;
+     if (!signing) return null;
++    if (task.completion) return h('span', { className: 'dsh-ts-signing' }, '完成操作人 ', h('b', null, task.completion.actor || '未返回'));
+     if (!signing.total) return h('span', { className: 'dsh-ts-signing' }, '暂无负责人名单');
+-    const labels = { signed: '已签', unsigned: '未签', unknown: '状态未返回' };
++    function stateLabel(person) {
++      if (person.state === 'unknown') return '状态未返回';
++      if (person.state === 'unsigned') {
++        return task.deadline && task.statusAt > task.deadline && task.mode === '会签' ? '未签 · 已逾期' : '未签';
++      }
++      if (!person.completedAt) return '已签 · 时间未返回';
++      if (!task.deadline) return '已签';
++      return person.completedAt <= task.deadline ? '已签 · 按时' : '已签 · 逾期';
++    }
+     const counts = signing.total + ' 位负责人 · ' + signing.signed + ' 已签 · ' + signing.unsigned + ' 未签';
+     const missing = signing.unknown ? ' · ' + signing.unknown + ' 状态未返回' : '';
+     return h('details', { className: 'dsh-ts-signing' },
+       h('summary', null, counts + missing),
+-      signing.anyDone ? h('div', null, '或签任务已完成，其他负责人无需再签。') : null,
+-      h('ul', { className: 'dsh-ts-signers' }, signing.members.map(person => h('li', { key: person.id },
+-        h('b', null, person.name || '姓名未返回'),
+-        h('span', { className: person.state === 'signed' ? 'good' : undefined }, labels[person.state]),
+-        person.completedAt ? h('time', { dateTime: new Date(person.completedAt).toISOString() }, signatureTime.format(person.completedAt)) : null))));
++      h('ul', { className: 'dsh-ts-signers' }, signing.members.map(person => {
++        const label = stateLabel(person);
++        const tone = label.includes('逾期') ? 'bad' : person.state === 'signed' ? 'good' : undefined;
++        return h('li', { key: person.id },
++          h('b', null, person.name || '姓名未返回'),
++          h('span', { className: tone }, label),
++          person.completedAt ? h('time', { dateTime: new Date(person.completedAt).toISOString() }, signatureTime.format(person.completedAt)) : null);
++      })));
+   }
+ 
+   function ErrorNotice({ message, onRetry }) {
+@@ -859,14 +872,15 @@ function __taskStats() {
+               h('div', { className: 'dsh-ts-task-head' },
+                 h('h3', null, taskTitle(task)),
+                 h('span', { className: 'dsh-ts-state ' + (tones[task.status] || 'muted') },
+-                  task.status === 'overdueOpen' ? '逾期完成 · 仍未完成' : statuses[task.status])),
++                  task.status === 'overdueOpen' ? '逾期完成 · 仍未完成' :
++                    task.evidence === 'unknown' ? '个人状态未返回' : statuses[task.status])),
+               h('div', { className: 'dsh-ts-facts' },
+                 h('span', null, task.mode),
+                 h('span', null, '截止 ', h('b', null, dueLabel(task))),
+                 ['completed', 'onTime', 'lateDone'].includes(task.status)
+-                  ? h('span', null, task.evidence === 'shared' ? '整项完成 ' : '本人完成 ', h('b', null, completionLabel(task))) : null,
++                  ? h('span', null, task.completion ? '整项完成 ' : '本人完成 ', h('b', null, completionLabel(task))) : null,
+                 task.delayMs > 0 ? h('span', { className: 'bad' }, '逾期 ' + delayLabel(task.delayMs)) : null),
+-              h(TaskSigners, { signing: task.signing })))
++              h(TaskSigners, { task })))
+               : h('p', { className: 'dsh-ts-empty muted' }, '此类任务没有记录。'))),
+         h(CompletionNotice, { evidence: data.evidence, missingTime: member.missingTime })) : null);
+   }
+@@ -922,7 +936,7 @@ function __taskStats() {
+             h('td', { className: 'dsh-ts-task-title' }, taskTitle(task)),
+             h('td', null, dueLabel(task)),
+             h('td', null, delayLabel(task.delayMs)),
+-            h('td', null, task.signing ? h(TaskSigners, { signing: task.signing }) : task.candidates?.length ? h(React.Fragment, null,
++            h('td', null, task.signing ? h(TaskSigners, { task }) : task.candidates?.length ? h(React.Fragment, null,
+               '任一人 ', task.candidates.map(person => h('span', { className: 'muted', key: person.id }, person.name + ' '))) :
+               task.missing?.length ? task.missing.map(person =>
+                 h('span', { className: 'dsh-ts-owner', key: person.id }, person.name)) : '—')))))));
+diff --git a/index.html b/index.html
+index 71805392578867985c458e05f4bacf4eea3640d9..9fd4df6658ce0309e694995113ce8d089325a398 100644
+--- a/index.html
++++ b/index.html
+@@ -1530,8 +1530,8 @@
+   <script src="market-profit.js?v=20261207-us-camera-warehouses"></script>
+   <script src="feishu-team-react.js?v=18.3.1"></script>
+   <script src="feishu-team-react-dom.js?v=18.3.1"></script>
+-  <script src="feishu-team-task.js?v=20261208-member-signing"></script>
+-  <script src="feishu-team-attendance.js?v=20261207-feishu-ranges"></script>
++  <script src="feishu-team-task.js?v=20261208-signing-attendance"></script>
++  <script src="feishu-team-attendance.js?v=20261208-signing-attendance"></script>
+   <script src="feishu-team.js?v=20261208-member-signing"></script>
+   <script src="app.js?v=20261208-member-signing"></script>
+ </body>
+diff --git a/tests/browser/feishu-team.test.mjs b/tests/browser/feishu-team.test.mjs
+index bcd0d532e1c9fccac7fb699b125576ba535a4a85..fee2ce7bcd1525b9fbf3ea8f17a1141af62afa8c 100644
+--- a/tests/browser/feishu-team.test.mjs
++++ b/tests/browser/feishu-team.test.mjs
+@@ -65,7 +65,8 @@ try {
+   const completed = {
+     id: 'late-fixture', title: '示例逾期任务', deadline, completedAt: deadline + 90 * 60000, delayMs: 90 * 60000, status: 'lateDone', mode: '会签',
+   };
+-  const stillOpen = { id: 'open-fixture', title: '示例仍未完成任务', deadline, delayMs: 120 * 60000, status: 'overdueOpen', mode: '会签',
++  const stillOpen = { id: 'open-fixture', title: '示例仍未完成任务', deadline, statusAt: serverNow,
++    delayMs: 120 * 60000, status: 'overdueOpen', mode: '会签',
+     signing: { total: 3, signed: 1, unsigned: 1, unknown: 1, members: [
+       { id: 'signed', name: '签署样例甲', state: 'signed', completedAt: deadline },
+       { id: 'fixture', name: person.name, state: 'unsigned', completedAt: 0 },
+@@ -207,8 +208,8 @@ try {
+   const signerPanel = tasks.locator('.dsh-ts-task').filter({ hasText: stillOpen.title }).locator('details');
+   await signerPanel.getByText('3 位负责人 · 1 已签 · 1 未签 · 1 状态未返回', { exact: true }).click();
+   await signerPanel.getByText('签署样例甲', { exact: true }).waitFor();
+-  assert.match(await signerPanel.locator('li').nth(0).innerText(), /签署样例甲\s+已签\s+2026\/12\/06\s+17:00/);
+-  assert.match(await signerPanel.locator('li').nth(1).innerText(), /任务样例员工\s+未签/);
++  assert.match(await signerPanel.locator('li').nth(0).innerText(), /签署样例甲\s+已签 · 按时\s+2026\/12\/06\s+17:00:00/);
++  assert.match(await signerPanel.locator('li').nth(1).innerText(), /任务样例员工\s+未签 · 已逾期/);
+   assert.match(await signerPanel.locator('li').nth(2).innerText(), /签署样例丙\s+状态未返回/);
+   personFailure = 502;
+   await tasks.getByRole('button', { name: '刷新', exact: true }).click();
+diff --git a/tests/feishu-team-reporting.test.mjs b/tests/feishu-team-reporting.test.mjs
+index 12d0a2429290344cc8209a724f07bdca69a4aaf3..295843ad197a71c63325401180be3dfe41e124bf 100644
+--- a/tests/feishu-team-reporting.test.mjs
++++ b/tests/feishu-team-reporting.test.mjs
+@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
+ import { test } from 'node:test'
+ import { runInNewContext } from 'node:vm'
+ import { buildMatrix, pullAttendance } from '../backend/apps/erp/feishu_node/attendance.mjs'
++import { syncTaskSigning } from '../backend/apps/erp/feishu_node/task_signing.mjs'
+ import { beijingDay, calendarDays } from '../backend/apps/erp/feishu_node/report_dates.mjs'
+ import { buildTaskReport, memberOutcome, normalizeTask, taskStats } from '../backend/apps/erp/feishu_node/tasks.mjs'
+ 
+@@ -120,6 +121,9 @@ test('reports task signer counts without treating missing records as unsigned',
+   assert.equal(hidden.unknown, 2)
+   assert.equal(hidden.unsigned, 0)
+   assert.deepEqual(buildTaskReport([restricted], {}, asOf).overdueMissing.tasks[0].signing, hidden)
++  const unverified = buildTaskReport([restricted], { id: first.id }, asOf)
++  assert.equal(unverified.person.overdueOpen, 0)
++  assert.equal(unverified.groups.open[0].evidence, 'unknown')
+ 
+   const any = summarize({ ...task, mode: '或签', done: true, completedAt: after, finishers: [first] })
+   assert.equal(any.anyDone, true)
+@@ -153,6 +157,16 @@ test('legacy copies of the overall time do not become personal timestamps; verif
+   assert.equal(memberOutcome(real, second.id, asOf).status, 'lateDone')
+ })
+ 
++test('one signature closes a shared task and reports only a verified operator', () => {
++  const shared = normalizeTask(taskRecord('或签完成', {
++    '任务完成方式': '或签', '任务完成状态': true, '完成时间': after,
++    '任务已完成人员': [{ ...second, completed_at: after }],
++  }), asOf)
++  const completed = task => buildTaskReport([task], { id: first.id }, asOf).groups.lateDone[0]
++  assert.deepEqual(completed(shared).completion, { completedAt: after, actor: second.name })
++  assert.deepEqual(completed({ ...shared, finishers: [first, second] }).completion, { completedAt: after, actor: '' })
++})
++
+ test('team lateness and personal delivery use separate evidence within the deadline range', () => {
+   const late = normalizeTask(taskRecord('会签逾期完成', { '任务完成状态': true, '完成时间': after }), asOf)
+   late.detail = { memberTimes: { [first.id]: before, [second.id]: after } }
+@@ -326,6 +340,7 @@ test('task overview and filters load before native detail requests and share the
+   assert.equal(detail.body.groups.lateDone.length, 1)
+   assert.equal(detail.body.groups.completed.length, 1)
+   const updated = await taskStats('task-overview', {}, result.snapshot)
++  assert.equal(updated.body.company.overdueOpen, 1)
+   assert.equal(updated.body.people.find(person => person.id === second.id).overdueOpen, 1)
+   assert.equal(requests.length, count)
+ })
+@@ -658,6 +673,108 @@ test('a completed task with partial assignee data is rechecked and attributed by
+   assert.equal(memberOutcome(laterCompletion, first.id, now).status, 'completed')
+ })
+ 
++test('native task closure with copied team timestamps retains the earlier individually observed signature', async t => {
++  withSyntheticEnv(t, ['FEISHU_APP_ID', 'FEISHU_APP_SECRET', 'FEISHU_TASKSTATS_APP_TOKEN', 'FEISHU_TASKSTATS_TABLE_ID'])
++  let now = asOf
++  t.mock.method(Date, 'now', () => now)
++  const open = { ...openNativeTask, due: { timestamp: String(due), is_all_day: false },
++    updated_at: String(before), mode: 1, assignee_related: [{ id: first.id, completed_at: String(before) }] }
++  let task = open
++  t.mock.method(globalThis, 'fetch', async input => {
++    const path = new URL(input).pathname
++    if (path.includes('/auth/')) return Response.json({ code: 0, tenant_access_token: 'fixture' })
++    if (path.endsWith('/records')) return feishuPage({ items: [] })
++    if (path.endsWith('/tasklists')) return feishuPage({ items: [{ guid: listGuid }] })
++    if (path.endsWith('/' + listGuid + '/tasks')) return feishuPage({ items: [task] })
++    return feishuPage({ task })
++  })
++  const initial = await taskStats('task-person', { id: first.id })
++  assert.equal(initial.body.groups.onTime[0].completedAt, before)
++  assert.deepEqual(initial.signatureEvidence[taskGuid].members[first.id], { at: before, source: 'native' })
++  now += 60001
++  task = { ...open, updated_at: String(after), completed_at: String(after),
++    assignee_related: [first, second].map(person => ({ id: person.id, completed_at: String(after) })) }
++  const closed = await taskStats('task-person', { id: first.id, evidence: '1' }, initial.snapshot)
++  const signing = closed.body.groups.onTime[0].signing
++  assert.equal(signing.members.find(person => person.id === first.id).completedAt, before)
++  assert.equal(signing.members.find(person => person.id === second.id).completedAt, 0)
++  const afterCacheExpiry = await taskStats('task-person', { id: first.id }, undefined, undefined, undefined,
++    initial.signatureEvidence)
++  assert.equal(afterCacheExpiry.body.groups.onTime[0].completedAt, before)
++  task = { ...open, updated_at: String(now), assignee_related: [{ id: first.id, completed_at: '0' }] }
++  const reopened = await taskStats('task-person', { id: first.id }, undefined, undefined, undefined,
++    closed.signatureEvidence)
++  assert.equal(reopened.body.groups.overdueOpen.length, 1)
++  assert.equal(reopened.signatureEvidence[taskGuid].members[first.id], undefined)
++})
++
++test('pilot previews, reconciles a lost create response, and closes only after both members sign', async t => {
++  const account = { token: 'fixture', openId: 'ou_owner', canWrite: true }
++  const parent = {
++    ...openNativeTask, creator: { id: account.openId }, mode: 1, completed_at: '0',
++    created_at: String(at('2026-12-08')), assignee_related: [],
++    members: ['ou_one', 'ou_two'].map(id => ({ id, type: 'user', role: 'assignee' })),
++  }
++  const children = new Map()
++  const tokens = []
++  let dropResponse = true
++  let closeCalls = 0
++  t.mock.method(globalThis, 'fetch', async (url, options) => {
++    const path = new URL(url).pathname
++    if (path.endsWith('/list_related_task')) return feishuPage({ items: [parent] })
++    if (path.endsWith('/subtasks')) {
++      if (options.method !== 'POST') return feishuPage({ items: [...children.values()] })
++      const payload = JSON.parse(options.body)
++      const guid = taskGuid.slice(0, -1) + String(7 + children.size)
++      const child = { ...payload, guid, parent_task_guid: taskGuid, mode: 2, completed_at: '0' }
++      assert.deepEqual(child.due, parent.due)
++      assert.ok(!tokens.includes(payload.client_token))
++      tokens.push(payload.client_token)
++      children.set(guid, child)
++      if (dropResponse) {
++        dropResponse = false
++        throw new Error('fixture connection lost after create')
++      }
++      return feishuPage({ task: child })
++    }
++    const guid = path.split('/').at(-1)
++    const task = guid === taskGuid ? parent : children.get(guid)
++    assert.ok(task)
++    if (options.method === 'PATCH') {
++      if (guid === taskGuid) closeCalls++
++      Object.assign(task, JSON.parse(options.body).task)
++    }
++    return feishuPage({ task })
++  })
++  const options = { account, startDate: '2026-12-08' }
++  const preview = await syncTaskSigning(options)
++  assert.equal(preview.summary.needed, 2)
++  assert.equal(children.size, 0)
++  const interrupted = await syncTaskSigning({ ...options, apply: true })
++  assert.equal(interrupted.summary.failed, 1)
++  const resumed = await syncTaskSigning({ ...options, apply: true, previous: interrupted.snapshot })
++  assert.equal(children.size, 2)
++  assert.equal(resumed.summary.created, 1)
++  assert.equal(closeCalls, 0)
++
++  const [one, two] = [...children.values()]
++  one.completed_at = String(nativeDeadline - 1000)
++  two.completed_at = String(nativeDeadline + 1000)
++  two.assignee_related = [{ id: 'ou_two', completed_at: two.completed_at }]
++  const missingActor = await syncTaskSigning({ ...options, apply: true, previous: resumed.snapshot })
++  assert.equal(missingActor.summary.unverified, 1)
++  assert.equal(missingActor.snapshot.parents[taskGuid].memberTimes.ou_one, undefined)
++  assert.equal(closeCalls, 0)
++  one.assignee_related = [{ id: 'ou_one', completed_at: one.completed_at }]
++  const finished = await syncTaskSigning({ ...options, apply: true, previous: missingActor.snapshot })
++  assert.equal(closeCalls, 1)
++  assert.equal(finished.snapshot.parents[taskGuid].finishedAt, nativeDeadline + 1000)
++  assert.equal(parent.completed_at, two.completed_at)
++  await syncTaskSigning({ ...options, apply: true, previous: finished.snapshot })
++  assert.equal(closeCalls, 1)
++  assert.equal(children.size, 2)
++})
++
+ const people = new Map([['fixture', { name: '示例员工', department: '示例部门' }]])
+ const seconds = (date, time) => at(date, time + ':00') / 1000
+ function shift(date, start, end, { outDate = date, checkIn = 'Normal', checkOut = 'Normal', punches = true } = {}) {
+@@ -699,6 +816,54 @@ test('attendance shows the requested days when Feishu only returns through the 5
+   ])
+ })
+ 
++test('makeup outing compares unique minutes to the configured threshold and hides the outing badge', () => {
++  const days = ['2026-12-02', '2026-12-03', '2026-12-04']
++  const tasks = days.map(day => {
++    const work = shift(day, '09:00', '18:00', { checkIn: 'Late', checkOut: 'Early' })
++    work.check_in_record.check_time = seconds(day, '10:00')
++    work.check_out_record.check_time = seconds(day, '14:00')
++    return taskDay(day, [work])
++  })
++  const approvals = new Map(days.map((day, index) => ['fixture|' + day.replaceAll('-', ''), {
++    outs: [{
++      id: 'outing-' + index, typeId: index < 2 ? 'makeup' : 'ordinary',
++      name: index < 2 ? '补时长专用' : '普通外出',
++      start: day + ' 13:00:00', end: day + (index === 1 ? ' 15:59:00' : ' 16:00:00'),
++    }],
++  }]))
++  const built = buildMatrix(tasks, { from: days[0], to: days[2], people, approvals })
++  const person = attendanceModel(built, { minDailyHours: 6 }).people[0]
++  assert.equal(person.days[0].hours, 6)
++  assert.equal(person.days[0].kind, 'normal')
++  assert.equal(person.days[0].present, true)
++  assert.equal(person.days[1].kind, 'short')
++  assert.equal(person.days[1].present, false)
++  assert.equal(person.days[1].accountableDays, 1)
++  assert.equal(person.days[1].attendanceCredit, 0)
++  assert.ok(person.days.slice(0, 2).every(day => day.tokens.every(token => !['late', 'early', 'outing'].includes(token.kind))))
++  assert.ok(person.days[2].tokens.some(token => token.kind === 'outing'))
++  assert.equal(person.abnormalDays, 2)
++  assert.equal(person.outing, 1)
++})
++
++test('approval wall time is converted to Beijing and follows an overnight shift', () => {
++  const day = '2026-12-03'
++  const nextDay = '2026-12-04'
++  const built = buildMatrix([taskDay(day, [
++    shift(day, '20:00', '01:00', { outDate: nextDay, checkOut: 'Lack', punches: false }),
++  ])], {
++    from: day, to: day, people,
++    approvals: new Map([['fixture|20261203', { outs: [{
++      id: 'zoned', name: '补时长专用', timeZone: 'Asia/Tokyo',
++      start: day + ' 21:00:00', end: nextDay + ' 02:00:00',
++    }] }]]),
++  })
++  assert.deepEqual(built.facts[0][day].makeupWork, [[1200, 1500]])
++  const entry = attendanceModel(built, { minDailyHours: 5 }).people[0].days[0]
++  assert.equal(entry.hours, 5)
++  assert.equal(entry.kind, 'normal')
++})
++
+ test('attendance accounts for cross-night shifts and deduplicates overlapping multi-day approvals', () => {
+   const leave = { id: 'fixture-leave', name: '年假', start: '2026-12-02 17:00:00', end: '2026-12-04 12:00:00' }
+   const trip = { id: 'fixture-trip', start: '2026-12-04 13:00:00', end: '2026-12-05 23:00:00' }
+diff --git a/tests/site.test.mjs b/tests/site.test.mjs
+index ad4f17774c383711870eba7dff5477f2d7fa3e99..4e6841ab25a8d53f575670e18f2126b66052945c 100644
+--- a/tests/site.test.mjs
++++ b/tests/site.test.mjs
+@@ -39,8 +39,8 @@ test("serves the Dongbo cross-border Chinese operations shell", async () => {
+ test("versions browser assets so production never mixes new markup with cached scripts", async () => {
+   const html = await (await fetchPath("/index.html")).text();
+   assert.match(html, /styles\.css\?v=20261207-us-camera-warehouses/);
+-  assert.match(html, /feishu-team-task\.js\?v=20261208-member-signing/);
+-  assert.match(html, /feishu-team-attendance\.js\?v=20261207-feishu-ranges/);
++  assert.match(html, /feishu-team-task\.js\?v=20261208-signing-attendance/);
++  assert.match(html, /feishu-team-attendance\.js\?v=20261208-signing-attendance/);
+   assert.match(html, /feishu-team\.js\?v=20261208-member-signing/);
+   assert.match(html, /team\.js\?v=20261203-erp-catalog-1/);
+   assert.match(html, /profit-calculator\.js\?v=20261028-data-display-1/);
