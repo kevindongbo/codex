@@ -198,6 +198,7 @@ export function normalizeTask(record, observedAt) {
     done: fields['任务完成状态'] === true,
     assignees,
     finishers: peopleOf(fields['任务已完成人员']),
+    finishersReported: Array.isArray(fields['任务已完成人员']),
     ledgerTimes: ledgerCompletionRecords(fields['个人完成记录'], assignees),
   }
 }
@@ -390,6 +391,8 @@ function mergeTaskSources(ledger, native, previous) {
         staleAt: list.stale ? list.at : 0,
         createdAt: item.createdAt || saved?.createdAt || 0, mode: item.mode || saved?.mode || '',
         finishers: sameCompletion ? saved.finishers.filter(person => ids.has(person.id)) : [],
+        finishersReported: Boolean(sameCompletion && saved.finishersReported &&
+          assignees.length === saved.assignees.length && saved.assignees.every(person => ids.has(person.id))),
         ledgerTimes: {
           ...Object.fromEntries(Object.entries(sameCompletion ? saved.ledgerTimes : {}).filter(([id]) => ids.has(id))),
           ...item.ledgerTimes,
@@ -624,6 +627,30 @@ function summarize(data) {
   }
 }
 
+function taskSigning(task) {
+  const done = taskDone(task)
+  const single = task.assignees.length === 1
+  const any = isAny(task)
+  const all = task.detail?.mode ? task.detail.mode === 1 : task.mode === '1' || task.mode.startsWith('会签')
+  const nativeCompletedAt = task.detail?.completedAt
+  const sameCompletion = done === task.done &&
+    (!nativeCompletedAt || !task.completedAt || Math.floor(nativeCompletedAt / 1000) === Math.floor(task.completedAt / 1000))
+  const signerIds = new Set(sameCompletion ? task.finishers.map(person => person.id) : [])
+  const counts = { signed: 0, unsigned: 0, unknown: 0 }
+  const members = task.assignees.map(person => {
+    let at = task.detail?.memberTimes?.[person.id] ?? (sameCompletion ? knownMemberTime(task, person.id) : undefined)
+    let state = 'unknown'
+    if (at === 0) state = 'unsigned'
+    else if (at || signerIds.has(person.id) || (done && (single || all))) {
+      state = 'signed'
+      if (single && !at) at = nativeCompletedAt ?? task.completedAt
+    } else if (!done && (single || any || (sameCompletion && task.finishersReported))) state = 'unsigned'
+    counts[state]++
+    return { id: person.id, name: person.name === person.id ? '' : person.name, state, completedAt: at || 0 }
+  })
+  return { total: members.length, ...counts, members, anyDone: any && !single && done }
+}
+
 function taskRow(task, item, now) {
   const due = deadline(task)
   const delayMs = item.status === 'lateDone' ? item.completedAt - due
@@ -632,7 +659,7 @@ function taskRow(task, item, now) {
   return {
     id: task.id, title: task.title, link: task.link, group: task.group, mode: modeLabel(task),
     deadline: due, allDay: datePrecision(task), completedAt: item.completedAt,
-    status: item.status, evidence: item.evidence, delayMs,
+    status: item.status, evidence: item.evidence, delayMs, signing: taskSigning(task),
   }
 }
 

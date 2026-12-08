@@ -31,6 +31,37 @@ function taskRecord(id, fields = {}) {
   }
 }
 
+test('reports task signer counts without treating missing records as unsigned', () => {
+  const task = normalizeTask(taskRecord('双人会签'), asOf)
+  const summarize = task => Object.values(buildTaskReport([task], { id: first.id }, asOf).groups).flat()[0].signing
+  const open = summarize({ ...task, detail: { result: 'read', done: false, mode: 1,
+    memberTimes: { [first.id]: before, [second.id]: 0 } } })
+  const signed = { id: first.id, name: first.name, state: 'signed', completedAt: before }
+  const unsigned = { id: second.id, name: second.name, state: 'unsigned', completedAt: 0 }
+  assert.deepEqual(open, { total: 2, signed: 1, unsigned: 1, unknown: 0, members: [signed, unsigned], anyDone: false })
+
+  const mirrored = normalizeTask(taskRecord('台账已签名单', {
+    '任务已完成人员': [first, { id: 'removed', name: '已移除成员' }],
+  }), asOf)
+  assert.deepEqual(summarize(mirrored).members, [{ ...signed, completedAt: 0 }, unsigned])
+
+  const restricted = { ...task, detail: { result: 'restricted', code: 1470403 } }
+  const hidden = summarize(restricted)
+  assert.equal(hidden.total, 2)
+  assert.equal(hidden.unknown, 2)
+  assert.equal(hidden.unsigned, 0)
+  assert.deepEqual(buildTaskReport([restricted], {}, asOf).overdueMissing.tasks[0].signing, hidden)
+
+  const any = summarize({ ...task, mode: '或签', done: true, completedAt: after, finishers: [first] })
+  assert.equal(any.anyDone, true)
+  assert.deepEqual(any.members.map(member => [member.state, member.completedAt]), [['signed', 0], ['unknown', 0]])
+
+  const reopened = summarize({ ...task, done: true, completedAt: after, finishers: [first], finishersReported: true,
+    detail: { result: 'read', done: false, completedAt: 0, mode: 1, memberTimes: {} } })
+  assert.equal(reopened.signed, 0)
+  assert.equal(reopened.unknown, 2)
+})
+
 test('team lateness and personal delivery use separate evidence within the deadline range', () => {
   const late = normalizeTask(taskRecord('会签逾期完成', { '任务完成状态': true, '完成时间': after }), asOf)
   late.detail = { memberTimes: { [first.id]: before, [second.id]: after } }

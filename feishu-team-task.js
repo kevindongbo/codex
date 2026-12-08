@@ -399,6 +399,37 @@ function __taskStats() {
       color: #20374a;
     }
 
+    .dsh-ts-signing {
+      margin-top: 6px;
+      font-size: 12px;
+      text-align: start;
+      color: var(--ts-muted);
+    }
+
+    .dsh-ts-root .dsh-ts-signing summary {
+      padding: 4px 0;
+      color: var(--ts-brand);
+      font-weight: 550;
+    }
+
+    .dsh-ts-signers {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      list-style: none;
+      margin: 5px 0 2px;
+      padding: 0;
+    }
+
+    .dsh-ts-signers li {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 3px 7px;
+      padding: 3px 7px;
+      border: 1px solid var(--ts-border);
+      border-radius: 5px;
+    }
+
     .dsh-ts-state {
       font-size: 11.5px;
       font-weight: 550;
@@ -631,6 +662,21 @@ function __taskStats() {
       : task.title;
   }
 
+  function TaskSigners({ signing }) {
+    if (!signing) return null;
+    if (!signing.total) return h('span', { className: 'dsh-ts-signing' }, '暂无负责人名单');
+    const labels = { signed: '已签', unsigned: '未签', unknown: '状态未返回' };
+    const counts = signing.total + ' 位负责人 · ' + signing.signed + ' 已签 · ' + signing.unsigned + ' 未签';
+    const missing = signing.unknown ? ' · ' + signing.unknown + ' 状态未返回' : '';
+    return h('details', { className: 'dsh-ts-signing' },
+      h('summary', null, counts + missing),
+      signing.anyDone ? h('div', null, '或签任务已完成，其他负责人无需再签。') : null,
+      h('ul', { className: 'dsh-ts-signers' }, signing.members.map(person => h('li', { key: person.id },
+        h('b', null, person.name || '姓名未返回'),
+        h('span', { className: person.state === 'signed' ? 'good' : undefined }, labels[person.state]),
+        person.completedAt ? h('time', { dateTime: new Date(person.completedAt).toISOString() }, inputDate(person.completedAt)) : null))));
+  }
+
   function ErrorNotice({ message, onRetry }) {
     return h('div', { className: 'dsh-ts-error', role: 'alert' },
       h('span', null, message),
@@ -804,7 +850,8 @@ function __taskStats() {
                 h('span', null, '截止 ', h('b', null, dueLabel(task))),
                 ['completed', 'onTime', 'lateDone'].includes(task.status)
                   ? h('span', null, task.evidence === 'shared' ? '整项完成 ' : '本人完成 ', h('b', null, completionLabel(task))) : null,
-                task.delayMs > 0 ? h('span', { className: 'bad' }, '逾期 ' + delayLabel(task.delayMs)) : null)))
+                task.delayMs > 0 ? h('span', { className: 'bad' }, '逾期 ' + delayLabel(task.delayMs)) : null),
+              h(TaskSigners, { signing: task.signing })))
               : h('p', { className: 'dsh-ts-empty muted' }, '此类任务没有记录。'))),
         h(CompletionNotice, { evidence: data.evidence, missingTime: member.missingTime })) : null);
   }
@@ -855,12 +902,12 @@ function __taskStats() {
       h('summary', null, '团队未完成逾期任务 · ' + items.length),
       h('div', { className: 'dsh-ts-scroll' },
         h('table', { className: 'dsh-ts-table' },
-          h('thead', null, h('tr', null, ['任务', '截止', '逾期时长', '仍待完成人员'].map(label => h('th', { key: label, scope: 'col' }, label)))),
+          h('thead', null, h('tr', null, ['任务', '截止', '逾期时长', '签署进度'].map(label => h('th', { key: label, scope: 'col' }, label)))),
           h('tbody', null, items.map(task => h('tr', { key: task.id },
             h('td', { className: 'dsh-ts-task-title' }, taskTitle(task)),
             h('td', null, dueLabel(task)),
             h('td', null, delayLabel(task.delayMs)),
-            h('td', null, task.candidates?.length ? h(React.Fragment, null,
+            h('td', null, task.signing ? h(TaskSigners, { signing: task.signing }) : task.candidates?.length ? h(React.Fragment, null,
               '任一人 ', task.candidates.map(person => h('span', { className: 'muted', key: person.id }, person.name + ' '))) :
               task.missing?.length ? task.missing.map(person =>
                 h('span', { className: 'dsh-ts-owner', key: person.id }, person.name)) : '—')))))));

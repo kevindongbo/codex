@@ -63,7 +63,12 @@ try {
   const completed = {
     id: 'late-fixture', title: '示例逾期任务', deadline, completedAt: deadline + 90 * 60000, delayMs: 90 * 60000, status: 'lateDone', mode: '会签',
   };
-  const stillOpen = { id: 'open-fixture', title: '示例仍未完成任务', deadline, delayMs: 120 * 60000, status: 'overdueOpen', mode: '会签' };
+  const stillOpen = { id: 'open-fixture', title: '示例仍未完成任务', deadline, delayMs: 120 * 60000, status: 'overdueOpen', mode: '会签',
+    signing: { total: 3, signed: 1, unsigned: 1, unknown: 1, members: [
+      { id: 'signed', name: '签署样例甲', state: 'signed', completedAt: deadline },
+      { id: 'fixture', name: person.name, state: 'unsigned', completedAt: 0 },
+      { id: 'unknown', name: '签署样例丙', state: 'unknown', completedAt: 0 },
+    ] } };
   const untimed = { id: 'untimed-fixture', title: '已完成但无记录时间', deadline, status: 'completed' };
   const onTime = { id: 'ontime-fixture', title: '示例按时任务', deadline, completedAt: deadline, status: 'onTime' };
   const newOpen = { id:'native-open-fixture', title:'新建的飞书工作任务',
@@ -185,6 +190,12 @@ try {
   assert.match(await tasks.innerText(), /本人完成\s+2026\/12\/06\s+18:30/);
   assert.match(await tasks.innerText(), /逾期 1小时30分钟/);
   await tasks.getByText('逾期完成 · 仍未完成', { exact: true }).waitFor();
+  const signerPanel = tasks.locator('.dsh-ts-task').filter({ hasText: stillOpen.title }).locator('details');
+  await signerPanel.getByText('3 位负责人 · 1 已签 · 1 未签 · 1 状态未返回', { exact: true }).click();
+  await signerPanel.getByText('签署样例甲', { exact: true }).waitFor();
+  assert.match(await signerPanel.locator('li').nth(0).innerText(), /签署样例甲\s+已签\s+2026\/12\/06\s+17:00/);
+  assert.match(await signerPanel.locator('li').nth(1).innerText(), /任务样例员工\s+未签/);
+  assert.match(await signerPanel.locator('li').nth(2).innerText(), /签署样例丙\s+状态未返回/);
   personFailure = 502;
   await tasks.getByRole('button', { name: '刷新', exact: true }).click();
   await tasks.getByRole('alert').getByText(/个人任务同步超时.*当前显示上次读取的数据/).waitFor();
