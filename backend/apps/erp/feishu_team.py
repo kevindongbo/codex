@@ -56,8 +56,8 @@ def save_task_snapshot(key, snapshot):
         for task in snapshot.get('tasks', []):
             saved = details.get(task['id']) or {}
             current = task.get('detail') or {}
-            priority = (current.get('result') == 'read', current.get('checkedAt', 0))
-            if (saved.get('result') == 'read', saved.get('checkedAt', 0)) > priority:
+            priority = (current.get('checkedAt', 0), current.get('result') == 'restricted')
+            if (saved.get('checkedAt', 0), saved.get('result') == 'restricted') > priority:
                 task['detail'] = saved
         snapshot['detailPausedUntil'] = max(snapshot.get('detailPausedUntil', 0), latest.get('detailPausedUntil', 0))
     write_cache(key, snapshot, timeout=1800)
@@ -203,7 +203,7 @@ class TaskView(TeamView):
         result = bridge('task-person' if self.person_detail else 'task-overview', params=params, snapshot=snapshot)
         if result.get('changed', snapshot is None):
             save_task_snapshot(key, result['snapshot'])
-        return Response({**result['body'], **report_clock()})
+        return Response({**result['body'], **report_clock()}, status=result.get('status', 200))
 
 
 class AttendanceView(TeamView):

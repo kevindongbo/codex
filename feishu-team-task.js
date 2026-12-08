@@ -594,7 +594,7 @@ function __taskStats() {
 
   function completionLabel(task) {
     if (task.completedAt) return inputDate(task.completedAt);
-    return '飞书未记录个人时间';
+    return task.evidence === 'shared' ? '暂无整项完成时间' : '飞书未返回个人时间';
   }
 
   function readMemberRoute(route) {
@@ -637,45 +637,113 @@ function __taskStats() {
       h('button', { type: 'button', onClick: onRetry }, '重试'));
   }
 
-  function NativeSyncNotice({ source }) {
-    const native = source?.native;
-    if (!native || native.state === 'ready') return null;
-    const messages = {
-      empty: '目前按任务明细台账统计。将工作任务加入 ERP 应用可读取的飞书任务清单后，新任务可直接同步。',
-      restricted: '飞书任务清单读取受限。请给 ERP 自建应用开通「查看任务清单」，并将应用加入工作清单作为可阅读协作者。',
-      partial: '部分飞书任务清单本次未更新。',
-      unavailable: '本次未能读取飞书任务清单。',
-    };
-    const suffix = native.cached ? ' ' + native.cached + ' 个清单暂用上次成功读取的数据。' : '';
-    return h('p', { className: 'dsh-ts-muted-panel', role: 'status' }, messages[native.state], suffix);
+  function canRetainData(error, receivedAt) {
+    return Date.now() - (receivedAt || 0) < 15 * 60_000 &&
+      (!error.status || error.status === 408 || error.status === 429 || error.status >= 500);
+  }
+
+  function hasSourceGaps(source) {
+    return Boolean(source?.auth || ['cached', 'unavailable', 'restricted'].includes(source?.ledger?.state) ||
+      ['partial', 'unavailable', 'restricted'].includes(source?.native?.state));
+  }
+
+  function TaskSourceNotice({ source }) {
+    if (!source) return null;
+    const { auth, ledger, native } = source;
+    const messages = [];
+    const code = item => item?.code ? '（飞书错误码 ' + item.code + '）' : '';
+    if (auth) {
+      messages.push('飞书应用鉴权失败' + code(auth) + '。');
+      if (ledger?.readAt || native?.cached) messages.push('当前显示上次成功读取的数据。');
+    } else {
+      if (ledger?.state === 'cached') {
+        messages.push('任务台账本次未更新' + code(ledger) + '，沿用 ' + inputDate(ledger.readAt) + ' 读取的数据。');
+      } else if (ledger?.state === 'restricted') {
+        messages.push('任务台账读取受限' + code(ledger) + '，请核对 ERP 应用对任务明细表的读取权限。');
+      } else if (ledger?.state === 'unavailable') {
+        messages.push('本次未能读取任务台账' + code(ledger) + '。');
+      }
+      if (native?.state === 'empty') {
+        messages.push('目前按任务明细台账统计。新任务需加入飞书工作清单，并把 ERP 应用设为清单的可阅读协作者。');
+      } else if (native?.state === 'restricted') {
+        messages.push(native.reason === 'scope'
+          ? 'ERP 应用的「查看任务清单」权限尚未生效' + code(native) + '，请核对应用身份权限及已发布版本。'
+          : '工作清单读取受限' + code(native) + '，请核对 ERP 应用是否为该清单的可阅读协作者。');
+      } else if (native?.state === 'partial' || native?.state === 'unavailable') {
+        messages.push((native.state === 'partial' ? '部分飞书任务清单本次未更新' : '本次未能读取飞书任务清单') + code(native) + '。');
+        if (native.cached) messages.push(native.cached + ' 个清单沿用上次成功读取的数据。');
+      }
+    }
+    return messages.length ? h('div', { className: 'dsh-ts-muted-panel', role: 'status' },
+      messages.map(message => h('p', { key: message }, message))) : null;
+  }
+
+  function CompletionNotice({ evidence, missingTime }) {
+    const messages = [];
+    if (missingTime) messages.push(missingTime + ' 项已完成记录没有可用的完成时间。');
+    if (evidence?.scopeMissing) messages.push('读取会签个人时间需要 ERP 应用的「查看任务信息」权限（task:task:read）。');
+    else if (evidence?.restricted) messages.push('部分任务的详情读取被飞书拒绝，请核对这些任务所属清单的协作者。');
+    if (evidence?.connection || evidence?.unavailable) messages.push('部分个人完成时间暂未读取成功，可刷新重试。');
+    return messages.length ? h('p', { className: 'dsh-ts-note' }, messages.join(' ')) : null;
+  }
+
+  function latestRead(source) {
+    if (source?.ledger || source?.native?.readAt) {
+      return Math.max(source.ledger?.readAt || 0, source.native?.readAt || 0);
+    }
+    return source?.readAt || 0;
+  }
+
+  function recordedAt(data) {
+    const age = data.serverNow - latestRead(data.source);
+    return Date.now() - (Number.isFinite(age) ? Math.max(0, age) : 0);
   }
 
   function PersonPage({ entry, name, onBack }) {
     const [tab, setTab] = useState(entry.tab);
     const [allHistory, setAllHistory] = useState(false);
-    const [state, setState] = useState({ loading: true });
+    const [state, setState] = useState({});
     const [retry, setRetry] = useState(0);
+    const force = useRef(false);
+    const busy = useRef(false);
     const scope = allHistory ? { preset: 'all', from: '', to: '', group: '' } : entry.scope;
+    const scopeKey = JSON.stringify({ ...scope, id: entry.id });
+    window.DongboFeishuTeam.useVisibleRefresh(() => {
+      if (!busy.current) setRetry(n => n + 1);
+    }, true, 60_000);
+    function refreshNow() {
+      force.current = true;
+      setRetry(n => n + 1);
+    }
     useEffect(() => {
       let active = true;
-      setState({ loading: true });
+      busy.current = true;
+      setState(current => ({ ...(current.scopeKey === scopeKey ? current : {}), scopeKey, loading: true, error: null }));
+      const fresh = force.current;
+      force.current = false;
       const params = {
         ...scope, id: entry.id,
-        as_of: allHistory || retry ? '' : entry.asOf, read_at: allHistory || retry ? '' : entry.readAt,
-        ...(retry ? { fresh: '1' } : {}),
+        as_of: allHistory || fresh ? '' : entry.asOf, read_at: allHistory || fresh ? '' : entry.readAt,
       };
-      request('tasks/person', params).then(data => {
+      function show(data) {
+        if (active) setState({ scopeKey, data, receivedAt: recordedAt(data) });
+      }
+      request('tasks/person', fresh ? { ...params, fresh: '1' } : params).then(data => {
         if (!active) return;
-        setState({ data });
-        const { fresh, ...reading } = params;
-        return readCompletionDetails('tasks/person', reading, data, () => active, updated => setState({ data: updated })).catch(() => {});
+        show(data);
+        return readCompletionDetails('tasks/person', params, data, () => active, show);
       }).catch(error => {
-        if (active) setState({ error: error.message || '读取个人明细失败' });
+        if (active) setState(current => ({
+          ...(canRetainData(error, current.receivedAt) ? current : {}), scopeKey, error, loading: false,
+        }));
+      }).finally(() => {
+        if (active) busy.current = false;
       });
-      return () => { active = false; };
-    }, [entry.id, scope.from, scope.to, scope.group, scope.preset, entry.asOf, entry.readAt, allHistory, retry]);
+      return () => { active = false; busy.current = false; };
+    }, [scopeKey, entry.asOf, entry.readAt, retry]);
 
-    const { data, loading, error } = state;
+    const { data, loading, error } = state.scopeKey === scopeKey ? state : { loading: true };
+    const source = error?.data?.source || data?.source;
     const member = data?.person;
     const displayName = member?.name || name;
     const groups = data?.groups || {};
@@ -687,8 +755,8 @@ function __taskStats() {
     };
     const list = key => (statusesByTab[key] || [key]).flatMap(status => groups[status] || []);
     const items = list(tab);
-    const window = data?.window || scope;
-    const rangeLabel = window.from && window.to ? window.from + ' 至 ' + window.to : '全部日期';
+    const period = data?.window || scope;
+    const rangeLabel = period.from && period.to ? period.from + ' 至 ' + period.to : '全部日期';
     return h('div', { className: 'dsh-ts-root' },
       h('style', null, STYLE),
       h('header', { className: 'dsh-ts-head' },
@@ -700,11 +768,15 @@ function __taskStats() {
           h('button', { type: 'button', onClick: onBack }, '返回团队统计'),
           entry.scope.preset !== 'all' || entry.scope.group ? h('button', { type: 'button', onClick: () => setAllHistory(value => !value) },
             allHistory ? '返回原统计区间' : '查看全部历史') : null,
-          h('button', { type: 'button', className: 'dsh-ts-refresh', disabled: loading, onClick: () => setRetry(n => n + 1) }, '刷新'))),
-      loading ? h('p', { role: 'status' }, '正在读取个人任务…') : null,
-      error ? h(ErrorNotice, { message: error, onRetry: () => setRetry(n => n + 1) }) : null,
-      data ? h(NativeSyncNotice, { source: data.source }) : null,
-      data && !member ? h('p', { className: 'dsh-ts-empty muted' }, '当前区间暂无该成员的任务。') : null,
+          h('button', { type: 'button', className: 'dsh-ts-refresh', disabled: loading, onClick: refreshNow }, '刷新'))),
+      loading ? h('p', { role: 'status' }, data ? '正在刷新，当前显示上次读取的数据。' : '正在读取个人任务…') : null,
+      error ? h(ErrorNotice, {
+        message: (error.message || '读取个人明细失败') + (data ? '。当前显示上次读取的数据。' : ''),
+        onRetry: refreshNow,
+      }) : null,
+      h(TaskSourceNotice, { source }),
+      data && !member ? h('p', { className: 'dsh-ts-empty muted' }, hasSourceGaps(source)
+        ? '本次可读取的数据中暂无该成员的任务。' : '当前区间暂无该成员的任务。') : null,
       member ? h(React.Fragment, null,
         h('div', { className: 'dsh-ts-kpis', 'aria-label': '个人任务汇总' },
           [['total', '负责事项'], ['done', '已完成'], ['onTime', '按时完成'], ['overdue', '逾期完成'], ['incomplete', '未完成']].map(([key, label]) =>
@@ -731,9 +803,7 @@ function __taskStats() {
                   ? h('span', null, task.evidence === 'shared' ? '整项完成 ' : '本人完成 ', h('b', null, completionLabel(task))) : null,
                 task.delayMs > 0 ? h('span', { className: 'bad' }, '逾期 ' + delayLabel(task.delayMs)) : null)))
               : h('p', { className: 'dsh-ts-empty muted' }, '此类任务没有记录。'))),
-        member.missingTime ? h('p', { className: 'dsh-ts-note' },
-          member.missingTime + ' 件已完成事项缺少个人时间。' +
-          (data.evidence?.restricted ? ' 飞书应用暂时无法读取其中部分任务的个人记录。' : '')) : null) : null);
+        h(CompletionNotice, { evidence: data.evidence, missingTime: member.missingTime })) : null);
   }
 
   function Trend({ daily, personal = false }) {
@@ -866,19 +936,22 @@ function __taskStats() {
       const fresh = force.current;
       force.current = false;
       function show(data) {
-        setResult({ data, scopeKey });
+        setResult({ data, scopeKey, receivedAt: recordedAt(data) });
+      }
+      function fail(failure) {
+        if (!active) return;
+        setError({ failure, scopeKey });
+        setResult(current => current?.scopeKey === scopeKey && canRetainData(failure, current.receivedAt) ? current : null);
       }
       request('tasks', { ...scope, fresh: fresh ? '1' : '0' }).then(data => {
         if (!active) return;
         show(data);
         if (data.evidence?.more) {
           followUp = window.setTimeout(() => {
-            readCompletionDetails('tasks', scope, data, () => active, show).catch(() => {});
+            readCompletionDetails('tasks', scope, data, () => active, show).catch(fail);
           }, 250);
         }
-      }).catch(failure => {
-        if (active) setError(failure.message || '读取飞书任务失败');
-      }).finally(() => {
+      }).catch(fail).finally(() => {
         if (active) {
           setLoading(false);
           busy.current = false;
@@ -900,6 +973,8 @@ function __taskStats() {
 
     const data = result?.scopeKey === scopeKey ? result.data : null;
     const { company = {}, people = [], daily, evidence = {}, source = {} } = data || {};
+    const failure = error?.scopeKey === scopeKey ? error.failure : null;
+    const readAt = latestRead(source);
     const groupOptions = [...new Set(['', '公司任务', '部门任务', '单个成员任务', ...(result?.data?.taskGroups || []), group])];
     const displayedRange = data?.window || range;
     useEffect(() => {
@@ -937,7 +1012,7 @@ function __taskStats() {
           h('span', { className: 'dsh-ts-mark', 'aria-hidden': true }, h('i'), h('i'), h('i')),
           h('div', null, h('h1', null, '任务统计'), h('p', null, '团队交付与个人完成度'))),
         h('div', { className: 'dsh-ts-meta', role: 'status' },
-          loading && data ? '正在同步飞书任务…' : source.readAt ? '最近读取 ' + inputDate(source.readAt) : '',
+          loading && data ? '正在同步飞书任务…' : readAt ? '最近成功读取 ' + inputDate(readAt) : '',
           source.native?.state === 'ready' ? ' · 原生清单 ' + source.native.listCount + ' 个' : '',
           source.lastSyncedAt ? ' · 台账最近更新 ' + inputDate(source.lastSyncedAt) : '')),
       h('div', { className: 'dsh-ts-toolbar' },
@@ -954,12 +1029,15 @@ function __taskStats() {
             people.map(row => h('option', { value: row.id, key: row.id }, row.name))))),
         h('button', { className: 'dsh-ts-refresh', type: 'button', disabled: loading || !valid, onClick: refreshNow }, '刷新')),
       !valid ? h('div', { className: 'dsh-ts-muted-panel', role: 'status' }, '请选择完整且有效的起止日期。') : null,
-      error && valid ? h(ErrorNotice, { message: error + (data ? '。当前显示上次读取的数据。' : ''), onRetry: refreshNow }) : null,
-      data && valid ? h(NativeSyncNotice, { source }) : null,
-      valid && !data && !error ? h('p', { className: 'dsh-ts-muted-panel', role: 'status' }, '正在读取所选区间的任务…') : null,
+      failure && valid ? h(ErrorNotice, {
+        message: (failure.message || '读取飞书任务失败') + (data ? '。当前显示上次读取的数据。' : ''), onRetry: refreshNow,
+      }) : null,
+      valid ? h(TaskSourceNotice, { source: failure?.data?.source || source }) : null,
+      valid && !data && !failure ? h('p', { className: 'dsh-ts-muted-panel', role: 'status' }, '正在读取所选区间的任务…') : null,
       data && valid ? h(React.Fragment, null,
         company.total === 0 ? h('p', { className: 'dsh-ts-muted-panel', role: 'status' },
-          '此区间没有符合条件的任务。有截止日期的任务按截止日期统计，其余按创建日期统计。') : null,
+          hasSourceGaps(source) ? '本次可读取的数据中暂无符合条件的任务。' :
+            '此区间没有符合条件的任务。有截止日期的任务按截止日期统计，其余按创建日期统计。') : null,
         h('div', { className: 'dsh-ts-kpis', 'aria-label': '团队任务汇总' },
           [['total', '团队任务'], ['onTime', '团队按时完成'], ['lateDone', '团队逾期完成'], ['overdueOpen', '团队未完成逾期']].map(([key, label]) =>
             h('div', { className: 'dsh-ts-kpi ' + (tones[key] || ''), key },
@@ -968,9 +1046,7 @@ function __taskStats() {
         h(Trend, { daily }),
         h(TeamExceptions, { items: data.overdueMissing?.tasks || [] }),
         h(PeopleTable, { rows, sort, setSort, detail }),
-        h('p', { className: 'dsh-ts-note' },
-          evidence.missingTime ? evidence.missingTime + ' 项已完成的个人记录缺少完工时间。' +
-            (evidence.restricted ? ' 飞书应用暂时无法读取部分任务详情。' : '') : '单人和或签按整项完成时间判断，会签按个人完成时间。')) : null);
+        h(CompletionNotice, { evidence, missingTime: evidence.missingTime })) : null);
   }
 
   class Boundary extends React.Component {

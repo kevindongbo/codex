@@ -53,6 +53,17 @@ class FeishuTeamTest(TestCase):
         self.assertNotIn('CREDENTIALS_DIRECTORY', environment)
         self.assertNotIn('test-only', json.dumps(result.data))
 
+    @patch('apps.erp.feishu_team.bridge')
+    def test_task_report_keeps_safe_permission_diagnostics(self, bridge):
+        bridge.return_value = {
+            'body': {'ok': False, 'detail': '读取受限', 'source': {'native': {'state': 'restricted'}}},
+            'snapshot': {'at': 1, 'tasks': []}, 'changed': True, 'status': 403,
+        }
+        result = self.client.get('/api/feishu-team/tasks/person/?id=fixture')
+        self.assertEqual(result.status_code, 403)
+        self.assertEqual(result.data['source']['native']['state'], 'restricted')
+        self.assertEqual(result['Cache-Control'], 'private, no-store')
+
     def test_members_can_read_team_reports_but_need_a_separate_publish_grant(self):
         with patch('apps.erp.feishu_team.bridge', return_value={'body': {'ok': True}, 'snapshot': {}}) as fake:
             result = self.client.get('/api/feishu-team/tasks/person/?id=fixture')

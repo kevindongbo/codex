@@ -40,6 +40,7 @@ try {
   let allowPublish = false;
   let failTasks = true;
   let newNativeTaskAvailable = false;
+  let personFailure = 0;
   const uploadCalls = [];
   const attendanceCalls = [];
   const previousMonthRequests = [];
@@ -124,6 +125,11 @@ try {
         assert.equal(url.searchParams.get('group'), '部门任务');
         assert.equal(url.searchParams.get('as_of'), url.searchParams.get('fresh') === '1' ? '' : String(serverNow));
       }
+      if (personFailure) {
+        return route.fulfill({ status: personFailure, json: {
+          detail: personFailure === 403 ? '测试：飞书任务读取受限' : '测试：个人任务同步超时',
+        } });
+      }
       return route.fulfill({ json: {
         ok: true, person: newNativeTaskAvailable ? { ...person, total: 5, incomplete: 2 } : person,
         source: { ...source, native: newNativeTaskAvailable ? { state:'ready', listCount:1 } : { state:'empty' } }, today, serverNow: currentServerTime,
@@ -179,6 +185,17 @@ try {
   assert.match(await tasks.innerText(), /本人完成\s+2026\/12\/06\s+18:30/);
   assert.match(await tasks.innerText(), /逾期 1小时30分钟/);
   await tasks.getByText('逾期完成 · 仍未完成', { exact: true }).waitFor();
+  personFailure = 502;
+  await tasks.getByRole('button', { name: '刷新', exact: true }).click();
+  await tasks.getByRole('alert').getByText(/个人任务同步超时.*当前显示上次读取的数据/).waitFor();
+  await tasks.getByRole('heading', { name: completed.title }).waitFor();
+  personFailure = 403;
+  await tasks.getByRole('button', { name: '重试', exact: true }).click();
+  await tasks.getByRole('alert').getByText('测试：飞书任务读取受限', { exact: true }).waitFor();
+  assert.equal(await tasks.locator('.dsh-ts-kpis').count(), 0);
+  personFailure = 0;
+  await tasks.getByRole('button', { name: '重试', exact: true }).click();
+  await tasks.getByRole('heading', { name: completed.title }).waitFor();
   await tasks.getByRole('button', { name: '已完成 3', exact: true }).last().click();
   await tasks.getByRole('heading', { name: untimed.title }).waitFor();
   await tasks.getByText('目前按任务明细台账统计。', { exact: false }).waitFor();
