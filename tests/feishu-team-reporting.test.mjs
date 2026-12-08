@@ -356,6 +356,41 @@ test('a ledger failure retries once and leaves new authorized worklist tasks vis
   assert.equal(result.body.groups.open[0].title, nativeTitle)
 })
 
+test('only ledger requests wait longer for slow Feishu responses and identify timeouts in cached reports', async t => {
+  withSyntheticEnv(t, ['FEISHU_APP_ID', 'FEISHU_APP_SECRET', 'FEISHU_TASKSTATS_APP_TOKEN', 'FEISHU_TASKSTATS_TABLE_ID'])
+  let now = nativeDeadline - 10_000
+  let timedOut = false
+  const budgets = new Map()
+  t.mock.method(Date, 'now', () => now)
+  t.mock.method(AbortSignal, 'timeout', timeout => {
+    const signal = new AbortController().signal
+    budgets.set(signal, timeout)
+    return signal
+  })
+  t.mock.method(globalThis, 'fetch', async (input, { signal }) => {
+    const path = new URL(input).pathname
+    if (path.endsWith('/records')) {
+      assert.equal(budgets.get(signal), 5500)
+      now += 3380
+      if (timedOut) return Response.json({ code: 1255040 }, { status: 504 })
+      return feishuPage({ items: [taskRecord('台账任务', { '截止时间': nativeDeadline })] })
+    }
+    assert.equal(budgets.get(signal), 2750)
+    if (path.includes('/auth/')) return Response.json({ code: 0, tenant_access_token: 'fixture' })
+    assert.ok(path.endsWith('/tasklists'))
+    return feishuPage({ items: [] })
+  })
+  const initial = await taskStats('task-overview', {})
+  assert.equal(initial.body.source.ledger.state, 'ready')
+  assert.equal(initial.body.company.total, 1)
+  timedOut = true
+  const fallback = await taskStats('task-overview', { fresh: '1' }, initial.snapshot)
+  assert.equal(fallback.body.source.ledger.state, 'cached')
+  assert.equal(fallback.body.source.ledger.reason, 'timeout')
+  assert.equal(fallback.body.source.ledger.code, '1255040')
+  assert.equal(fallback.body.company.total, 1)
+})
+
 test('temporary app auth failures retain recent results without creating new overdue tasks', async t => {
   withSyntheticEnv(t, ['FEISHU_APP_ID', 'FEISHU_APP_SECRET', 'FEISHU_TASKSTATS_APP_TOKEN', 'FEISHU_TASKSTATS_TABLE_ID'])
   let now = nativeDeadline - 10_000

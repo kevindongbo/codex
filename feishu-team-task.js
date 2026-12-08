@@ -652,16 +652,18 @@ function __taskStats() {
     const { auth, ledger, native } = source;
     const messages = [];
     const code = item => item?.code ? '（飞书错误码 ' + item.code + '）' : '';
+    const ledgerTimeout = ledger?.reason === 'timeout';
     if (auth) {
       messages.push('飞书应用鉴权失败' + code(auth) + '。');
       if (ledger?.readAt || native?.cached) messages.push('当前显示上次成功读取的数据。');
     } else {
       if (ledger?.state === 'cached') {
-        messages.push('任务台账本次未更新' + code(ledger) + '，沿用 ' + inputDate(ledger.readAt) + ' 读取的数据。');
+        messages.push((ledgerTimeout ? '任务台账读取超时' : '任务台账本次未更新') +
+          code(ledger) + '，沿用 ' + inputDate(ledger.readAt) + ' 读取的数据。');
       } else if (ledger?.state === 'restricted') {
         messages.push('任务台账读取受限' + code(ledger) + '，请核对 ERP 应用对任务明细表的读取权限。');
       } else if (ledger?.state === 'unavailable') {
-        messages.push('本次未能读取任务台账' + code(ledger) + '。');
+        messages.push((ledgerTimeout ? '任务台账读取超时' : '本次未能读取任务台账') + code(ledger) + '。');
       }
       if (native?.state === 'empty') {
         messages.push('目前按任务明细台账统计。新任务需加入飞书工作清单，并把 ERP 应用设为清单的可阅读协作者。');

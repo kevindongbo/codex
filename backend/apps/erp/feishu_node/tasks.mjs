@@ -9,6 +9,8 @@ const MAX_RECORDS = 5000
 const MAX_DETAILS_PER_READ = 12
 const TASKLISTS = '/task/v2/tasklists'
 const FALLBACK_AGE = 15 * 60_000
+const LEDGER_REQUEST_TIMEOUT = 5500
+const LEDGER_READ_TIMEOUT = 12_000
 const GUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
 
 const statusKeys = [
@@ -32,18 +34,22 @@ function rateLimited(error) {
   return error.httpStatus === 429 || [99991668, 99991400].includes(Number(error.code))
 }
 
+function timedOut(error) {
+  return error.code === 'timeout' || [408, 504].includes(error.httpStatus) || Number(error.code) === 1255040
+}
+
 function temporaryError(error) {
-  return ['network', 'timeout'].includes(error.code) || error.httpStatus === 408 ||
+  return error.code === 'network' || timedOut(error) ||
     error.httpStatus >= 500 || Number(error.code) === 1470500
 }
 
-async function readFeishu(path, query, options, expires, stage, retry) {
+async function readFeishu(path, query, options, expires, stage, { retry = true, requestTimeout = 2750 } = {}) {
   const url = new URL(API + path)
   url.search = new URLSearchParams(query)
   async function attempt() {
     const remaining = expires - Date.now()
     if (remaining <= 0) throw new SourceError('读取飞书超时', 'timeout', stage)
-    const signal = AbortSignal.timeout(Math.min(2750, remaining))
+    const signal = AbortSignal.timeout(Math.min(requestTimeout, remaining))
     let response
     let body
     try {
@@ -71,8 +77,8 @@ async function readFeishu(path, query, options, expires, stage, retry) {
   }
 }
 
-async function get(token, path, query, expires, stage, retry = true) {
-  const body = await readFeishu(path, query, { headers: { Authorization: 'Bearer ' + token } }, expires, stage, retry)
+async function get(token, path, query, expires, stage, limits) {
+  const body = await readFeishu(path, query, { headers: { Authorization: 'Bearer ' + token } }, expires, stage, limits)
   if (!body.data || typeof body.data !== 'object' || Array.isArray(body.data)) {
     throw new SourceError('飞书返回了无效响应', 'incomplete', stage)
   }
@@ -84,7 +90,7 @@ async function taskToken(appId, secret, expires) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json; charset=utf-8' },
     body: JSON.stringify({ app_id: appId, app_secret: secret }),
-  }, expires, '飞书应用鉴权', true)
+  }, expires, '飞书应用鉴权')
   if (typeof body.tenant_access_token !== 'string' || !body.tenant_access_token) {
     throw new SourceError('飞书未返回有效应用凭证', 'incomplete', '飞书应用鉴权')
   }
@@ -95,7 +101,7 @@ function failureOf(error) {
   const code = /^\d{3,12}$/.test(error.code) ? error.code : ''
   const reason = [99991672, 99991679].includes(Number(code)) ? 'scope' :
     accessDenied(error) ? 'access' : rateLimited(error) ? 'rate' :
-      temporaryError(error) ? 'connection' : 'response'
+      timedOut(error) ? 'timeout' : temporaryError(error) ? 'connection' : 'response'
   return { reason, code }
 }
 
@@ -216,7 +222,7 @@ async function readLedger(token, path, expires, previous) {
   for (;;) {
     const data = await get(token, path + '/records', {
       page_size: 500, user_id_type: 'open_id', ...(pageToken ? { page_token: pageToken } : {}),
-    }, expires, '读取任务台账')
+    }, expires, '读取任务台账', { requestTimeout: LEDGER_REQUEST_TIMEOUT })
     if (data.items != null && !Array.isArray(data.items)) throw new SourceError('飞书未返回有效的任务记录', 'incomplete')
     const records = data.items || []
     const observedAt = Date.now()
@@ -525,7 +531,7 @@ async function enrichTasks(tasks, token, expires) {
       try {
         const data = await get(token, '/task/v2/tasks/' + encodeURIComponent(task.guid), {
           user_id_type: 'open_id',
-        }, detailEnd, '读取成员完成时间', false)
+        }, detailEnd, '读取成员完成时间', { retry: false })
         const detail = nativeTaskDetail(task, data.task, checkedAt)
         if (detail.result === 'read' || task.detail?.result !== 'read') task.detail = detail
         else task.detail.checkedAt = checkedAt
@@ -722,10 +728,11 @@ async function refreshSources(snapshot, authenticate, path, expires) {
     native = failedNative(error, snapshot?.native)
   }
   if (token) {
-    const sourceDeadline = Math.min(expires, Date.now() + 8500)
+    const started = Date.now()
     const results = await Promise.all([
-      readLedger(token, path, sourceDeadline, previousLedger).catch(error => failedLedger(error, previousLedger)),
-      readNativeTasklists(token, sourceDeadline, snapshot?.native),
+      readLedger(token, path, Math.min(expires, started + LEDGER_READ_TIMEOUT), previousLedger)
+        .catch(error => failedLedger(error, previousLedger)),
+      readNativeTasklists(token, Math.min(expires, started + 8500), snapshot?.native),
     ])
     ledger = results[0]
     native = results[1]
