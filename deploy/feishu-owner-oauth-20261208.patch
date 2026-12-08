@@ -1,0 +1,1030 @@
+diff --git a/backend/apps/erp/feishu_node/bridge.mjs b/backend/apps/erp/feishu_node/bridge.mjs
+index 60104f60a99566c8d8614b1c016ed0c8cb39d9a8..4f80a41c0e890b84b5fb16135e7c18bc960f2a85 100644
+--- a/backend/apps/erp/feishu_node/bridge.mjs
++++ b/backend/apps/erp/feishu_node/bridge.mjs
+@@ -88 +88 @@ export async function dispatch(action, data) {
+-  if (action === 'task-overview' || action === 'task-person') return taskStats(action, data.params, data.snapshot)
++  if (action === 'task-overview' || action === 'task-person') return taskStats(action, data.params, data.snapshot, data.account)
+diff --git a/backend/apps/erp/feishu_node/tasks.mjs b/backend/apps/erp/feishu_node/tasks.mjs
+index e8b2ca89bd7c09369521c1a4b7eeedef44eb8a93..5f46d29cea84ea73668e31d44b7e131ca41ff18f 100644
+--- a/backend/apps/erp/feishu_node/tasks.mjs
++++ b/backend/apps/erp/feishu_node/tasks.mjs
+@@ -1 +1 @@
+-// Combine historical Bitable records with the work tasklists readable by the ERP app.
++// Combine Bitable history, application tasklists, and the connected owner's tasks.
+@@ -10,0 +11 @@ const TASKLISTS = '/task/v2/tasklists'
++const RELATED_TASKS = '/task/v2/task_v2/list_related_task'
+@@ -160,0 +162,11 @@ function completionRecords(value, assignees) {
++function nativeMemberTimes(item, assignees) {
++  const times = completionRecords(item.assignee_related, assignees)
++  if (Number(item.mode) === 1 && (item.completed_at === '0' || item.completed_at === 0) &&
++      assignees.length > 1 && assignees.filter(person => times[person.id] > 0).length === assignees.length - 1) {
++    // With all other signatures known, an open all-sign task identifies the last pending assignee.
++    const remaining = assignees.find(person => times[person.id] == null)
++    if (remaining) times[remaining.id] = 0
++  }
++  return times
++}
++
+@@ -272 +284 @@ function taskFromList(item, group, observedAt) {
+-    assignees, finishers: [], ledgerTimes: completionRecords(item.assignee_related, assignees),
++    assignees, finishers: [], ledgerTimes: nativeMemberTimes(item, assignees),
+@@ -276 +288 @@ function taskFromList(item, group, observedAt) {
+-async function nativePages(token, path, expires, maxItems) {
++async function nativePages(token, path, expires, maxItems, stage = '读取原生任务清单') {
+@@ -283 +295 @@ async function nativePages(token, path, expires, maxItems) {
+-    }, expires, '读取原生任务清单')
++    }, expires, stage)
+@@ -295,0 +308,31 @@ async function nativePages(token, path, expires, maxItems) {
++async function readAccountTasks(account, expires, previous) {
++  if (!account.token) {
++    if (account.state === 'unavailable' && previous?.list?.at &&
++        Date.now() - previous.list.at <= FALLBACK_AGE) {
++      return { state: 'cached', reason: 'connection', list: { ...previous.list, stale: true } }
++    }
++    return { state: account.state }
++  }
++  try {
++    const items = await nativePages(account.token, RELATED_TASKS, expires, MAX_RECORDS, '读取飞书账号任务')
++    const at = Date.now()
++    // The endpoint includes tasks created and assigned by the caller as well.
++    const tasks = new Map()
++    for (const item of items) {
++      if (!Array.isArray(item?.members) || !item.members.some(person =>
++        person?.id === account.openId && person.type !== 'app' &&
++        ['follower', 'assignee'].includes(person.role))) continue
++      const task = { ...taskFromList(item, '', at), accountTask: true }
++      if (!tasks.has(task.guid) || tasks.get(task.guid).updatedAt <= task.updatedAt) tasks.set(task.guid, task)
++    }
++    return { state: 'ready', list: { at, tasks: [...tasks.values()] } }
++  } catch (error) {
++    const failure = failureOf(error)
++    if (accessDenied(error)) return { state: 'restricted', ...failure }
++    if (previous?.list?.at && Date.now() - previous.list.at <= FALLBACK_AGE) {
++      return { state: 'cached', ...failure, list: { ...previous.list, stale: true } }
++    }
++    return { state: 'unavailable', ...failure }
++  }
++}
++
+@@ -361 +404 @@ async function readNativeTasklists(token, expires, previous) {
+-function mergeTaskSources(ledger, native, previous) {
++function mergeTaskSources(ledger, native, account, previous) {
+@@ -368 +411 @@ function mergeTaskSources(ledger, native, previous) {
+-      const hasMatchingDetail = prior && !prior.native && sameLedgerEntry(task, prior)
++      const hasMatchingDetail = prior && !prior.native && !prior.accountTask && sameLedgerEntry(task, prior)
+@@ -375,0 +419 @@ function mergeTaskSources(ledger, native, previous) {
++  if (account.list) lists.push(account.list)
+@@ -376,0 +421 @@ function mergeTaskSources(ledger, native, previous) {
++    if (list === account.list) seen.clear()
+@@ -381,2 +426,5 @@ function mergeTaskSources(ledger, native, previous) {
+-      if (saved && !saved.staleAt && (list.stale || (item.updatedAt && item.updatedAt < saved.updatedAt))) continue
+-      if (saved?.staleAt && list.stale && list.at <= saved.staleAt) continue
++      if ((saved && !saved.staleAt && (list.stale || (item.updatedAt && item.updatedAt < saved.updatedAt))) ||
++          (saved?.staleAt && list.stale && list.at <= saved.staleAt)) {
++        if (item.accountTask) saved.accountTask = true
++        continue
++      }
+@@ -402 +450 @@ function mergeTaskSources(ledger, native, previous) {
+-      if (prior && sameLedgerEntry(task, prior)) {
++      if (prior && Boolean(prior.accountTask) === Boolean(task.accountTask) && sameLedgerEntry(task, prior)) {
+@@ -499 +547,2 @@ function nativeTaskDetail(task, native, checkedAt) {
+-  const memberTimes = completionRecords(native.assignee_related, task.assignees)
++  const memberTimes = current && Array.isArray(native.members)
++    ? nativeMemberTimes(native, task.assignees) : completionRecords(native.assignee_related, task.assignees)
+@@ -523 +572 @@ function nativeTaskDetail(task, native, checkedAt) {
+-async function enrichTasks(tasks, token, expires) {
++async function enrichTasks(tasks, tokenFor, expires) {
+@@ -525 +574 @@ async function enrichTasks(tasks, token, expires) {
+-  const queue = tasks.filter(task => shouldFetchDetail(task, now))
++  const queue = tasks.filter(task => tokenFor(task) && shouldFetchDetail(task, now))
+@@ -545 +594 @@ async function enrichTasks(tasks, token, expires) {
+-        const data = await get(token, '/task/v2/tasks/' + encodeURIComponent(task.guid), {
++        const data = await get(tokenFor(task), '/task/v2/tasks/' + encodeURIComponent(task.guid), {
+@@ -751 +800 @@ export function buildTaskReport(tasks, params = {}, now = Date.now()) {
+-async function refreshSources(snapshot, authenticate, path, expires) {
++async function refreshApplicationSources(snapshot, authenticate, path, expires) {
+@@ -771,2 +820,2 @@ async function refreshSources(snapshot, authenticate, path, expires) {
+-      readLedger(token, path, Math.min(expires, started + LEDGER_READ_TIMEOUT), previousLedger)
+-        .catch(error => failedLedger(error, previousLedger)),
++      path ? readLedger(token, path, Math.min(expires, started + LEDGER_READ_TIMEOUT), previousLedger)
++        .catch(error => failedLedger(error, previousLedger)) : { at: 0, tasks: [], state: 'off' },
+@@ -777,0 +827,10 @@ async function refreshSources(snapshot, authenticate, path, expires) {
++  return { token, at, auth, ledger, native }
++}
++
++async function refreshSources(snapshot, authenticate, path, expires, connection) {
++  const [application, account] = await Promise.all([
++    refreshApplicationSources(snapshot, authenticate, path, expires),
++    readAccountTasks(connection, Math.min(expires, Date.now() + 8500), snapshot?.account),
++  ])
++  const { token, ...sources } = application
++  const { ledger, native } = sources
+@@ -779 +838 @@ async function refreshSources(snapshot, authenticate, path, expires) {
+-    at, auth, ledger, native, tasks: mergeTaskSources(ledger, native, snapshot),
++    ...sources, account, tasks: mergeTaskSources(ledger, native, account, snapshot),
+@@ -785 +844 @@ function sourceInfo(source, asOf) {
+-  const { ledger, native, auth } = source
++  const { ledger, native, auth, account } = source
+@@ -796,0 +856,4 @@ function sourceInfo(source, asOf) {
++    account: {
++      state: account?.state || 'off', reason: account?.reason, code: account?.code,
++      count: account?.list?.tasks.length || 0, readAt: account?.list?.at || 0,
++    },
+@@ -802 +865 @@ function unavailableReport(source, changed) {
+-  const restricted = [info.ledger, info.native].some(item => item.state === 'restricted')
++  const restricted = [info.ledger, info.native, info.account].some(item => item.state === 'restricted')
+@@ -804 +867,2 @@ function unavailableReport(source, changed) {
+-  const reason = info.auth ? '飞书应用鉴权失败' + authCode + '。' :
++  const reason = ['restricted', 'reauthorize'].includes(info.account.state) ? '飞书账号任务读取受限，请检查账号授权。' :
++    info.auth ? '飞书应用鉴权失败' + authCode + '。' :
+@@ -811 +875 @@ function unavailableReport(source, changed) {
+-export async function taskStats(action, params, snapshot) {
++export async function taskStats(action, params, snapshot, connection = { state: 'off' }) {
+@@ -816,3 +879,0 @@ export async function taskStats(action, params, snapshot) {
+-  if (!appId || !secret || !appToken || !tableId) {
+-    throw new SourceError('任务统计的应用或表格尚未配置', 'credentials')
+-  }
+@@ -821,2 +882,5 @@ export async function taskStats(action, params, snapshot) {
+-  const path = '/bitable/v1/apps/' + encodeURIComponent(appToken) + '/tables/' + encodeURIComponent(tableId)
+-  const limited = snapshot?.ledger?.state !== 'ready' || !['ready', 'empty'].includes(snapshot?.native?.state)
++  const path = appToken && tableId
++    ? '/bitable/v1/apps/' + encodeURIComponent(appToken) + '/tables/' + encodeURIComponent(tableId) : ''
++  const accountState = connection.token ? 'ready' : connection.state
++  const limited = !['ready', 'off'].includes(snapshot?.ledger?.state) ||
++    !['ready', 'empty'].includes(snapshot?.native?.state) || ['cached', 'unavailable'].includes(snapshot?.account?.state)
+@@ -826 +890,3 @@ export async function taskStats(action, params, snapshot) {
+-  const reload = !reusable || params.fresh === '1'
++  const accountChanged = (snapshot?.account?.state || 'off') !== accountState
++  const reload = !reusable || params.fresh === '1' || (accountChanged && (age >= 15_000 ||
++    ['off', 'reauthorize'].includes(accountState)))
+@@ -830 +896,2 @@ export async function taskStats(action, params, snapshot) {
+-    ({ source, token } = await refreshSources(snapshot?.at && Array.isArray(snapshot.tasks) ? snapshot : null, authenticate, path, expires))
++    ({ source, token } = await refreshSources(
++      snapshot?.at && Array.isArray(snapshot.tasks) ? snapshot : null, authenticate, path, expires, connection))
+@@ -838 +905 @@ export async function taskStats(action, params, snapshot) {
+-  if (!source.ledger.at && !source.native.lists.length) return unavailableReport(source, reload)
++  if (!source.ledger.at && !source.native.lists.length && !source.account?.list) return unavailableReport(source, reload)
+@@ -841 +908 @@ export async function taskStats(action, params, snapshot) {
+-  const candidates = [
++  const selectDetailTasks = () => [
+@@ -844,3 +911,4 @@ export async function taskStats(action, params, snapshot) {
+-  ]
+-  const tasks = candidates.filter(task =>
+-    action !== 'task-person' || task.assignees.some(person => person.id === params.id))
++  ].filter(task => action !== 'task-person' || task.assignees.some(person => person.id === params.id))
++  let tasks = selectDetailTasks()
++  const accountReadable = Boolean(connection.token && source.account?.state === 'ready')
++  const needsApplicationDetail = () => tasks.some(task => !task.accountTask && shouldFetchDetail(task, Date.now()))
+@@ -848 +916 @@ export async function taskStats(action, params, snapshot) {
+-    tasks.some(task => shouldFetchDetail(task, Date.now()))
++    (needsApplicationDetail() || (accountReadable && tasks.some(task => task.accountTask && shouldFetchDetail(task, Date.now()))))
+@@ -852,10 +920,13 @@ export async function taskStats(action, params, snapshot) {
+-    try {
+-      token ||= await authenticate()
+-      source.detailPausedUntil = await enrichTasks(tasks, token, expires)
+-    } catch (error) {
+-      detailFailure = failureOf(error)
+-      source.detailPausedUntil = Date.now() + 60_000
+-      if (accessDenied(error)) {
+-        const revoked = { at: Date.now(), auth: detailFailure, ledger: failedLedger(error),
+-          native: failedNative(error), tasks: [] }
+-        return unavailableReport(revoked, true)
++    if (!token && needsApplicationDetail()) {
++      try {
++        token = await authenticate()
++      } catch (error) {
++        detailFailure = failureOf(error)
++        if (accessDenied(error)) {
++          source.auth = detailFailure
++          source.ledger = failedLedger(error)
++          source.native = failedNative(error)
++          source.tasks = mergeTaskSources(source.ledger, source.native, source.account || {}, source)
++          if (!source.account?.list) return unavailableReport(source, true)
++          tasks = selectDetailTasks()
++        }
+@@ -863,0 +935,3 @@ export async function taskStats(action, params, snapshot) {
++    const tokenFor = task => task.accountTask ? (accountReadable ? connection.token : '') : token
++    source.detailPausedUntil = await enrichTasks(tasks, tokenFor, expires)
++    if (detailFailure && !accountReadable && !source.detailPausedUntil) source.detailPausedUntil = Date.now() + 60_000
+diff --git a/backend/apps/erp/feishu_task_oauth.py b/backend/apps/erp/feishu_task_oauth.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..1bece2c8c2f8518cc75f9aabcf628a045dac49e4
+--- /dev/null
++++ b/backend/apps/erp/feishu_task_oauth.py
+@@ -0,0 +1,255 @@
++"""Read-only Feishu task authorization for the ERP's owner-managed connection."""
++
++import base64
++import hashlib
++import json
++import secrets
++import uuid
++from datetime import timedelta
++from urllib.error import HTTPError, URLError
++from urllib.parse import urlencode
++from urllib.request import Request, build_opener
++
++from django.contrib.auth import get_user_model
++from django.core.exceptions import ImproperlyConfigured, ValidationError as DjangoValidationError
++from django.db import transaction
++from django.http import HttpResponseRedirect
++from django.utils import timezone
++from django.views.decorators.http import require_GET
++from rest_framework.exceptions import AuthenticationFailed
++
++from .authentication import validate_account
++from .feishu_settings import FeishuConfigError, NoRedirect, load_feishu_config, require_app
++from .models import FeishuTaskConnection
++from .secure_config import decrypt_secret, encrypt_secret
++from .single_tenant import internal_organization
++
++
++CALLBACK_PATH = '/api/feishu-team/task-connection/callback/'
++REDIRECT_URI = 'https://dongbokeji.com' + CALLBACK_PATH
++AUTHORIZE_URL = 'https://accounts.feishu.cn/open-apis/authen/v1/authorize'
++EXCHANGE_URL = 'https://open.feishu.cn/open-apis/authen/v2/oauth/token'
++REFRESH_URL = 'https://accounts.feishu.cn/oauth/v3/token'
++USER_URL = 'https://open.feishu.cn/open-apis/authen/v1/user_info'
++READ_SCOPE = 'task:task:read'
++SCOPES = READ_SCOPE + ' offline_access'
++COOKIE = 'erp_feishu_task_authorization'
++PENDING_SECONDS = 600
++REFRESH_BUFFER = timedelta(seconds=90)
++
++
++class FeishuAuthorizationError(Exception):
++    def __init__(self, status='upstream', code=0):
++        super().__init__(status)
++        self.status = status
++        self.code = code
++
++
++def _digest(value):
++    return hashlib.sha256(value.encode('utf-8')).hexdigest()
++
++
++def _app_config():
++    config = load_feishu_config()
++    require_app(config)
++    return config
++
++
++def _provider(url, data=None, *, token=None, form=False):
++    headers = {'Accept': 'application/json'}
++    body = None
++    if data is not None:
++        body = (urlencode(data) if form else json.dumps(data)).encode()
++        headers['Content-Type'] = 'application/x-www-form-urlencoded' if form else 'application/json; charset=utf-8'
++    if token:
++        headers['Authorization'] = 'Bearer ' + token
++    request = Request(url, headers=headers, data=body)
++    try:
++        with build_opener(NoRedirect()).open(request, timeout=4) as response:
++            result = json.loads(response.read(65_536))
++    except HTTPError as error:
++        try:
++            result = json.loads(error.read(65_536))
++        except (OSError, ValueError):
++            raise FeishuAuthorizationError() from None
++        finally:
++            error.close()
++        code = result.get('code') if isinstance(result, dict) else None
++        raise FeishuAuthorizationError(code=code if type(code) is int else 0) from None
++    except (URLError, OSError, ValueError):
++        raise FeishuAuthorizationError() from None
++    if not isinstance(result, dict) or result.get('error') or result.get('code', 0) != 0:
++        code = result.get('code') if isinstance(result, dict) else None
++        raise FeishuAuthorizationError(code=code if type(code) is int else 0)
++    return result
++
++
++def _store_tokens(row, result):
++    scopes = result.get('scope', '')
++    access = result.get('access_token')
++    refresh = result.get('refresh_token')
++    durations = (result.get('expires_in'), result.get('refresh_token_expires_in'))
++    if not isinstance(scopes, str) or READ_SCOPE not in scopes.split() or not refresh:
++        raise FeishuAuthorizationError('scope')
++    if any(not isinstance(value, str) or not value.isascii() or
++           any(ord(char) < 33 or ord(char) > 126 for char in value) or not 1 <= len(value) <= 16_384
++           for value in (access, refresh)) or any(
++               type(duration) is not int or not 0 < duration <= 366 * 86_400 for duration in durations):
++        raise FeishuAuthorizationError()
++    now = timezone.now()
++    row.credentials = encrypt_secret(json.dumps({'access': access, 'refresh': refresh}))
++    row.access_expires_at = now + timedelta(seconds=durations[0])
++    row.refresh_expires_at = now + timedelta(seconds=durations[1])
++    return access
++
++
++def begin(organization, owner):
++    config = _app_config()
++    state, browser, verifier = (secrets.token_urlsafe(48) for _ in range(3))
++    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('=')
++    pending = {
++        'state': _digest(state), 'browser': _digest(browser), 'verifier': encrypt_secret(verifier),
++        'at': int(timezone.now().timestamp()), 'owner': str(owner.pk), 'owner_version': validate_account(owner),
++        'app': config['FEISHU_APP_ID'],
++    }
++    with transaction.atomic():
++        row, _ = FeishuTaskConnection.objects.select_for_update().get_or_create(organization=organization)
++        row.pending = pending
++        row.save(update_fields=['pending'])
++    url = AUTHORIZE_URL + '?' + urlencode({
++        'client_id': config['FEISHU_APP_ID'], 'response_type': 'code', 'redirect_uri': REDIRECT_URI,
++        'scope': SCOPES, 'state': state, 'code_challenge': challenge, 'code_challenge_method': 'S256',
++        'prompt': 'consent',
++    })
++    return url, browser
++
++
++def disconnect(organization):
++    FeishuTaskConnection.objects.filter(organization=organization).delete()
++
++
++def still_connected(organization, generation):
++    return FeishuTaskConnection.objects.filter(
++        organization=organization, generation=generation, refresh_expires_at__gt=timezone.now(),
++    ).exclude(credentials='').exists()
++
++
++def _complete(request):
++    state = request.GET.get('state', '')
++    browser = request.COOKIES.get(COOKIE, '')
++    organization = internal_organization()
++    if not organization or len(state) != 64 or len(browser) != 64:
++        return 'expired'
++    with transaction.atomic():
++        row = FeishuTaskConnection.objects.select_for_update().filter(organization=organization).first()
++        if not row or not row.pending:
++            return 'expired'
++        pending = row.pending
++        age = timezone.now().timestamp() - pending['at']
++        if not 0 <= age <= PENDING_SECONDS or not secrets.compare_digest(
++            pending['state'], _digest(state)
++        ) or not secrets.compare_digest(pending['browser'], _digest(browser)):
++            return 'expired'
++        row.pending = {}
++        row.save(update_fields=['pending'])
++        if request.GET.get('error') == 'access_denied':
++            return 'declined'
++        code = request.GET.get('code', '')
++        if not code or len(code) > 512:
++            return 'failed'
++        owner = get_user_model().objects.filter(pk=pending['owner'], is_active=True, is_superuser=True).first()
++        if not owner:
++            return 'expired'
++        try:
++            validate_account(owner, {'auth_version': pending['owner_version']})
++            config = _app_config()
++            if config['FEISHU_APP_ID'] != pending['app']:
++                return 'expired'
++            tokens = _provider(EXCHANGE_URL, {
++                'grant_type': 'authorization_code', 'client_id': config['FEISHU_APP_ID'],
++                'client_secret': config['FEISHU_APP_SECRET'], 'code': code, 'redirect_uri': REDIRECT_URI,
++                'code_verifier': decrypt_secret(pending['verifier']), 'scope': SCOPES,
++            })
++            access = _store_tokens(row, tokens)
++            identity = _provider(USER_URL, token=access).get('data')
++            open_id = identity.get('open_id') if isinstance(identity, dict) else None
++            if not isinstance(open_id, str) or not open_id.startswith('ou_') or len(open_id) > 128:
++                return 'failed'
++            row.open_id = open_id
++            name = identity.get('name')
++            row.name = name[:120] if isinstance(name, str) else ''
++            row.app_id = config['FEISHU_APP_ID']
++            row.generation = uuid.uuid4()
++            row.save()
++            return 'connected'
++        except FeishuAuthorizationError as error:
++            return 'scope' if error.status == 'scope' or error.code in {20027, 20068} else 'failed'
++        except (AuthenticationFailed, FeishuConfigError, ImproperlyConfigured, DjangoValidationError):
++            return 'failed'
++
++
++@require_GET
++def callback(request):
++    outcome = _complete(request)
++    response = HttpResponseRedirect('/#feishu-team/tasks?feishu_connection=' + outcome)
++    if outcome != 'expired':
++        response.delete_cookie(COOKIE, path=CALLBACK_PATH, samesite='Lax')
++    response['Cache-Control'] = 'no-store, private'
++    response['Referrer-Policy'] = 'no-referrer'
++    return response
++
++
++def _expired(row, now):
++    return not row.credentials or not row.refresh_expires_at or row.refresh_expires_at <= now
++
++
++def connection_status(organization):
++    row = FeishuTaskConnection.objects.filter(organization=organization).first()
++    if not row or not row.app_id:
++        return {'state': 'off', 'name': ''}
++    try:
++        needs_consent = row.app_id != _app_config()['FEISHU_APP_ID'] or _expired(row, timezone.now())
++    except FeishuConfigError:
++        needs_consent = True
++    return {'state': 'reauthorize' if needs_consent else 'connected', 'name': row.name}
++
++
++def task_account(organization):
++    """Return a cache namespace and a server-only source for the report bridge."""
++    rows = FeishuTaskConnection.objects.filter(organization=organization)
++    row = rows.first()
++    if not row or not row.app_id:
++        return '', {'state': 'off'}
++    try:
++        config = _app_config()
++        if row.app_id != config['FEISHU_APP_ID'] or _expired(row, timezone.now()):
++            return '', {'state': 'reauthorize'}
++        if row.access_expires_at and row.access_expires_at > timezone.now() + REFRESH_BUFFER:
++            access = json.loads(decrypt_secret(row.credentials))['access']
++        else:
++            with transaction.atomic():
++                row = rows.select_for_update().first()
++                if not row or not row.app_id or row.app_id != config['FEISHU_APP_ID'] or _expired(row, timezone.now()):
++                    return '', {'state': 'reauthorize'}
++                credentials = json.loads(decrypt_secret(row.credentials))
++                access = credentials['access']
++                if not row.access_expires_at or row.access_expires_at <= timezone.now() + REFRESH_BUFFER:
++                    try:
++                        result = _provider(REFRESH_URL, {
++                            'grant_type': 'refresh_token', 'client_id': row.app_id,
++                            'client_secret': config['FEISHU_APP_SECRET'], 'refresh_token': credentials['refresh'],
++                            'scope': SCOPES,
++                        }, form=True)
++                        access = _store_tokens(row, result)
++                    except FeishuAuthorizationError as error:
++                        if error.status == 'scope' or error.code in {20008, 20010, 20024, 20026, 20037, 20068, 20073}:
++                            row.credentials = ''
++                            row.save(update_fields=['credentials'])
++                            return '', {'state': 'reauthorize'}
++                        if not row.access_expires_at or row.access_expires_at <= timezone.now():
++                            return str(row.generation), {'state': 'unavailable'}
++                    else:
++                        row.save(update_fields=['credentials', 'access_expires_at', 'refresh_expires_at'])
++        return str(row.generation), {'state': 'connected', 'token': access, 'openId': row.open_id}
++    except (FeishuConfigError, ImproperlyConfigured, DjangoValidationError, ValueError, KeyError):
++        return '', {'state': 'reauthorize'}
+diff --git a/backend/apps/erp/feishu_team.py b/backend/apps/erp/feishu_team.py
+index 60bae9e6131b01d169bfb92fd3c3a225bb5ebdf0..e56b686e926be8b591a0a77077bfeb1ee4472aed 100644
+--- a/backend/apps/erp/feishu_team.py
++++ b/backend/apps/erp/feishu_team.py
+@@ -12,0 +13 @@ from django.core.cache import cache
++from django.core.exceptions import ImproperlyConfigured
+@@ -19 +20,2 @@ from rest_framework.views import APIView
+-from .feishu_settings import FEISHU_ENV, FeishuConfigError, load_feishu_config, require_app, require_task_table
++from . import feishu_task_oauth
++from .feishu_settings import FEISHU_ENV, FeishuConfigError, load_feishu_config, require_app
+@@ -77,2 +78,0 @@ def bridge(action, **payload):
+-        if action in {'task-overview', 'task-person'}:
+-            require_task_table(config)
+@@ -174,0 +175 @@ class StatusView(TeamView):
++            'manageTaskConnection': is_owner(request.user),
+@@ -178,0 +180,26 @@ class StatusView(TeamView):
++class TaskConnectionView(TeamView):
++    def initial(self, request, *args, **kwargs):
++        super().initial(request, *args, **kwargs)
++        if not is_owner(request.user):
++            raise PermissionDenied('请由 ERP 主账号管理飞书连接')
++
++    def get(self, request):
++        return Response(feishu_task_oauth.connection_status(self.organization))
++
++    def post(self, request):
++        try:
++            url, browser = feishu_task_oauth.begin(self.organization, request.user)
++        except (FeishuConfigError, ImproperlyConfigured) as error:
++            raise ValidationError(str(error)) from None
++        response = Response({'url': url})
++        response.set_cookie(
++            feishu_task_oauth.COOKIE, browser, max_age=feishu_task_oauth.PENDING_SECONDS,
++            secure=True, httponly=True, samesite='Lax', path=feishu_task_oauth.CALLBACK_PATH,
++        )
++        return response
++
++    def delete(self, request):
++        feishu_task_oauth.disconnect(self.organization)
++        return Response(status=204)
++
++
+@@ -201 +228,3 @@ class TaskView(TeamView):
+-        key = self.cache_key('tasks:ledger-and-native-v1')
++        action = 'task-person' if self.person_detail else 'task-overview'
++        generation, account = feishu_task_oauth.task_account(self.organization)
++        key = self.cache_key('tasks:ledger-and-native-v1' + (':' + generation if generation else ''))
+@@ -203 +232,3 @@ class TaskView(TeamView):
+-        result = bridge('task-person' if self.person_detail else 'task-overview', params=params, snapshot=snapshot)
++        result = bridge(action, params=params, snapshot=snapshot, account=account)
++        if generation and not feishu_task_oauth.still_connected(self.organization, generation):
++            raise ValidationError('飞书连接已变更，请重新读取任务')
+diff --git a/backend/apps/erp/migrations/0046_feishu_task_connection.py b/backend/apps/erp/migrations/0046_feishu_task_connection.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..db71ec3703c34a1235fcd511ce9447c319e58040
+--- /dev/null
++++ b/backend/apps/erp/migrations/0046_feishu_task_connection.py
+@@ -0,0 +1,27 @@
++import django.db.models.deletion
++import uuid
++from django.db import migrations, models
++
++
++class Migration(migrations.Migration):
++
++    dependencies = [
++        ('erp', '0045_forwarder_manual_stock'),
++    ]
++
++    operations = [
++        migrations.CreateModel(
++            name='FeishuTaskConnection',
++            fields=[
++                ('organization', models.OneToOneField(on_delete=django.db.models.deletion.CASCADE, primary_key=True, serialize=False, to='erp.organization')),
++                ('generation', models.UUIDField(default=uuid.uuid4, editable=False)),
++                ('app_id', models.CharField(blank=True, max_length=128)),
++                ('open_id', models.CharField(blank=True, max_length=128)),
++                ('name', models.CharField(blank=True, max_length=120)),
++                ('credentials', models.TextField(blank=True)),
++                ('access_expires_at', models.DateTimeField(blank=True, null=True)),
++                ('refresh_expires_at', models.DateTimeField(blank=True, null=True)),
++                ('pending', models.JSONField(blank=True, default=dict)),
++            ],
++        ),
++    ]
+diff --git a/backend/apps/erp/models.py b/backend/apps/erp/models.py
+index c94f486ebcfa8ab6235ae68f58a6db27507e2c06..c520b5af6fa33aa77047d224743740a00862113a 100644
+--- a/backend/apps/erp/models.py
++++ b/backend/apps/erp/models.py
+@@ -45,0 +46,12 @@ class Organization(TimeStampedModel):
++class FeishuTaskConnection(models.Model):
++    organization = models.OneToOneField(Organization, primary_key=True, on_delete=models.CASCADE)
++    generation = models.UUIDField(default=uuid.uuid4, editable=False)
++    app_id = models.CharField(max_length=128, blank=True)
++    open_id = models.CharField(max_length=128, blank=True)
++    name = models.CharField(max_length=120, blank=True)
++    credentials = models.TextField(blank=True)
++    access_expires_at = models.DateTimeField(null=True, blank=True)
++    refresh_expires_at = models.DateTimeField(null=True, blank=True)
++    pending = models.JSONField(default=dict, blank=True)
++
++
+diff --git a/backend/apps/erp/tests/test_feishu_task_oauth.py b/backend/apps/erp/tests/test_feishu_task_oauth.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..dd709ab00d8b8a5ca5f2342fd63bbcb18963e3b9
+--- /dev/null
++++ b/backend/apps/erp/tests/test_feishu_task_oauth.py
+@@ -0,0 +1,125 @@
++from datetime import timedelta
++from unittest.mock import patch
++from urllib.parse import parse_qs, urlparse
++
++from cryptography.fernet import Fernet
++from django.conf import settings
++from django.contrib.auth import get_user_model
++from django.test import TestCase
++from django.utils import timezone
++from rest_framework.test import APIClient
++
++from apps.erp import feishu_task_oauth as oauth
++from apps.erp.models import FeishuTaskConnection, Membership, Organization
++
++
++CONNECTION = '/api/feishu-team/task-connection/'
++APP = {'FEISHU_APP_ID': 'fixture-app', 'FEISHU_APP_SECRET': 'fixture-secret'}
++TOKENS = {
++    'code': 0, 'scope': 'task:task:read offline_access', 'access_token': 'fixture-user-access',
++    'refresh_token': 'fixture-user-refresh', 'expires_in': 7200, 'refresh_token_expires_in': 604800,
++}
++
++
++class TaskAuthorizationTests(TestCase):
++    def setUp(self):
++        self.owner = get_user_model().objects.create_superuser(username='feishu-owner')
++        self.org = Organization.objects.create(name='Task fixture', slug=settings.INTERNAL_ORGANIZATION_SLUG)
++        self.client = APIClient()
++        self.client.force_authenticate(self.owner)
++        env = patch.dict('os.environ', {'INTEGRATION_ENCRYPTION_KEY': Fernet.generate_key().decode()})
++        self.addCleanup(env.stop)
++        env.start()
++        config = patch.object(oauth, 'load_feishu_config', return_value=APP)
++        self.addCleanup(config.stop)
++        config.start()
++
++    def connect(self, provider):
++        provider.side_effect = [TOKENS, {'data': {'open_id': 'ou_fixture_owner', 'name': '飞书主账号'}}]
++        start = self.client.post(CONNECTION)
++        self.assertEqual(start.status_code, 200)
++        cookie = start.cookies[oauth.COOKIE]
++        self.assertTrue(cookie['secure'])
++        self.assertTrue(cookie['httponly'])
++        self.assertEqual(cookie['samesite'], 'Lax')
++        self.assertEqual(cookie['path'], oauth.CALLBACK_PATH)
++        url = urlparse(start.data['url'])
++        query = parse_qs(url.query)
++        self.assertEqual(url.netloc, 'accounts.feishu.cn')
++        self.assertEqual(query['scope'], ['task:task:read offline_access'])
++        self.assertEqual(query['redirect_uri'], [oauth.REDIRECT_URI])
++        self.assertEqual(query['code_challenge_method'], ['S256'])
++        result = self.client.get(oauth.CALLBACK_PATH, {'state': query['state'][0], 'code': 'fixture-code'}, secure=True)
++        self.assertEqual(result['Location'], '/#feishu-team/tasks?feishu_connection=connected')
++        self.assertEqual(result['Referrer-Policy'], 'no-referrer')
++        exchange = provider.call_args_list[0].args
++        self.assertEqual(exchange[0], oauth.EXCHANGE_URL)
++        self.assertEqual(exchange[1]['redirect_uri'], oauth.REDIRECT_URI)
++        self.assertGreaterEqual(len(exchange[1]['code_verifier']), 43)
++        self.assertEqual(provider.call_args.kwargs['token'], TOKENS['access_token'])
++        return query['state'][0]
++
++    @patch.object(oauth, '_provider')
++    def test_owner_can_connect_once_and_member_can_only_see_team_report(self, provider):
++        state = self.connect(provider)
++        row = FeishuTaskConnection.objects.get(organization=self.org)
++        self.assertFalse(row.pending)
++        self.assertNotIn(TOKENS['refresh_token'], row.credentials)
++        self.assertNotIn(TOKENS['access_token'], row.credentials)
++        status = self.client.get(CONNECTION)
++        self.assertEqual(status.data, {'state': 'connected', 'name': '飞书主账号'})
++        replay = self.client.get(oauth.CALLBACK_PATH, {'state': state, 'code': 'fixture-code'}, secure=True)
++        self.assertTrue(replay['Location'].endswith('=expired'))
++        self.assertEqual(provider.call_count, 2)
++
++        member = get_user_model().objects.create_user(username='feishu-member')
++        Membership.objects.create(organization=self.org, user=member, role=Membership.Role.ADMIN)
++        self.client.force_authenticate(member)
++        for verb in (self.client.get, self.client.post, self.client.delete):
++            self.assertEqual(verb(CONNECTION).status_code, 403)
++        with patch('apps.erp.feishu_team.bridge', return_value={
++            'body': {'ok': True}, 'snapshot': {}, 'changed': False,
++        }) as bridge:
++            report = self.client.get('/api/feishu-team/tasks/')
++            self.assertEqual(report.status_code, 200)
++            self.assertEqual(bridge.call_args.kwargs['account']['token'], TOKENS['access_token'])
++            self.assertNotIn(TOKENS['access_token'], str(report.data))
++
++    @patch.object(oauth, '_provider')
++    def test_callback_requires_browser_proof_and_matching_state(self, provider):
++        start = self.client.post(CONNECTION)
++        state = parse_qs(urlparse(start.data['url']).query)['state'][0]
++        for browser in ('', 'a' * 64):
++            client = APIClient()
++            if browser:
++                client.cookies[oauth.COOKIE] = browser
++            result = client.get(oauth.CALLBACK_PATH, {'state': state, 'code': 'fixture-code'}, secure=True)
++            self.assertTrue(result['Location'].endswith('=expired'))
++        wrong_state = self.client.get(oauth.CALLBACK_PATH, {'state': 'b' * 64, 'code': 'fixture-code'}, secure=True)
++        self.assertTrue(wrong_state['Location'].endswith('=expired'))
++        provider.assert_not_called()
++
++    @patch.object(oauth, '_provider')
++    def test_refresh_rotates_credentials_and_disconnect_invalidates_snapshot(self, provider):
++        self.connect(provider)
++        FeishuTaskConnection.objects.update(access_expires_at=timezone.now() - timedelta(seconds=1))
++        provider.side_effect = None
++        provider.return_value = {**TOKENS, 'access_token': 'fixture-next-access', 'refresh_token': 'fixture-next-refresh'}
++        generation, account = oauth.task_account(self.org)
++        self.assertEqual(account['token'], 'fixture-next-access')
++        self.assertEqual(provider.call_args.args[0], oauth.REFRESH_URL)
++        self.assertEqual(provider.call_args.args[1]['refresh_token'], TOKENS['refresh_token'])
++        self.assertEqual(oauth.task_account(self.org), (generation, account))
++        self.assertEqual(provider.call_count, 3)
++        self.assertTrue(oauth.still_connected(self.org, generation))
++        self.assertEqual(self.client.delete(CONNECTION).status_code, 204)
++        self.assertFalse(oauth.still_connected(self.org, generation))
++        self.assertEqual(oauth.task_account(self.org), ('', {'state': 'off'}))
++
++    @patch.object(oauth, '_provider')
++    def test_expired_or_revoked_refresh_requires_new_consent(self, provider):
++        self.connect(provider)
++        FeishuTaskConnection.objects.update(access_expires_at=timezone.now() - timedelta(seconds=1))
++        provider.side_effect = oauth.FeishuAuthorizationError(code=20037)
++        self.assertEqual(oauth.task_account(self.org), ('', {'state': 'reauthorize'}))
++        self.assertEqual(self.client.get(CONNECTION).data['state'], 'reauthorize')
+diff --git a/backend/apps/erp/urls.py b/backend/apps/erp/urls.py
+index c714888e41dd84344fbc6f6c10cb7dc3ba5eac15..af99f506c2737bc6ee9ccc225948402f7ec1a664 100644
+--- a/backend/apps/erp/urls.py
++++ b/backend/apps/erp/urls.py
+@@ -5 +5 @@ from . import views, wms_views
+-from . import account_lifecycle, feishu_team
++from . import account_lifecycle, feishu_task_oauth, feishu_team
+@@ -51,0 +52,2 @@ urlpatterns = [
++    path("feishu-team/task-connection/", feishu_team.TaskConnectionView.as_view()),
++    path("feishu-team/task-connection/callback/", feishu_task_oauth.callback),
+diff --git a/deploy/ERP_FEISHU_TEAM_RELEASE.md b/deploy/ERP_FEISHU_TEAM_RELEASE.md
+index 31851bec934cdeac28bc07d0f3b1b41561c2ca13..cb7eb1ccfad473b62d80f182f0aefe1610e12a48 100644
+--- a/deploy/ERP_FEISHU_TEAM_RELEASE.md
++++ b/deploy/ERP_FEISHU_TEAM_RELEASE.md
+@@ -26,0 +27,12 @@
++### 使用主账号连接飞书
++
++在 ERP 正在使用的飞书自建应用中，开通用户身份的「查看任务信息」`task:task:read` 和 `offline_access`。在「开发配置 → 安全设置」把 `https://dongbokeji.com/api/feishu-team/task-connection/callback/` 加为重定向 URL。保存后发布应用版本，确保你的飞书账号在应用可用范围内。ERP 使用服务器原有的 `INTEGRATION_ENCRYPTION_KEY` 加密保存用户凭据。
++
++发布本版后，用 ERP 主账号在「飞书团队 → 任务统计」点「连接飞书」，在飞书确认授权后自动回到 ERP。团队成员创建任务时可把该飞书账号加为关注人。ERP 分页读取该账号负责和关注的任务，仅将实际负责人纳入任务考核，按任务 GUID 与台账、工作清单去重。会签详情使用任务接口返回的个人时间。打开任务统计时页面每分钟尝试更新，点「刷新」可立即发起请求。主账号可以断开连接或重新授权。
++
++验收时让别人新建两人会签任务并把授权账号加为关注人。一人完成后在 ERP 刷新，确认任务只出现一次且显示两位负责人、已签一人和实际完成时间，再检查关注人未被计入该任务的负责人。若使用现有任务 `1111`，先确认该账号在任务内的角色和飞书实际签署状态。
++
++本版迁移 `erp.0046_feishu_task_connection` 只新增连接表。发布脚本先备份数据库，再应用迁移。脚本输出的回滚命令恢复上版代码与服务，保留该表及原业务数据。需要停用授权时，可在回滚前用「断开连接」删除 ERP 中的授权。
++
++### 使用现有应用的工作清单
++
+diff --git a/deploy/jacstar-wms-release.sh b/deploy/jacstar-wms-release.sh
+index af704b73659a06677c1a22cbe1e4d973e674a957..b9b61f0661df1d63086c5b4718cdf87fd2c2d8ce 100644
+--- a/deploy/jacstar-wms-release.sh
++++ b/deploy/jacstar-wms-release.sh
+@@ -24,0 +25 @@ stop_wms_worker=0
++feishu_task_migration=0
+@@ -182 +183,7 @@ node -e 'if (typeof fetch !== "function" || typeof AbortSignal.timeout !== "func
+-git_app diff --quiet "$old" "$target" -- backend/requirements.txt backend/apps/erp/migrations || fail 'Dependencies or migrations changed. Review this upgrade path separately.'
++git_app diff --quiet "$old" "$target" -- backend/requirements.txt || fail 'Dependencies changed. Review this upgrade path separately.'
++migration_diff=$(git_app diff --name-status --no-renames "$old" "$target" -- backend/apps/erp/migrations)
++case "$migration_diff" in
++  '') ;;
++  $'A\tbackend/apps/erp/migrations/0046_feishu_task_connection.py') feishu_task_migration=1 ;;
++  *) fail 'Unexpected database migrations. Review this upgrade path separately.' ;;
++esac
+@@ -185,0 +193,3 @@ manage_as "$service_user" "$python" manage.py migrate --check
++if ((feishu_task_migration)); then
++  manage_as "$service_user" "$python" manage.py shell -c 'from apps.erp.secure_config import encrypt_secret; encrypt_secret("feishu-deployment-check")'
++fi
+@@ -226,0 +237,3 @@ manage_as "$service_user" "$python" manage.py makemigrations --check --dry-run
++if ((feishu_task_migration)); then
++  manage_as "$service_user" "$python" manage.py migrate erp 0046_feishu_task_connection --noinput
++fi
+diff --git a/feishu-team-task.js b/feishu-team-task.js
+index 1dc49e84aaf743d7105778dade409b99fa1ddc98..fd48dcbfda156c5d755e1b6e00445335d304a7b5 100644
+--- a/feishu-team-task.js
++++ b/feishu-team-task.js
+@@ -686 +686,3 @@ function __taskStats() {
+-  function canRetainData(error, receivedAt) {
++  function canRetainData(error, receivedAt, previousSource) {
++    const next = error.data?.source?.account?.state;
++    if (previousSource?.account?.readAt && ['off', 'reauthorize', 'restricted'].includes(next)) return false;
+@@ -693 +695,2 @@ function __taskStats() {
+-      ['partial', 'unavailable', 'restricted'].includes(source?.native?.state));
++      ['partial', 'unavailable', 'restricted'].includes(source?.native?.state) ||
++      ['cached', 'unavailable', 'restricted', 'reauthorize'].includes(source?.account?.state));
+@@ -698 +701 @@ function __taskStats() {
+-    const { auth, ledger, native } = source;
++    const { auth, ledger, native, account } = source;
+@@ -700,0 +704,7 @@ function __taskStats() {
++    if (account?.state === 'reauthorize' || account?.state === 'restricted') {
++      messages.push('飞书账号任务读取受限' + code(account) + '，请由 ERP 主账号检查授权。');
++    } else if (account?.state === 'cached') {
++      messages.push('飞书账号任务本次未更新，沿用 ' + inputDate(account.readAt) + ' 读取的数据。');
++    } else if (account?.state === 'unavailable') {
++      messages.push('飞书账号任务本次未同步成功，可刷新重试。');
++    }
+@@ -714,2 +724,2 @@ function __taskStats() {
+-      if (native?.state === 'empty') {
+-        messages.push('目前按任务明细台账统计。新任务需加入飞书工作清单，并把 ERP 应用设为清单的可阅读协作者。');
++      if (native?.state === 'empty' && (!account || account.state === 'off')) {
++        messages.push('目前按任务明细台账统计。ERP 主账号可连接飞书账号，同步所负责和关注的任务。');
+@@ -732,3 +742,3 @@ function __taskStats() {
+-    if (evidence?.scopeMissing) messages.push('读取会签个人时间需要 ERP 应用的「查看任务信息」权限（task:task:read）。');
+-    if (evidence?.taskAccessRejected) messages.push('飞书拒绝读取 ' + evidence.taskAccessRejected + ' 项任务的详情（1470403）。请让任务清单所有者将 ERP 对接应用加为可阅读协作者。');
+-    else if (!evidence?.scopeMissing && evidence?.restricted) messages.push('部分任务的详情读取被飞书拒绝，请核对这些任务所属清单的协作者。');
++    if (evidence?.scopeMissing) messages.push('读取会签个人时间需要「查看任务信息」权限（task:task:read）。');
++    if (evidence?.taskAccessRejected) messages.push('飞书拒绝读取 ' + evidence.taskAccessRejected + ' 项任务的详情（1470403）。请检查已连接账号是否为这些任务的负责人或关注人。');
++    else if (!evidence?.scopeMissing && evidence?.restricted) messages.push('部分任务的详情读取被飞书拒绝，请核对任务访问权限。');
+@@ -740,2 +750,2 @@ function __taskStats() {
+-    if (source?.ledger || source?.native?.readAt) {
+-      return Math.max(source.ledger?.readAt || 0, source.native?.readAt || 0);
++    if (source?.ledger || source?.native?.readAt || source?.account?.readAt) {
++      return Math.max(source.ledger?.readAt || 0, source.native?.readAt || 0, source.account?.readAt || 0);
+@@ -786 +796 @@ function __taskStats() {
+-          ...(canRetainData(error, current.receivedAt) ? current : {}), scopeKey, error, loading: false,
++          ...(canRetainData(error, current.receivedAt, current.data?.source) ? current : {}), scopeKey, error, loading: false,
+@@ -958 +968,82 @@ function __taskStats() {
+-  function Board({ hash }) {
++  function TaskConnection({ hash, account, onChange }) {
++    const api = window.DongboFeishuTeam;
++    const [connection, setConnection] = useState(null);
++    const [active, setActive] = useState(false);
++    const [confirm, setConfirm] = useState(false);
++    const [notice, setNotice] = useState('');
++    const [error, setError] = useState('');
++    const [attempt, setAttempt] = useState(0);
++    useEffect(() => {
++      let mounted = true;
++      const status = hash?.startsWith(teamRoute + '?') && new URLSearchParams(hash.split('?')[1]).get('feishu_connection');
++      const messages = {
++        connected: '飞书账号已连接，正在同步任务。',
++        declined: '已取消飞书授权。',
++        expired: '这次授权已失效，请重新连接飞书。',
++        scope: '授权缺少「查看任务信息」或离线访问权限，请检查飞书应用权限。',
++        failed: '飞书授权未完成，请检查应用配置后重试。',
++      };
++      if (Object.hasOwn(messages, status)) {
++        setNotice(messages[status]);
++        window.history.replaceState(null, '', teamRoute);
++      }
++      setError('');
++      api.request('task-connection/').then(data => {
++        if (mounted) setConnection(data);
++      }, failure => {
++        if (mounted) setError(failure.message);
++      });
++      return () => { mounted = false; };
++    }, [attempt]);
++    async function connect() {
++      setActive(true);
++      setError('');
++      try {
++        const result = await api.request('task-connection/', { method: 'POST' });
++        const url = new URL(result.url);
++        if (url.origin !== 'https://accounts.feishu.cn' || url.pathname !== '/open-apis/authen/v1/authorize') {
++          throw new Error('飞书授权地址无效，请重试。');
++        }
++        window.location.assign(url.href);
++      } catch (failure) {
++        setError(failure.message);
++        setActive(false);
++      }
++    }
++    async function disconnect() {
++      setActive(true);
++      setError('');
++      try {
++        await api.request('task-connection/', { method: 'DELETE' });
++        setConnection({ state: 'off' });
++        setConfirm(false);
++        setNotice('飞书账号已断开。');
++        onChange();
++      } catch (failure) {
++        setError(failure.message);
++      } finally {
++        setActive(false);
++      }
++    }
++    const reconnect = connection?.state === 'reauthorize' ||
++      (connection?.state === 'connected' && ['restricted', 'reauthorize'].includes(account?.state));
++    return h('div', { className: 'dsh-ts-muted-panel' },
++      h('div', { className: 'dsh-ts-section-head' },
++        h('div', null,
++          h('b', null, connection?.name && !reconnect ? '已连接飞书账号 · ' + connection.name : '飞书账号同步'),
++          h('p', null, '连接后，你负责和关注的任务会同步到团队统计。团队成员可查看任务标题、负责人和完成情况。')),
++        h('div', { className: 'dsh-ts-range' },
++          connection ? (connection.state !== 'connected' || reconnect) && h('button', {
++            type: 'button', disabled: active, onClick: connect,
++          }, reconnect ? '重新连接飞书' : '连接飞书') : error && h('button', {
++            type: 'button', onClick: () => setAttempt(value => value + 1),
++          }, '重试'),
++          connection && connection.state !== 'off' && h('button', {
++            type: 'button', disabled: active, onClick: () => setConfirm(value => !value),
++          }, confirm ? '取消' : '断开连接'),
++          confirm && h('button', { type: 'button', disabled: active, onClick: disconnect }, '确认断开'))),
++      notice && !error ? h('p', { role: 'status' }, notice) : null,
++      error ? h('p', { role: 'alert' }, error) : null);
++  }
++
++  function Board({ hash, manageTaskConnection }) {
+@@ -994 +1085 @@ function __taskStats() {
+-        setResult(current => current?.scopeKey === scopeKey && canRetainData(failure, current.receivedAt) ? current : null);
++        setResult(current => current?.scopeKey === scopeKey && canRetainData(failure, current.receivedAt, current.data?.source) ? current : null);
+@@ -1065,0 +1157 @@ function __taskStats() {
++          source.account?.state === 'ready' ? ' · 飞书账号任务 ' + source.account.count + ' 项' : '',
+@@ -1067,0 +1160,2 @@ function __taskStats() {
++      manageTaskConnection ? h(TaskConnection, { hash, account: failure?.data?.source?.account || source.account,
++        onChange: () => { setResult(null); refreshNow(); } }) : null,
+diff --git a/feishu-team.js b/feishu-team.js
+index 776a3ecb2f5159e605201477c89688204d605ce5..ccc16e5f1243e248f6c6d056f410a5079e182f9c 100644
+--- a/feishu-team.js
++++ b/feishu-team.js
+@@ -102 +102,2 @@
+-    return tab === 'attendance' ? h(Attendance, { permissions: state.permissions }) : h(Tasks, { hash });
++    return tab === 'attendance' ? h(Attendance, { permissions: state.permissions })
++      : h(Tasks, { hash, manageTaskConnection: state.permissions.manageTaskConnection });
+diff --git a/index.html b/index.html
+index 23b0da829e471a63243d9b24778ebcac1b5f04c0..52678684618b831607076fe22365da593649aaea 100644
+--- a/index.html
++++ b/index.html
+@@ -1532 +1532 @@
+-  <script src="feishu-team-task.js?v=20261208-task-signers"></script>
++  <script src="feishu-team-task.js?v=20261208-task-connection"></script>
+@@ -1534 +1534 @@
+-  <script src="feishu-team.js?v=20261207-feishu-ranges"></script>
++  <script src="feishu-team.js?v=20261208-task-connection"></script>
+diff --git a/tests/browser/feishu-team.test.mjs b/tests/browser/feishu-team.test.mjs
+index 53fd94a06a524d046875de64d5aeba09ef3beea7..31b15a23fbd0289dcbea5f5630663bf474d9c618 100644
+--- a/tests/browser/feishu-team.test.mjs
++++ b/tests/browser/feishu-team.test.mjs
+@@ -40,0 +41,2 @@ try {
++  let manageConnection = false;
++  let connectionState = 'off';
+@@ -145,0 +148,10 @@ try {
++    if (path === '/api/feishu-team/task-connection/') {
++      if (route.request().method() === 'DELETE') {
++        connectionState = 'off';
++        return route.fulfill({ status: 204 });
++      }
++      if (route.request().method() === 'POST') return route.fulfill({
++        json: { url: 'https://accounts.feishu.cn/open-apis/authen/v1/authorize?state=fixture' },
++      });
++      return route.fulfill({ json: { state: connectionState, name: connectionState === 'off' ? '' : '样例飞书账号' } });
++    }
+@@ -147 +159 @@ try {
+-      '/api/feishu-team/status/': { importExport: allowPublish, publish: allowPublish, serverNow: serverNow - 86400000 },
++      '/api/feishu-team/status/': { importExport: allowPublish, publish: allowPublish, manageTaskConnection: manageConnection, serverNow: serverNow - 86400000 },
+@@ -167,0 +180 @@ try {
++  assert.equal(await tasks.getByRole('button', { name: '连接飞书', exact: true }).count(), 0);
+@@ -346,0 +360,18 @@ try {
++
++  manageConnection = true;
++  await page.evaluate(() => { teamGateway.user = { id: 'connection-owner', is_owner: true }; setRoute('feishu-team', 'tasks'); });
++  await page.route('https://accounts.feishu.cn/open-apis/authen/v1/authorize?state=fixture', route => route.fulfill({ status: 204 }));
++  await Promise.all([
++    page.waitForRequest('https://accounts.feishu.cn/open-apis/authen/v1/authorize?state=fixture'),
++    tasks.getByRole('button', { name: '连接飞书', exact: true }).click(),
++  ]);
++  connectionState = 'connected';
++  await page.evaluate(() => setRoute('feishu-team', 'attendance'));
++  await workspace.getByRole('heading', { name: '考勤统计', exact: true }).waitFor();
++  await page.evaluate(() => { location.hash = '#feishu-team/tasks?feishu_connection=connected'; });
++  await tasks.getByText('飞书账号已连接，正在同步任务。', { exact: true }).waitFor();
++  await tasks.getByText('已连接飞书账号 · 样例飞书账号', { exact: true }).waitFor();
++  await tasks.getByRole('button', { name: '断开连接', exact: true }).click();
++  await tasks.getByRole('button', { name: '确认断开', exact: true }).click();
++  await tasks.getByText('飞书账号已断开。', { exact: true }).waitFor();
++  assert.equal(connectionState, 'off');
+@@ -348 +379 @@ try {
+-  console.log('PASS Feishu task history, canonical dates, full attendance ranges, narrow tables, Beijing rollover and publish confirmation');
++  console.log('PASS Feishu task history, date ranges, attendance, publish confirmation and owner task authorization');
+diff --git a/tests/feishu-team-reporting.test.mjs b/tests/feishu-team-reporting.test.mjs
+index e4ebc6b0afd5f848a6a9f2c541e6540fe342c234..c42308281ad395de575c15e789ab4592d8040356 100644
+--- a/tests/feishu-team-reporting.test.mjs
++++ b/tests/feishu-team-reporting.test.mjs
+@@ -17,0 +18,63 @@ const taskGuid = '00000000-0000-4000-8000-000000000001'
++test('owner authorization imports followed and assigned tasks and reads real assignee timestamps', async t => {
++  withSyntheticEnv(t, ['FEISHU_APP_ID', 'FEISHU_APP_SECRET', 'FEISHU_TASKSTATS_APP_TOKEN', 'FEISHU_TASKSTATS_TABLE_ID'])
++  const owner = { id: 'ou_owner', name: '关注者', type: 'user' }
++  const members = [first, second].map(person => ({ ...person, type: 'user', role: 'assignee' }))
++  const followed = {
++    guid: taskGuid, summary: '1111', mode: 1, updated_at: String(before), completed_at: '0',
++    due: { timestamp: due, is_all_day: false }, members: [...members, { ...owner, role: 'follower' }],
++  }
++  const assigned = { ...followed, guid: '00000000-0000-4000-8000-000000000002',
++    summary: '我负责的', members: [{ ...owner, role: 'assignee' }], completed_at: String(before) }
++  const unrelated = { ...followed, guid: '00000000-0000-4000-8000-000000000003',
++    summary: '只由我创建的', creator: owner, members }
++  const detail = { ...followed, assignee_related: [{ id: first.id, completed_at: String(before) }] }
++  let tenantAvailable = true
++  const reads = []
++  t.mock.method(globalThis, 'fetch', async (value, options) => {
++    const url = new URL(value)
++    if (url.pathname.includes('/auth/')) {
++      return tenantAvailable ? Response.json({ code: 0, tenant_access_token: 'fixture-app-token' })
++        : Response.json({ code: 1470403 }, { status: 403 })
++    }
++    if (url.pathname.endsWith('/list_related_task')) {
++      assert.equal(options.headers.Authorization, 'Bearer fixture-user-token')
++      const page = url.searchParams.get('page_token')
++      reads.push(page)
++      return Response.json({ code: 0, data: page
++        ? { items: [assigned, unrelated], has_more: false }
++        : { items: [followed], has_more: true, page_token: 'next' } })
++    }
++    if (url.pathname.endsWith('/records')) {
++      return Response.json({ code: 0, data: { items: [taskRecord('old-id', {
++        '任务 ID': 'old-id', '任务 GUID': taskGuid, '任务标题': '1111', '更新时间': before,
++      })] } })
++    }
++    if (url.pathname.endsWith('/tasklists')) return Response.json({ code: 0, data: { items: [] } })
++    assert.equal(url.pathname, '/open-apis/task/v2/tasks/' + taskGuid)
++    assert.equal(options.headers.Authorization, 'Bearer fixture-user-token')
++    return Response.json({ code: 0, data: { task: detail } })
++  })
++  const account = { state: 'connected', token: 'fixture-user-token', openId: owner.id }
++  const overview = await taskStats('task-overview', {}, null, account)
++  assert.deepEqual(reads, [null, 'next'])
++  assert.equal(overview.body.company.total, 2)
++  assert.equal(overview.body.source.account.count, 2)
++  assert.equal(overview.body.people.find(row => row.id === owner.id).total, 1)
++  assert.equal(overview.body.evidence.more, true)
++  const personal = await taskStats('task-person', { id: first.id, evidence: '1' }, overview.snapshot, account)
++  const item = personal.body.groups.onTime[0]
++  assert.equal(item.id, 'old-id')
++  assert.equal(item.completedAt, before)
++  assert.deepEqual(item.signing.members.map(member => [member.id, member.state]), [
++    [first.id, 'signed'], [second.id, 'unsigned'],
++  ])
++  assert.equal(item.signing.total, 2)
++  assert.ok(!JSON.stringify(personal).includes(account.token))
++
++  tenantAvailable = false
++  const independent = await taskStats('task-overview', { fresh: '1' }, personal.snapshot, account)
++  assert.equal(independent.body.company.total, 2)
++  assert.equal(independent.body.source.account.state, 'ready')
++  assert.ok(independent.body.source.auth)
++})
++
+diff --git a/tests/site.test.mjs b/tests/site.test.mjs
+index 4396bb60e4bbc9272a0c9a4a30e7feab05b9170a..1253924e376e72acb7d1f95201494ade4f2124d6 100644
+--- a/tests/site.test.mjs
++++ b/tests/site.test.mjs
+@@ -42 +42 @@ test("versions browser assets so production never mixes new markup with cached s
+-  assert.match(html, /feishu-team-task\.js\?v=20261208-task-signers/);
++  assert.match(html, /feishu-team-task\.js\?v=20261208-task-connection/);
+@@ -44 +44 @@ test("versions browser assets so production never mixes new markup with cached s
+-  assert.match(html, /feishu-team\.js\?v=20261207-feishu-ranges/);
++  assert.match(html, /feishu-team\.js\?v=20261208-task-connection/);
