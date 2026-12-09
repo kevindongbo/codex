@@ -1,0 +1,664 @@
+diff --git a/backend/apps/erp/feishu_node/tasks.mjs b/backend/apps/erp/feishu_node/tasks.mjs
+index 0b8b2ec70fdbfa04a2f70a79a66073d71c975e58..d114048b451fa66281aa6a9f97a24afb46197b37 100644
+--- a/backend/apps/erp/feishu_node/tasks.mjs
++++ b/backend/apps/erp/feishu_node/tasks.mjs
+@@ -242,7 +242,7 @@ function removeCopiedCompletion(times, completedAt, rosterSize) {
+ }
+ 
+ function preferEarlierSignature(previous, incoming, closedAt) {
+-  return previous > 0 && (incoming == null ||
++  return previous > 0 && (incoming == null || (closedAt > 0 && incoming === 0) ||
+     (sameCompletionSecond(incoming, closedAt) && previous < incoming))
+ }
+ 
+@@ -477,8 +477,8 @@ async function readConnectedAccounts(connection, expires, previous) {
+             copy.done !== task.done || copy.completedAt !== task.completedAt) continue
+         for (const [id, time] of Object.entries(copy.ledgerTimes)) {
+           if (!ids.has(id)) continue
+-          if (Object.hasOwn(times, id) && times[id] !== time) conflicts.add(id)
+-          else times[id] = time
++          if (times[id] > 0 && time > 0 && times[id] !== time) conflicts.add(id)
++          else if (times[id] == null || time > 0) times[id] = time
+         }
+       }
+       for (const id of conflicts) delete times[id]
+@@ -596,19 +596,20 @@ function mergeTaskSources(ledger, native, account, previous) {
+       const assignees = item.assignees.map(person => ({ ...person,
+         name: person.name !== person.id ? person.name : names.get(person.id) || person.name }))
+       const ids = new Set(assignees.map(person => person.id))
++      const sameRoster = saved && assignees.length === saved.assignees.length &&
++        saved.assignees.every(person => ids.has(person.id))
++      const sameRevision = sameRoster && item.updatedAt && item.updatedAt === saved.updatedAt &&
++        (!item.createdAt || !saved.createdAt || item.createdAt === saved.createdAt)
+       const sameCompletion = saved && item.done === saved.done &&
+-        Math.floor(item.completedAt / 1000) === Math.floor(saved.completedAt / 1000)
++        (Math.floor(item.completedAt / 1000) === Math.floor(saved.completedAt / 1000) || sameRevision)
+       const task = {
+         ...item, assignees, id: saved?.id || item.id, group: saved?.group || item.group,
+         staleAt: list.stale ? list.at : 0,
+         createdAt: item.createdAt || saved?.createdAt || 0, mode: item.mode || saved?.mode || '',
+         finishers: sameCompletion ? saved.finishers : [],
+-        finishersReported: Boolean(sameCompletion && saved.finishersReported &&
+-          assignees.length === saved.assignees.length && saved.assignees.every(person => ids.has(person.id))),
+-        ledgerTimes: {
+-          ...Object.fromEntries(Object.entries(sameCompletion ? saved.ledgerTimes : {}).filter(([id]) => ids.has(id))),
+-          ...item.ledgerTimes,
+-        },
++        finishersReported: Boolean(sameCompletion && saved.finishersReported && sameRoster),
++        ledgerTimes: mergeMemberTimes(item.ledgerTimes,
++          Object.fromEntries(Object.entries(sameCompletion ? saved.ledgerTimes : {}).filter(([id]) => ids.has(id)))),
+       }
+       const prior = old.get(item.guid) || saved
+       if (prior && Boolean(prior.accountTask) === Boolean(task.accountTask) && sameLedgerEntry(task, prior)) {
+@@ -629,6 +630,15 @@ function mergeTaskSources(ledger, native, account, previous) {
+   return [...merged.values()]
+ }
+ 
++// A partial view may report zero for a signature that another authorized view already saw.
++function mergeMemberTimes(preferred, other) {
++  const merged = { ...other, ...preferred }
++  for (const [id, at] of Object.entries(other || {})) {
++    if (at > 0 && !(merged[id] > 0)) merged[id] = at
++  }
++  return merged
++}
++
+ function discardMergedClosureTimes(task) {
+   if (modeLabel(task) !== '会签' || !taskDone(task)) return
+   const combined = {
+@@ -657,7 +667,7 @@ function retainMemberTimes(task, previous) {
+   const retained = {}
+   for (const person of task.assignees) {
+     const time = knownMemberTime(prior, person.id)
+-    if (preferEarlierSignature(time, reported[person.id], completion) && (!completion || time <= completion)) retained[person.id] = time
++    if (preferEarlierSignature(time, reported[person.id], completion)) retained[person.id] = time
+   }
+   if (Object.keys(retained).length) task.retainedTimes = retained
+ }
+@@ -708,7 +718,8 @@ function taskDone(task) {
+ function currentLedgerState(task) {
+   const nativeCompletedAt = task.detail?.completedAt
+   return (task.detail?.done ?? task.done) === task.done &&
+-    (!nativeCompletedAt || !task.completedAt || Math.floor(nativeCompletedAt / 1000) === Math.floor(task.completedAt / 1000))
++    (!nativeCompletedAt || !task.completedAt || sameCompletionSecond(nativeCompletedAt, task.completedAt) ||
++      (task.updatedAt > 0 && task.detail?.updatedAt === task.updatedAt))
+ }
+ 
+ function knownMemberTime(task, id) {
+@@ -716,10 +727,12 @@ function knownMemberTime(task, id) {
+   if (child != null) return child
+   const closedAt = task.detail?.completedAt ?? task.completedAt
+   let reported = task.detail?.memberTimes?.[id]
+-  if (reported == null && currentLedgerState(task)) {
++  if ((reported == null || (reported === 0 &&
++      (taskDone(task) || !(task.detail?.updatedAt > task.updatedAt)))) && currentLedgerState(task)) {
+     const finish = task.finishers.find(person => person.id === id)?.completedAt || undefined
+-    reported = task.ledgerTimes?.[id] ??
+-      (task.assignees.length > 1 && sameCompletionSecond(finish, closedAt) ? undefined : finish)
++    const ledger = task.ledgerTimes?.[id] ??
++      (modeLabel(task) === '会签' && sameCompletionSecond(finish, closedAt) ? undefined : finish)
++    if (ledger > 0 || reported == null) reported = ledger
+   }
+   const retained = task.retainedTimes?.[id]
+   return preferEarlierSignature(retained, reported, closedAt) ? retained : reported
+@@ -727,6 +740,8 @@ function knownMemberTime(task, id) {
+ 
+ function signingSnapshot(task) {
+   return {
++    mode: modeLabel(task),
++    assigneeIds: task.assignees.map(person => person.id),
+     createdAt: task.detail?.createdAt || task.createdAt || 0,
+     completed: taskDone(task),
+     closedAt: task.childSigning?.finishedAt ?? task.detail?.completedAt ?? task.completedAt,
+@@ -734,12 +749,21 @@ function signingSnapshot(task) {
+   }
+ }
+ 
++function sameSavedRound(saved, state) {
++  return (saved.mode || '会签') === state.mode &&
++    (!saved.createdAt || !state.createdAt || saved.createdAt === state.createdAt) &&
++    (!saved.completed || (state.completed &&
++      (!saved.closedAt || !state.closedAt || sameCompletionSecond(saved.closedAt, state.closedAt))))
++}
++
+ function attachStoredSignatures(task, saved) {
+-  if (!saved || modeLabel(task) !== '会签') return task
++  if (!saved) return task
+   const state = signingSnapshot(task)
+-  if ((saved.createdAt && state.createdAt && saved.createdAt !== state.createdAt) ||
+-      saved.completed && (!state.completed ||
+-        (saved.closedAt && state.closedAt && !sameCompletionSecond(saved.closedAt, state.closedAt)))) return task
++  if (!sameSavedRound(saved, state)) return task
++  if (state.mode === '或签' && state.completed && state.closedAt && saved.closedAt === state.closedAt) {
++    return saved.operator?.id && !saved.operatorConflict ? { ...task, retainedOperator: saved.operator } : task
++  }
++  if (state.mode !== '会签') return task
+   const oldTimes = Object.fromEntries(task.assignees.flatMap(({ id }) => {
+     const member = saved.members?.[id]
+     return member && member.source !== 'childSync' ? [[id, toMs(member.at)]] : []
+@@ -748,20 +772,36 @@ function attachStoredSignatures(task, saved) {
+   const retained = { ...task.retainedTimes }
+   for (const { id } of task.assignees) {
+     const time = toMs(saved.members?.[id]?.at)
+-    if (!doubtful.has(id) && preferEarlierSignature(time, knownMemberTime(task, id), state.closedAt) &&
+-        (!state.closedAt || time <= state.closedAt)) retained[id] = time
++    if (!doubtful.has(id) && preferEarlierSignature(time, knownMemberTime(task, id), state.closedAt)) retained[id] = time
+   }
+   return { ...task, retainedTimes: retained }
+ }
+ 
+ function snapshotSignatures(task, saved, now) {
+-  if (!task.guid || task.staleAt || modeLabel(task) !== '会签') return undefined
++  if (!task.guid || task.staleAt) return undefined
+   const state = signingSnapshot(task)
+-  if (saved?.updatedAt && state.updatedAt < saved.updatedAt) return undefined
++  if (!['会签', '或签'].includes(state.mode) || (saved?.updatedAt && state.updatedAt < saved.updatedAt)) return undefined
++  const observedAt = Math.min(now, Math.max(task.detail?.checkedAt || 0, task.observedAt || 0,
++    task.childSigning?.checkedAt || 0))
++  if (!observedAt) return undefined
++
++  if (state.mode === '或签') {
++    const { operator, conflict } = completionEvidence(task)
++    const person = state.closedAt && operator
++      ? { id: operator.id, name: availableName(operator), completedAt: operator.completedAt || state.closedAt } : null
++    const operatorConflict = conflict || Boolean(!person && saved?.operatorConflict && sameSavedRound(saved, state))
++    if (!person && !operatorConflict && !saved) return undefined
++    if (saved && sameSavedRound(saved, state) && state.completed === saved.completed &&
++        state.closedAt === saved.closedAt && state.updatedAt === saved.updatedAt &&
++        Boolean(saved.operatorConflict) === operatorConflict &&
++        JSON.stringify(person) === JSON.stringify(saved.operator ?? null)) return undefined
++    return { ...state, observedAt, operator: person, operatorConflict }
++  }
++
+   const members = Object.create(null)
+   for (const { id } of task.assignees) {
+     const at = knownMemberTime(task, id)
+-    if (!(at > 0) || (state.closedAt && at > state.closedAt)) continue
++    if (!(at > 0)) continue
+     const source = task.childSigning?.memberTimes?.[id] === at ? 'childSync' :
+       task.detail?.memberTimes?.[id] === at || (task.native && task.ledgerTimes?.[id] === at) ? 'native' :
+         saved?.members?.[id]?.at === at ? saved.members[id].source : 'ledger'
+@@ -773,28 +813,42 @@ function snapshotSignatures(task, saved, now) {
+       state.closedAt === saved.closedAt && state.updatedAt === saved.updatedAt &&
+       ids.length === Object.keys(saved.members || {}).length &&
+       ids.every(id => members[id].at === saved.members[id]?.at)) return undefined
+-  const observedAt = Math.min(now, Math.max(task.detail?.checkedAt || 0, task.observedAt || 0,
+-    task.childSigning?.checkedAt || 0))
+-  return observedAt ? { ...state, members, observedAt } : undefined
++  return { ...state, members, observedAt }
+ }
+ 
+-function completionOperator(task) {
+-  const completedAt = task.detail?.completedAt ?? task.completedAt
+-  const finishers = task.done && currentLedgerState(task)
+-    ? task.finishers.filter(person => !person.completedAt || sameCompletionSecond(person.completedAt, completedAt)) : []
+-  const members = task.assignees.filter(person => sameCompletionSecond(knownMemberTime(task, person.id), completedAt))
++function completionEvidence(task) {
++  if (!taskDone(task)) return { operator: null, conflict: false }
++  const finishers = task.done && currentLedgerState(task) ? task.finishers : []
+   const candidates = new Map()
+-  for (const person of [...finishers, ...members]) {
+-    if (!candidates.has(person.id) || availableName(person)) candidates.set(person.id, person)
++  if (finishers.length === 1) candidates.set(finishers[0].id, finishers[0])
++  for (const person of task.assignees) {
++    const at = knownMemberTime(task, person.id)
++    if (!(at > 0) || (task.createdAt && at < task.createdAt)) continue
++    const finisher = candidates.get(person.id)
++    candidates.set(person.id, { ...person, name: availableName(person) || finisher?.name || person.id, completedAt: at })
++  }
++  const saved = task.retainedOperator
++  if (candidates.size > 1 || (saved && candidates.size === 1 && !candidates.has(saved.id))) {
++    return { operator: null, conflict: true }
+   }
+-  return candidates.size === 1 ? candidates.values().next().value : null
++  const current = candidates.values().next().value
++  if (!current) {
++    const person = saved && task.assignees.find(member => member.id === saved.id)
++    return { operator: person ? { ...saved, name: availableName(person) || saved.name } : saved || null, conflict: false }
++  }
++  return { operator: {
++    ...current, name: availableName(current) || saved?.name || current.id,
++    completedAt: current.completedAt || saved?.completedAt || 0,
++  }, conflict: false }
+ }
+ 
+ function sharedCompletion(task) {
+-  const operator = completionOperator(task)
++  const completedAt = task.detail?.completedAt ?? task.completedAt
++  const { operator } = completionEvidence(task)
+   const actor = operator ? availableName(operator) : ''
+   return {
+-    completedAt: task.detail?.completedAt ?? task.completedAt, actor,
++    completedAt, actor,
++    ...(operator ? { actorCompletedAt: operator.completedAt || completedAt } : {}),
+     ...(operator && !actor ? { actorKnown: true } : {}),
+   }
+ }
+@@ -808,16 +862,15 @@ function needsDetails(task) {
+   const done = taskDone(task)
+   if (done && !(detail?.completedAt || task.completedAt)) return true
+   if (task.native && task.assignees.length > 1 && !detail?.mode && !task.mode) return true
+-  if (isAny(task)) return done && !completionOperator(task)
+-  if (task.assignees.length < 2) return done && !completionOperator(task) && detail?.result !== 'read'
+-  return task.assignees.some(person => {
+-    const time = knownMemberTime(task, person.id)
+-    return time == null || (!done && time === 0)
+-  })
++  if (isAny(task)) return done && !completionEvidence(task).operator
++  if (task.assignees.length < 2) return done && !completionEvidence(task).operator && detail?.result !== 'read'
++  return task.assignees.some(person => !(knownMemberTime(task, person.id) > 0))
+ }
+ 
+ function shouldFetchDetail(task, now) {
+-  const ttl = taskDone(task) || task.detail?.result === 'restricted' ? DETAIL_TTL : SOURCE_TTL
++  const closedAt = task.detail?.completedAt ?? task.completedAt
++  const recentlyClosed = closedAt > 0 && now - closedAt < FALLBACK_AGE
++  const ttl = (taskDone(task) && !recentlyClosed) || task.detail?.result === 'restricted' ? DETAIL_TTL : SOURCE_TTL
+   return needsDetails(task) && now - (task.detail?.checkedAt || 0) >= ttl
+ }
+ 
+@@ -846,8 +899,7 @@ function nativeTaskDetail(task, native, checkedAt) {
+     const any = isAny(task)
+     if (sameRoster && Array.isArray(native.members) && task.assignees.length > 1 &&
+         Number(native.mode) === (any ? 2 : 1) && task.done && task.completedAt && sameCompletion && completedAt) {
+-      const verifiedTimes = Object.fromEntries(Object.entries(memberTimes).filter(([, time]) =>
+-        any ? sameCompletionSecond(time, completedAt) : time > 0 && time <= completedAt))
++      const verifiedTimes = Object.fromEntries(Object.entries(memberTimes).filter(([, time]) => time > 0))
+       if (Object.keys(verifiedTimes).length) return { checkedAt, result: 'read', memberTimes: verifiedTimes, names }
+     }
+     return { checkedAt, result: 'sourceDisagrees' }
+@@ -867,24 +919,57 @@ function nativeTaskDetail(task, native, checkedAt) {
+   }
+ }
+ 
+-async function readTaskDetail(task, accountToken, applicationToken, expires) {
++function mergeTaskDetails(previous, incoming) {
++  if (previous?.result !== 'read') return incoming
++  if (incoming.result !== 'read') return previous
++  const newer = (incoming.updatedAt || 0) > (previous.updatedAt || 0) ||
++    (previous.done == null && incoming.done != null)
++  const [preferred, other] = newer ? [incoming, previous] : [previous, incoming]
++  if ((previous.done != null && incoming.done != null && previous.done !== incoming.done) ||
++      (previous.completedAt && incoming.completedAt && !sameCompletionSecond(previous.completedAt, incoming.completedAt)) ||
++      (previous.createdAt && incoming.createdAt && previous.createdAt !== incoming.createdAt)) return preferred
++  return {
++    ...preferred, checkedAt: Math.max(previous.checkedAt, incoming.checkedAt),
++    memberTimes: mergeMemberTimes(preferred.memberTimes, other.memberTimes),
++    names: peopleOf([...(preferred.names || []), ...(other.names || [])]),
++  }
++}
++
++async function readTaskDetail(task, tokens, expires) {
+   const path = '/task/v2/tasks/' + encodeURIComponent(task.guid)
+-  const query = { user_id_type: 'open_id' }
+-  try {
+-    return await get(accountToken || applicationToken, path, query, expires, '读取成员完成时间', { retry: false })
+-  } catch (error) {
+-    if (!accountToken || !applicationToken || accountToken === applicationToken || !accessDenied(error)) throw error
+-    return get(applicationToken, path, query, expires, '读取成员完成时间', { retry: false })
++  let detail
++  let failure
++  for (const token of tokens) {
++    if (Date.now() >= expires - 100) break
++    try {
++      const data = await get(token, path, { user_id_type: 'open_id' }, expires, '读取成员完成时间', { retry: false })
++      detail = mergeTaskDetails(detail, nativeTaskDetail(task, data.task, Date.now()))
++      const observed = { ...task, detail }
++      const moreIdentityEvidence = isAny(observed) && tokens.length > 1 && token === tokens[0]
++      if (detail.result === 'read' && !moreIdentityEvidence && !needsDetails(observed)) break
++    } catch (error) {
++      if (rateLimited(error)) {
++        if (detail) return { ...detail, rateLimited: true }
++        throw error
++      }
++      failure ||= error
++    }
+   }
++  if (detail) return detail
++  if (failure) throw failure
++  return { checkedAt: Date.now(), result: 'unavailable', reason: 'timeout' }
+ }
+ 
+-async function enrichTasks(tasks, accountTokenFor, applicationToken, expires) {
++async function enrichTasks(tasks, tokensFor, expires) {
+   const now = Date.now()
+-  const queue = tasks.filter(task => (applicationToken || accountTokenFor(task)) && shouldFetchDetail(task, now))
+-    .map(task => ({ task, priority: modeLabel(task) === '会签' ?
+-      Number(['onTime', 'open'].includes(teamOutcome(task, now).status)) : 2 }))
++  const queue = tasks.filter(task => tokensFor(task).length && shouldFetchDetail(task, now))
++    .map(task => {
++      const closedAt = task.detail?.completedAt ?? task.completedAt
++      const recentCompletion = closedAt > 0 && now - closedAt < FALLBACK_AGE
++      return { task, priority: recentCompletion ? 0 : modeLabel(task) === '会签' ? 1 : 2 }
++    })
+     .sort((a, b) => (a.task.detail?.checkedAt || 0) - (b.task.detail?.checkedAt || 0) ||
+-      a.priority - b.priority || scopeAnchor(b.task) - scopeAnchor(a.task))
++      a.priority - b.priority || (b.task.completedAt || scopeAnchor(b.task)) - (a.task.completedAt || scopeAnchor(a.task)))
+     .slice(0, MAX_DETAILS_PER_READ)
+     .map(item => item.task)
+   let index = 0
+@@ -901,8 +986,8 @@ async function enrichTasks(tasks, accountTokenFor, applicationToken, expires) {
+       if (pause) return
+       const checkedAt = Date.now()
+       try {
+-        const data = await readTaskDetail(task, accountTokenFor(task), applicationToken, detailEnd)
+-        const detail = nativeTaskDetail(task, data.task, checkedAt)
++        const detail = await readTaskDetail(task, tokensFor(task), detailEnd)
++        if (detail.rateLimited) pause = Math.max(pause, 60_000)
+         if (detail.result === 'read' || task.detail?.result !== 'read') {
+           const previous = { ...task }
+           task.detail = detail
+@@ -1279,15 +1364,20 @@ export async function taskStats(action, params, snapshot, connection = { state:
+   const accountReadable = tokens.size > 0 && source.account?.state === 'ready'
+   // A connected assignee can read a task that is missing from the related
+   // tasks list or that the application itself is not allowed to open.
+-  const accountTokenFor = task => (task.accountTask && accountReadable && tokens.get(task.accountKey || '')) ||
+-    task.assignees.map(person => assigneeTokens.get(person.id)).find(Boolean)
+-  const needsApplicationDetail = () => tasks.some(task => !accountTokenFor(task) && shouldFetchDetail(task, Date.now()))
++  const accountTokensFor = task => [
++    task.accountTask && accountReadable && tokens.get(task.accountKey || ''),
++    ...task.assignees.map(person => assigneeTokens.get(person.id)),
++  ].filter(Boolean)
++  const tokensFor = task => {
++    const [primary, ...others] = accountTokensFor(task)
++    return [...new Set([primary, token, ...others].filter(Boolean))]
++  }
+   const hasDetails = () => !((source.detailPausedUntil || 0) > Date.now()) &&
+-    (needsApplicationDetail() || tasks.some(task => accountTokenFor(task) && shouldFetchDetail(task, Date.now())))
++    tasks.some(task => (appId && secret || accountTokensFor(task).length) && shouldFetchDetail(task, Date.now()))
+   const collect = params.evidence === '1' && hasDetails()
+   let detailFailure
+   if (collect) {
+-    if (!token && needsApplicationDetail()) {
++    if (!token && appId && secret) {
+       try {
+         token = await authenticate()
+       } catch (error) {
+@@ -1302,7 +1392,7 @@ export async function taskStats(action, params, snapshot, connection = { state:
+         }
+       }
+     }
+-    source.detailPausedUntil = await enrichTasks(tasks, accountTokenFor, token, expires)
++    source.detailPausedUntil = await enrichTasks(tasks, tokensFor, expires)
+     if (detailFailure && !accountReadable && !source.detailPausedUntil) source.detailPausedUntil = Date.now() + 60_000
+   }
+   const names = memberNameCache(snapshot?.memberNames, source, connections, Date.now())
+diff --git a/backend/apps/erp/feishu_team.py b/backend/apps/erp/feishu_team.py
+index 7b9f15feb31ba4134b5d386da97273419f9fad6a..bf0a597c7a53c221c11888d55d3567af55f41e23 100644
+--- a/backend/apps/erp/feishu_team.py
++++ b/backend/apps/erp/feishu_team.py
+@@ -76,6 +76,40 @@ def task_signing_cache_key(organization, owner_open_id):
+     return 'feishu-team:task-signing:' + hashlib.sha256(json.dumps(namespace).encode()).hexdigest()
+ 
+ 
++def merge_signature_observations(previous, current):
++    mode = current.get('mode', '会签')
++    if previous.get('mode', '会签') != mode or previous.get('createdAt') != current.get('createdAt'):
++        return current
++    if previous.get('completed') and (
++        not current.get('completed') or previous.get('closedAt') != current.get('closedAt')
++    ):
++        return current
++    if not current.get('completed') and previous.get('updatedAt') != current.get('updatedAt'):
++        return current
++
++    if mode == '或签':
++        if not previous.get('completed') or current.get('operatorConflict'):
++            return current
++        old = previous.get('operator')
++        new = current.get('operator')
++        if old and new and old['id'] != new['id']:
++            return {**current, 'operator': None, 'operatorConflict': True}
++        if old and not new:
++            return {**current, 'operator': old}
++        return current
++
++    members = dict(current.get('members', {}))
++    roster = current.get('assigneeIds', members)
++    closed = previous.get('closedAt') or 0
++    for member, signature in previous.get('members', {}).items():
++        at = signature.get('at') or 0
++        if member in roster and at and (
++            not closed or at // 1000 != closed // 1000 or signature.get('source') == 'childSync'
++        ):
++            members.setdefault(member, signature)
++    return {**current, 'members': members}
++
++
+ def store_task_signatures(organization, app_id, evidence):
+     if not evidence:
+         return
+@@ -89,7 +123,7 @@ def store_task_signatures(organization, app_id, evidence):
+             )
+             if not created and observed_at >= row.observed_at:
+                 row.observed_at = observed_at
+-                row.evidence = observed
++                row.evidence = merge_signature_observations(row.evidence, observed)
+                 row.save(update_fields=['observed_at', 'evidence'])
+ 
+ 
+diff --git a/backend/apps/erp/tests/test_feishu_team.py b/backend/apps/erp/tests/test_feishu_team.py
+index f286586d35120dbdc31ccd79e48b6df3ea11a763..718d62dc1a8347020698fa61fa0958217d14ca4e 100644
+--- a/backend/apps/erp/tests/test_feishu_team.py
++++ b/backend/apps/erp/tests/test_feishu_team.py
+@@ -34,6 +34,33 @@ class FeishuTeamTest(TestCase):
+         self.assertEqual(result.data['source']['recordCount'], 2)
+         self.assertIsNone(bridge.call_args.kwargs['snapshot'])
+ 
++    def test_closed_task_keeps_verified_members_when_a_later_read_is_partial(self):
++        from apps.erp.feishu_team import merge_signature_observations
++
++        early = {'mode': '会签', 'createdAt': 50, 'assigneeIds': ['ou_first', 'ou_second'],
++                 'completed': True, 'closedAt': 15000,
++                 'members': {'ou_first': {'at': 9000, 'source': 'native'}}}
++        partial = {**early, 'members': {'ou_second': {'at': 26000, 'source': 'native'}}}
++        self.assertEqual(
++            merge_signature_observations(early, partial)['members'],
++            {**early['members'], **partial['members']},
++        )
++        reopened = {**partial, 'completed': False, 'closedAt': 0, 'members': {}}
++        self.assertEqual(merge_signature_observations(early, reopened)['members'], {})
++
++    def test_or_sign_conflict_or_reopening_cannot_restore_a_cached_operator(self):
++        from apps.erp.feishu_team import merge_signature_observations
++
++        old = {'mode': '或签', 'createdAt': 50, 'completed': True, 'closedAt': 15000,
++               'operator': {'id': 'ou_first', 'name': '甲', 'completedAt': 26000}}
++        partial = {**old, 'operator': None}
++        self.assertEqual(merge_signature_observations(old, partial)['operator'], old['operator'])
++        conflict = {**old, 'operator': {'id': 'ou_second', 'completedAt': 20000}}
++        self.assertTrue(merge_signature_observations(old, conflict)['operatorConflict'])
++        self.assertIsNone(merge_signature_observations(old, conflict)['operator'])
++        reopened = {**partial, 'completed': False, 'closedAt': 0}
++        self.assertIsNone(merge_signature_observations(old, reopened)['operator'])
++
+     def test_concurrent_task_snapshots_keep_other_member_names(self):
+         from apps.erp.feishu_team import save_task_snapshot
+ 
+diff --git a/feishu-team-task.js b/feishu-team-task.js
+index b0a1427cf768fdf2d47777e79a97c9854a64d926..23cb012fe4c03c5e11e95a465ff3065f7ab20609 100644
+--- a/feishu-team-task.js
++++ b/feishu-team-task.js
+@@ -667,7 +667,9 @@ function __taskStats() {
+     if (!signing) return null;
+     if (task.completion) {
+       const actor = task.completion.actor || (task.completion.actorKnown ? '姓名待同步' : '未返回');
+-      return h('span', { className: 'dsh-ts-signing' }, '完成操作人 ', h('b', null, actor));
++      return h('span', { className: 'dsh-ts-signing' }, '完成操作人 ', h('b', null, actor),
++        task.completion.actorCompletedAt
++          ? h('span', null, ' · 操作时间 ', h('b', null, formatBeijing(task.completion.actorCompletedAt, 19))) : null);
+     }
+     if (!signing.total) return h('span', { className: 'dsh-ts-signing' }, '暂无负责人名单');
+     function stateLabel(person) {
+diff --git a/index.html b/index.html
+index 08dca3e0224b45b346d6501bc15f00fe878d623b..80ecf82cb9f6523a1936fbd668d3be7b3e35476f 100644
+--- a/index.html
++++ b/index.html
+@@ -1530,7 +1530,7 @@
+   <script src="market-profit.js?v=20261207-us-camera-warehouses"></script>
+   <script src="feishu-team-react.js?v=18.3.1"></script>
+   <script src="feishu-team-react-dom.js?v=18.3.1"></script>
+-  <script src="feishu-team-task.js?v=20261209-task-actor-names"></script>
++  <script src="feishu-team-task.js?v=20261210-task-signature-evidence"></script>
+   <script src="feishu-team-attendance.js?v=20261209-makeup-outing"></script>
+   <script src="feishu-team.js?v=20261208-member-signing"></script>
+   <script src="app.js?v=20261208-member-signing"></script>
+diff --git a/tests/browser/feishu-team.test.mjs b/tests/browser/feishu-team.test.mjs
+index 6fc1f749973e01536f052c7925d9ac5a031ce18f..82de45469a81668be72d9e4ba5d4fc5da2b7d436 100644
+--- a/tests/browser/feishu-team.test.mjs
++++ b/tests/browser/feishu-team.test.mjs
+@@ -76,7 +76,7 @@ try {
+   const untimed = { id: 'untimed-fixture', title: '已完成但无记录时间', deadline, status: 'completed' };
+   const onTime = { id: 'ontime-fixture', title: '示例按时任务', deadline, completedAt: deadline, status: 'onTime',
+     mode: '或签', taskCompletedAt: deadline, signing: { total: 2 },
+-    completion: { completedAt: deadline, actor: '实际完成人乙' } };
++    completion: { completedAt: deadline, actor: '实际完成人乙', actorCompletedAt: deadline + 11_000 } };
+   const newOpen = { id:'native-open-fixture', title:'新建的飞书工作任务',
+     deadline:Date.parse('2026-12-07T03:00:00+08:00'), status:'open', mode:'会签' };
+   const punches = [{ day: 20261204, user_id: 'fixture', employee_name: '考勤样例', records: [{
+@@ -237,6 +237,11 @@ try {
+   const shared = tasks.locator('.dsh-ts-task').filter({ hasText: onTime.title });
+   await shared.getByText('实际完成人乙', { exact: true }).waitFor();
+   assert.match(await shared.innerText(), /完成操作人\s+实际完成人乙/);
++  await shared.getByText('操作时间', { exact: false }).waitFor();
++  const operationTime = new Intl.DateTimeFormat('zh-CN', {
++    timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
++  }).format(deadline + 11_000);
++  assert.ok((await shared.innerText()).includes(operationTime));
+   await tasks.getByText('目前按任务明细台账统计。', { exact: false }).waitFor();
+   newNativeTaskAvailable = true;
+   await Promise.all([
+diff --git a/tests/feishu-team-reporting.test.mjs b/tests/feishu-team-reporting.test.mjs
+index 4843bb875d6ee0c8a3041c42ca7fd60da333a494..4e3c8808f075d6354a1cac2793a3e3ebc1653341 100644
+--- a/tests/feishu-team-reporting.test.mjs
++++ b/tests/feishu-team-reporting.test.mjs
+@@ -163,7 +163,7 @@ test('one signature closes a shared task and reports only a verified operator',
+     '任务已完成人员': [{ ...second, completed_at: after }],
+   }), asOf)
+   const completed = task => buildTaskReport([task], { id: first.id }, asOf).groups.lateDone[0]
+-  assert.deepEqual(completed(shared).completion, { completedAt: after, actor: second.name })
++  assert.deepEqual(completed(shared).completion, { completedAt: after, actor: second.name, actorCompletedAt: after })
+   assert.deepEqual(completed({ ...shared, finishers: [first, second] }).completion, { completedAt: after, actor: '' })
+ })
+ 
+@@ -179,7 +179,7 @@ test('an or-sign operator survives subsecond differences and conflicting evidenc
+   assert.equal(row({ ...shared, detail: { ...detail, memberTimes: { [first.id]: after + 600 } } }).completion.actor, '')
+   assert.equal(row({ ...shared, detail: { ...detail, completedAt: after + 3000, memberTimes: {} } }).completion.actor, '')
+   const withoutNames = { ...shared, finishers: [], detail }
+-  assert.deepEqual(row(withoutNames).completion, { completedAt: after + 800, actor: '', actorKnown: true })
++  assert.deepEqual(row(withoutNames).completion, { completedAt: after + 800, actor: '', actorCompletedAt: after + 400, actorKnown: true })
+ })
+ 
+ test('first report resolves task names in one batch and refresh can recover a delayed or-sign operator', async t => {
+@@ -226,6 +226,98 @@ test('first report resolves task names in one batch and refresh can recover a de
+   assert.equal(contactReads, 1)
+ })
+ 
++test('one linked account supplements a partial all-sign result in either signing order', async t => {
++  withSyntheticEnv(t, ['FEISHU_APP_ID', 'FEISHU_APP_SECRET', 'FEISHU_TASKSTATS_APP_TOKEN', 'FEISHU_TASKSTATS_TABLE_ID'])
++  t.mock.method(Date, 'now', () => asOf)
++  const guidOther = '00000000-0000-4000-8000-000000000019'
++  const members = [first, second].map(person => ({ ...person, type: 'user', role: 'assignee' }))
++  const subscription = { sources: [{ key: 'only-linked-account', state: 'connected', openId: first.id, token: 'fixture-user' }] }
++  const signing = guid => guid === taskGuid ? [first, second] : [second, first]
++  const task = guid => ({
++    guid, summary: guid, mode: 1, created_at: String(before - 90_000),
++    updated_at: String(after + 15_000), completed_at: String(after),
++    due: { timestamp: String(due), is_all_day: false }, members,
++    assignee_related: [
++      { id: signing(guid)[0].id, completed_at: String(before) },
++      { id: signing(guid)[1].id, completed_at: '0' },
++    ],
++  })
++  const requests = []
++  t.mock.method(globalThis, 'fetch', async (input, opts) => {
++    const path = new URL(input).pathname
++    if (path.includes('/auth/')) return Response.json({ code: 0, tenant_access_token: 'fixture-app' })
++    if (path.endsWith('/list_related_task')) return feishuPage({ items: [task(taskGuid), task(guidOther)] })
++    if (path.endsWith('/records') || path.endsWith('/tasklists')) return feishuPage({ items: [] })
++    const guid = path.split('/').at(-1)
++    const identity = opts.headers.Authorization
++    requests.push([guid, identity])
++    if (identity === 'Bearer fixture-user') return feishuPage({ task: task(guid) })
++    assert.equal(identity, 'Bearer fixture-app')
++    return feishuPage({ task: { ...task(guid),
++      assignee_related: [{ id: signing(guid)[1].id, completed_at: String(after + 11_000) }],
++    } })
++  })
++  const report = await taskStats('task-person', { id: first.id, evidence: '1' }, null, subscription)
++  for (const guid of [taskGuid, guidOther]) {
++    const row = Object.values(report.body.groups).flat().find(item => item.id === guid)
++    const [early, late] = signing(guid)
++    assert.equal(row.taskCompletedAt, after)
++    assert.equal(row.signing.members.find(person => person.id === early.id).completedAt, before)
++    assert.equal(row.signing.members.find(person => person.id === late.id).completedAt, after + 11_000)
++    assert.equal(report.signatureEvidence[guid].members[late.id].at, after + 11_000)
++    assert.ok(requests.some(([taskId, identity]) => taskId === guid && identity === 'Bearer fixture-app'))
++  }
++  const reloaded = await taskStats('task-person', { id: first.id }, null, subscription, undefined, report.signatureEvidence)
++  const closed = Object.values(reloaded.body.groups).flat().find(item => item.id === guidOther)
++  assert.equal(closed.signing.members.find(person => person.id === first.id).completedAt, after + 11_000)
++})
++
++test('or-sign uses a unique current finisher and retains the personal time when clocks differ', () => {
++  const current = normalizeTask(taskRecord('fast-close', {
++    '任务完成方式': '或签', '任务完成状态': true, '完成时间': after,
++    '任务已完成人员': [{ ...second, completed_at: after + 11_000 }],
++  }), asOf)
++  const result = task => buildTaskReport([task], { id: first.id }, asOf).groups.lateDone[0].completion
++  assert.deepEqual(result(current), { completedAt: after, actor: second.name, actorCompletedAt: after + 11_000 })
++  assert.deepEqual(result({ ...current, finishers: [], detail: {
++    done: true, completedAt: after, memberTimes: { [second.id]: after + 11_000 },
++  } }), { completedAt: after, actor: second.name, actorCompletedAt: after + 11_000 })
++  assert.deepEqual(result({ ...current, finishers: [], detail: {
++    done: true, completedAt: after, memberTimes: { [first.id]: after, [second.id]: after },
++  } }), { completedAt: after, actor: '' })
++})
++
++test('or-sign attribution survives a partial reload and clears on reopening', async t => {
++  withSyntheticEnv(t, ['FEISHU_APP_ID', 'FEISHU_APP_SECRET', 'FEISHU_TASKSTATS_APP_TOKEN', 'FEISHU_TASKSTATS_TABLE_ID'])
++  t.mock.method(Date, 'now', () => asOf)
++  let row = taskRecord(taskGuid, {
++    '任务 ID': taskGuid, '任务完成方式': '或签', '任务完成状态': true, '完成时间': after,
++    '更新时间': after + 15_000, '任务已完成人员': [{ ...second, completed_at: after + 11_000 }],
++  })
++  t.mock.method(globalThis, 'fetch', async input => {
++    const path = new URL(input).pathname
++    if (path.includes('/auth/')) return Response.json({ code: 0, tenant_access_token: 'fixture' })
++    if (path.endsWith('/records')) return feishuPage({ items: [row] })
++    return feishuPage({ items: [] })
++  })
++  const reload = stored => taskStats('task-person', { id: first.id }, null, undefined, undefined, stored)
++  const initial = await reload()
++  const saved = initial.signatureEvidence
++  assert.equal(saved[taskGuid].operator.id, second.id)
++  row = { ...row, fields: { ...row.fields, '任务已完成人员': [] } }
++  const incomplete = await reload(saved)
++  assert.deepEqual(incomplete.body.groups.lateDone[0].completion, {
++    completedAt: after, actor: second.name, actorCompletedAt: after + 11_000,
++  })
++  row = { ...row, fields: { ...row.fields, '任务完成状态': false, '完成时间': 0, '更新时间': after + 17_000 } }
++  const reopened = await reload(saved)
++  assert.equal(reopened.body.groups.overdueOpen[0].completion, undefined)
++  assert.equal(reopened.signatureEvidence[taskGuid].operator, null)
++  row = { ...row, fields: { ...row.fields, '任务完成状态': true, '完成时间': after + 19_000, '更新时间': after + 19_000 } }
++  const reclosed = await reload(reopened.signatureEvidence)
++  assert.deepEqual(reclosed.body.groups.lateDone[0].completion, { completedAt: after + 19_000, actor: '' })
++})
++
+ test('directory permission failures keep task results and avoid repeated name requests', async t => {
+   withSyntheticEnv(t, ['FEISHU_APP_ID', 'FEISHU_APP_SECRET', 'FEISHU_TASKSTATS_APP_TOKEN', 'FEISHU_TASKSTATS_TABLE_ID'])
+   const ledger = taskRecord('通讯录未授权', { '负责人': [{ id: first.id }, { id: second.id }] })
+diff --git a/tests/site.test.mjs b/tests/site.test.mjs
+index 3e79711fa1b1628f253fa6b284aa8b569bd00795..3ea13ef9980d6218c5021e589deba08cdadeb8fa 100644
+--- a/tests/site.test.mjs
++++ b/tests/site.test.mjs
+@@ -39,7 +39,7 @@ test("serves the Dongbo cross-border Chinese operations shell", async () => {
+ test("versions browser assets so production never mixes new markup with cached scripts", async () => {
+   const html = await (await fetchPath("/index.html")).text();
+   assert.match(html, /styles\.css\?v=20261207-us-camera-warehouses/);
+-  assert.match(html, /feishu-team-task\.js\?v=20261209-task-actor-names/);
++  assert.match(html, /feishu-team-task\.js\?v=20261210-task-signature-evidence/);
+   assert.match(html, /feishu-team-attendance\.js\?v=20261209-makeup-outing/);
+   assert.match(html, /feishu-team\.js\?v=20261208-member-signing/);
+   assert.match(html, /team\.js\?v=20261203-erp-catalog-1/);
