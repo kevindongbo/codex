@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# Phase two. The matching human-readable source diff is ERP-Feishu-Sync-20261212.patch.
+set -euo pipefail
+umask 077
+app=/opt/dongbo/app
+expected=cb5cb1601ef5c06f94dab4e1adf95b380316867a
+fail() { echo "$*" >&2; exit 1; }
+[[ $EUID == 0 ]] || fail 'Use root Bash.'
+mode=()
+case "$*" in check) mode=(check) ;; '') ;; *) fail 'Optional argument: check' ;; esac
+cd "$app"
+base=$(git rev-parse HEAD)
+[[ "$base" == 60cff519686b8b43* && $(git rev-parse 'HEAD^1^{tree}') == "$expected" ]] || fail 'Unexpected server version or already upgraded. Stopping without deployment.'
+[[ -z $(git status --porcelain --untracked-files=no) ]] || fail 'Tracked files changed.'
+runner=deploy/jacstar-wms-release.sh
+[[ $(git hash-object "$runner") == 74904cc40713b70b113fc5acc2bd60019f825009 ]] || fail 'Unexpected release runner.'
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+cp "$runner" "$work/runner.sh"
+base64 -d <<'ERP_PATCH' | gzip -dc > "$work/change.patch"
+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
+lAXLrRYkscBv4sr/B50FVIWCSwAA
+ERP_PATCH
+echo "79dc32ba4b25a163c68f739fbe5b3fba5d00184e396770914054001347d05b77  $work/change.patch" | sha256sum -c -
+repo=$work/repo
+git init -q "$repo"
+git rev-parse --path-format=absolute --git-path objects > "$repo/.git/objects/info/alternates"
+g() { git -C "$repo" "$@"; }
+g read-tree "$base"
+g apply --cached --whitespace=error "$work/change.patch"
+tree=$(g write-tree)
+g diff --stat "$base" "$tree"
+[[ $(g diff --name-only "$base" "$tree" | wc -l) == 9 ]] || fail 'Unexpected file count.'
+target=$(g -c user.name='ERP Release' -c user.email=release@localhost commit-tree "$tree" -p "$base" -m 'ERP Feishu sync batches and attendance refresh 20261212')
+branch=codex/erp-feishu-sync-live-20261212
+g update-ref "refs/heads/$branch" "$target"
+g bundle create "$work/release.bundle" "refs/heads/$branch" "^$base"
+git bundle verify "$work/release.bundle"
+[[ $(git rev-parse HEAD) == "$base" ]] || fail 'Server changed during preparation.'
+DONGBO_RELEASE_BRANCH="$branch" DONGBO_RELEASE_BUNDLE="$work/release.bundle" bash "$work/runner.sh" "${mode[@]}" "$target"

@@ -1,0 +1,371 @@
+diff --git a/backend/apps/erp/feishu_signature_store.py b/backend/apps/erp/feishu_signature_store.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..bae885e8c5254ccc36d0ccf52c004a73d9f7d922
+--- /dev/null
++++ b/backend/apps/erp/feishu_signature_store.py
+@@ -0,0 +1,47 @@
++"""Bounded database work for task observations from the Feishu bridge."""
++from uuid import UUID
++
++from django.db import transaction
++
++from .models import FeishuTaskSigningEvidence
++
++
++def save_observations(organization, app_id, evidence, merge, record_key):
++    if not evidence:
++        return
++    by_id = {UUID(str(key)): value for key, value in evidence.items()}
++    keys = sorted(by_id)
++    rows = FeishuTaskSigningEvidence.objects.filter(organization=organization, app_id=app_id)
++    with transaction.atomic():
++        for start in range(0, len(keys), 150):
++            batch = keys[start:start + 150]
++            selected = rows.filter(task_guid__in=batch)
++            existing = set(selected.values_list('task_guid', flat=True))
++            missing = [
++                FeishuTaskSigningEvidence(
++                    organization=organization, app_id=app_id, task_guid=key,
++                    observed_at=by_id[key]['observedAt'], evidence=by_id[key],
++                ) for key in batch if key not in existing
++            ]
++            if missing:
++                # A concurrent confirmation may create the same key. Never replace it.
++                rows.bulk_create(missing, ignore_conflicts=True)
++            locked = list(selected.select_for_update().order_by('task_guid'))
++            if len(locked) != len(batch):
++                raise RuntimeError('Incomplete task evidence batch')
++            updates = []
++            for row in locked:
++                incoming = by_id[row.task_guid]
++                at = incoming['observedAt']
++                if at < row.observed_at or (at == row.observed_at and incoming == row.evidence):
++                    continue
++                merged = merge(row.evidence, dict(incoming))
++                if record_key in row.evidence:
++                    merged[record_key] = row.evidence[record_key]
++                if at == row.observed_at and merged == row.evidence:
++                    continue
++                row.observed_at = at
++                row.evidence = merged
++                updates.append(row)
++            if updates:
++                rows.bulk_update(updates, ['observed_at', 'evidence'], batch_size=150)
+diff --git a/backend/apps/erp/feishu_task_oauth.py b/backend/apps/erp/feishu_task_oauth.py
+index c2ec1bb48d424190b2823b3a11fc6f1cde17f248..6b80bf259735c21b147416011c8b7670482a9205 100644
+--- a/backend/apps/erp/feishu_task_oauth.py
++++ b/backend/apps/erp/feishu_task_oauth.py
+@@ -154,8 +154,23 @@ def disconnect(organization, user):
+ 
+ 
++def connections_valid(organization, generations):
++    """Recheck the entire selection after the provider call, including employment status."""
++    pending = {uuid.UUID(str(value)) for value in generations}
++    if not pending:
++        return True
++    now = timezone.now()
++    sources = (FeishuTaskConnection.objects.filter(organization=organization), _member_rows(organization))
++    for source in sources:
++        keys = sorted(pending)
++        for start in range(0, len(keys), 400):
++            active = source.filter(generation__in=keys[start:start + 400], refresh_expires_at__gt=now)
++            pending.difference_update(active.exclude(credentials='').values_list('generation', flat=True))
++        if not pending:
++            return True
++    return False
++
++
+ def still_connected(organization, generation):
+-    rows = (FeishuTaskConnection.objects.filter(organization=organization), _member_rows(organization))
+-    return any(query.filter(generation=generation, refresh_expires_at__gt=timezone.now())
+-               .exclude(credentials='').exists() for query in rows)
++    return connections_valid(organization, [generation])
+ 
+ 
+diff --git a/backend/apps/erp/feishu_team.py b/backend/apps/erp/feishu_team.py
+index fd8490dad9867f0e135f611fc5c77874655fb618..26b794a240ae7bc8c9940e1738a1bb8d58af4f5d 100644
+--- a/backend/apps/erp/feishu_team.py
++++ b/backend/apps/erp/feishu_team.py
+@@ -19,4 +19,5 @@ from rest_framework.views import APIView
+ 
+ from . import feishu_or_sign, feishu_task_oauth
++from .feishu_signature_store import save_observations
+ from .feishu_settings import FEISHU_ENV, FeishuConfigError, load_feishu_config, require_app
+ from .models import FeishuTaskSigningEvidence, Organization
+@@ -112,21 +113,5 @@ def merge_signature_observations(previous, current):
+ 
+ def store_task_signatures(organization, app_id, evidence):
+-    if not evidence:
+-        return
+-    rows = FeishuTaskSigningEvidence.objects.filter(organization=organization, app_id=app_id)
+-    with transaction.atomic():
+-        for guid, observed in sorted(evidence.items()):
+-            observed_at = observed['observedAt']
+-            row, created = rows.select_for_update().get_or_create(
+-                organization=organization, app_id=app_id, task_guid=guid,
+-                defaults={'observed_at': observed_at, 'evidence': observed},
+-            )
+-            if not created and observed_at >= row.observed_at:
+-                row.observed_at = observed_at
+-                operation = row.evidence.get(feishu_or_sign.RECORD)
+-                row.evidence = merge_signature_observations(row.evidence, observed)
+-                if operation:
+-                    row.evidence[feishu_or_sign.RECORD] = operation
+-                row.save(update_fields=['observed_at', 'evidence'])
++    save_observations(organization, app_id, evidence, merge_signature_observations, feishu_or_sign.RECORD)
+ 
+ 
+@@ -323,5 +308,5 @@ class TaskView(TeamView):
+             args['pilot'] = read_cache(task_signing_cache_key(self.organization, owner['openId'])) or {}
+         result = bridge(action, **args)
+-        if any(not feishu_task_oauth.still_connected(self.organization, generation) for generation in generations):
++        if not feishu_task_oauth.connections_valid(self.organization, generations):
+             raise ValidationError('飞书连接已变更，请重新读取任务')
+         if result.get('changed', snapshot is None):
+@@ -345,5 +330,5 @@ class AttendanceView(TeamView):
+         if result is None:
+             roster_key = self.cache_key('attendance:roster-v1')
+-            result = bridge('attendance', roster=read_cache(roster_key), **dates)
++            result = bridge('attendance', roster=None if force else read_cache(roster_key), **dates)
+             roster = result.pop('roster', None)
+             if roster is not None:
+diff --git a/backend/apps/erp/tests/test_feishu_sync_batches.py b/backend/apps/erp/tests/test_feishu_sync_batches.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..f7159b90df5a16b4576d29a5cde032253f79245e
+--- /dev/null
++++ b/backend/apps/erp/tests/test_feishu_sync_batches.py
+@@ -0,0 +1,92 @@
++from datetime import timedelta
++from unittest.mock import patch
++from uuid import uuid4
++
++from django.conf import settings
++from django.contrib.auth import get_user_model
++from django.core.cache import cache
++from django.db import connection
++from django.test import TestCase
++from django.test.utils import CaptureQueriesContext
++from django.utils import timezone
++from rest_framework.test import APIClient
++
++from apps.erp.models import (
++    FeishuMemberTaskConnection, FeishuTaskConnection, FeishuTaskSigningEvidence, Membership, Organization,
++)
++
++
++class FeishuSyncBatches(TestCase):
++    def setUp(self):
++        self.org = Organization.objects.create(name="Team", slug=settings.INTERNAL_ORGANIZATION_SLUG)
++        self.user = get_user_model().objects.create_user(username="viewer")
++        Membership.objects.create(user=self.user, organization=self.org, role=Membership.Role.VIEWER)
++
++    def test_batch_connections_include_employment_revocation_and_expiry(self):
++        from apps.erp.feishu_task_oauth import connections_valid
++        opts = dict(organization=self.org, refresh_expires_at=timezone.now() + timedelta(hours=1),
++                    credentials="fixture")
++        owner = FeishuTaskConnection.objects.create(**opts)
++        members = []
++        for i in range(50):
++            user = get_user_model().objects.create_user(username=f"member{i}")
++            Membership.objects.create(user=user, organization=self.org, role=Membership.Role.VIEWER)
++            members.append(FeishuMemberTaskConnection.objects.create(user=user, **opts))
++        keys = [str(row.generation) for row in [owner, *members]]
++        with self.assertNumQueries(2):
++            self.assertTrue(connections_valid(self.org, keys))
++        with self.assertNumQueries(0):
++            self.assertTrue(connections_valid(self.org, []))
++        Membership.objects.filter(user=members[0].user).update(active=False, employment_status="departed")
++        self.assertFalse(connections_valid(self.org, keys))
++        FeishuMemberTaskConnection.objects.filter(user=members[1].user).update(credentials="")
++        self.assertFalse(connections_valid(self.org, keys[2:]))
++        FeishuTaskConnection.objects.filter(organization=self.org).update(refresh_expires_at=timezone.now())
++        self.assertFalse(connections_valid(self.org, keys[:1]))
++
++    def test_150_rows_do_not_issue_per_task_reads_or_writes(self):
++        from apps.erp.feishu_team import store_task_signatures
++        batch = {str(uuid4()): dict(observedAt=100, completed=False, members={}) for _ in range(150)}
++        for index, tick in enumerate((100, 200, 200, 110)):
++            for item in batch.values():
++                item['observedAt'] = tick
++            with CaptureQueriesContext(connection) as q:
++                store_task_signatures(self.org, "app", batch)
++            self.assertLessEqual(len(q), 6)
++            if index >= 2:
++                self.assertFalse(any(row['sql'].startswith(('INSERT', 'UPDATE')) for row in q))
++        self.assertEqual(FeishuTaskSigningEvidence.objects.filter(observed_at=200).count(), 150)
++
++    def test_partial_conflicting_and_reopened_rounds_keep_separate_evidence(self):
++        from apps.erp.feishu_team import store_task_signatures
++        key = str(uuid4())
++        row = FeishuTaskSigningEvidence.objects.create(
++            organization=self.org, app_id="app", task_guid=key, observed_at=10,
++            evidence=dict(mode="或签", createdAt=1, completed=True, closedAt=8, operator={"id": "a"},
++                          erpCompletion={"confirmed": True, "completedAt": 8}))
++        def observe(at, operator, closed=8):
++            item = dict(mode="或签", createdAt=1, completed=bool(closed), closedAt=closed,
++                        observedAt=at, operator=operator)
++            store_task_signatures(self.org, "app", {key: item})
++            row.refresh_from_db()
++            self.assertEqual(row.evidence["erpCompletion"]["completedAt"], 8)
++            return row.evidence
++        self.assertEqual(observe(15, None)["operator"]["id"], "a")
++        self.assertTrue(observe(16, {"id": "b"})["operatorConflict"])
++        self.assertIsNone(observe(17, None, 0)["operator"])
++        self.assertEqual(observe(19, {"id": "b"}, 18)["operator"]["id"], "b")
++        self.assertEqual(observe(12, {"id": "a"})["operator"]["id"], "b")
++
++    @patch("apps.erp.feishu_team.bridge")
++    def test_manual_refresh_reloads_directory_and_normal_refresh_reuses_it(self, bridge):
++        cache.clear()
++        self.addCleanup(cache.clear)
++        bridge.side_effect = lambda *args, **kwargs: {"matrix": [], "roster": {"revision": bridge.call_count}}
++        client = APIClient()
++        client.force_authenticate(self.user)
++        for day, force, expected in [(1, 0, None), (2, 0, 1), (2, 1, None), (3, 0, 3)]:
++            date = f"2025-02-0{day}"
++            result = client.get("/api/feishu-team/attendance/", {"from": date, "to": date, "fresh": force})
++            self.assertEqual(result.status_code, 200)
++            self.assertNotIn("roster", result.data)
++            self.assertEqual(bridge.call_args.kwargs["roster"], None if expected is None else {"revision": expected})
+diff --git a/feishu-team-attendance.js b/feishu-team-attendance.js
+index b90d15b0752252bf894abca260dd35bd6ae3e9c7..46ec030b5dbb158fece88898617d085a6f75daba 100644
+--- a/feishu-team-attendance.js
++++ b/feishu-team-attendance.js
+@@ -2321,4 +2321,10 @@ var __attendanceBoard = (function () {
+           metaItems.push(React.createElement('span', { key: 'coverage', className: PREFIX + '-meta-item' },
+             coverage.lastReturnedDay ? '飞书最近返回记录日 ' + coverage.lastReturnedDay : '此区间飞书未返回考勤记录'));
++          var missingDays = (coverage.missingResultDays || []).filter(function (day) { return day < rangeState.today; });
++          if (missingDays.length) {
++            metaItems.push(React.createElement('span', { key: 'missing-days', className: PREFIX + '-meta-item',
++              title: missingDays.join('、') },
++              '有 ' + missingDays.length + ' 天未返回记录，最近一天为 ' + missingDays[missingDays.length - 1]));
++          }
+           if (coverage.unavailablePeople) metaItems.push(React.createElement('span', { key: 'unavailable', className: PREFIX + '-meta-item' },
+             coverage.unavailablePeople + ' 人资料不可读，未计作缺勤'));
+diff --git a/feishu-team-task.js b/feishu-team-task.js
+index c2d16b896f80f3bc96a047f8adef9cf9863a7637..ccf49928cc920d91de6fe4acf435619aaa18c8e8 100644
+--- a/feishu-team-task.js
++++ b/feishu-team-task.js
+@@ -1157,5 +1157,5 @@ function __taskStats() {
+           button('刷新状态', () => setRefresh(value => value + 1))) : null,
+         task?.canManage && task.tracking === 'native' && !task.completedAt
+-          ? h('p', null, '接入后，负责人在飞书任务详情点完成，ERP 会记录确认人和时间。') : null));
++          ? h('p', null, '接入仅对当前任务生效。请负责人从飞书任务详情进入确认页，点击「确认完成」。直接勾选原生任务时，飞书可能只返回整项完成时间。') : null));
+   }
+ 
+@@ -1201,14 +1201,20 @@ function __taskStats() {
+         if (!active) return;
+         show(data);
+-        if (data.evidence?.more) {
+-          followUp = window.setTimeout(() => {
+-            readCompletionDetails('tasks', scope, data, () => active, show).catch(fail);
+-          }, 250);
+-        }
+-      }).catch(fail).finally(() => {
+-        if (active) {
+-          setLoading(false);
++        setLoading(false);
++        if (!data.evidence?.more) {
+           busy.current = false;
++          return;
+         }
++        // Keep automatic refresh paused through all detail batches. Manual refresh can supersede them.
++        followUp = window.setTimeout(() => {
++          readCompletionDetails('tasks', scope, data, () => active, show).catch(fail).finally(() => {
++            if (active) busy.current = false;
++          });
++        }, 250);
++      }).catch(failure => {
++        if (!active) return;
++        busy.current = false;
++        setLoading(false);
++        fail(failure);
+       });
+       return () => { active = false; busy.current = false; window.clearTimeout(followUp); };
+diff --git a/index.html b/index.html
+index d34ba79fffce9c7455ba8f489fd208aa92310225..2d7c283dd516f3f6f79aecf790f76091610c3bad 100644
+--- a/index.html
++++ b/index.html
+@@ -1548,6 +1548,6 @@
+   <script src="feishu-team-react.js?v=18.3.1"></script>
+   <script src="feishu-team-react-dom.js?v=18.3.1"></script>
+-  <script src="feishu-team-task.js?v=20261210-orsign-owner"></script>
+-  <script src="feishu-team-attendance.js?v=20261209-makeup-outing"></script>
++  <script src="feishu-team-task.js?v=20261212-feishu-sync-2"></script>
++  <script src="feishu-team-attendance.js?v=20261212-feishu-sync-2"></script>
+   <script src="feishu-team.js?v=20261210-orsign-accounts"></script>
+   <script src="app.js?v=20261210-orsign-accounts"></script>
+diff --git a/tests/feishu-sync.test.mjs b/tests/feishu-sync.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..10523456d84ddab635454ee84fe12b2e2ae0c2ee
+--- /dev/null
++++ b/tests/feishu-sync.test.mjs
+@@ -0,0 +1,55 @@
++import { test } from 'node:test'
++import assert from 'node:assert/strict'
++import { readFileSync } from 'node:fs'
++import { runInNewContext } from 'node:vm'
++import { setImmediate } from 'node:timers/promises'
++
++const source = readFileSync(new URL('../feishu-team-task.js', import.meta.url), 'utf8')
++
++for (const outcome of ['success', 'failure', 'unmount']) {
++  test('overview keeps automatic refresh paused during detail requests: ' + outcome, async () => {
++    let refresh, timer, finish
++    const effects = [], changes = [], calls = []
++    const React = {
++      Component: class {},
++      createElement: (type, props, ...children) => ({ type, props, children }),
++      useState: value => [value, change => changes.push(change)],
++      useRef: current => ({ current }),
++      useEffect: fn => effects.push(fn),
++    }
++    const report = {
++      useDateRange: () => ({ range: { from: '', to: '' }, preset: 'all' }),
++      useVisibleRefresh: fn => { refresh = fn },
++      request(path) {
++        calls.push(path)
++        if (calls.length === 1) return Promise.resolve({ source: {}, evidence: { more: true } })
++        return new Promise((resolve, reject) => {
++          finish = () => outcome === 'failure' ? reject(new Error('offline')) : resolve({ source: {} })
++        })
++      },
++    }
++    const window = { DongboFeishuTeam: report, setTimeout(fn) { timer = fn }, clearTimeout() {} }
++    const page = runInNewContext(source + '\n__taskStats()', { React, window, URLSearchParams, document: { hidden: false } })
++    const board = page({ hash: '' }).children[0]
++    board.type(board.props)
++    const cleanup = effects[0]()
++    await setImmediate()
++    changes.length = 0
++    refresh()
++    assert.equal(changes.length, 0)
++    timer()
++    assert.match(calls[1], /evidence=1/)
++    refresh()
++    assert.equal(changes.length, 0)
++    if (outcome === 'unmount') cleanup()
++    finish()
++    await setImmediate()
++    if (outcome === 'unmount') assert.equal(changes.length, 0)
++    else {
++      changes.length = 0
++      refresh()
++      assert.equal(changes.length, 1)
++      cleanup()
++    }
++  })
++}
+diff --git a/tests/site.test.mjs b/tests/site.test.mjs
+index eb5b042a5367776ce1463dc5ddfe139eb709fc8c..d84511c02336ca6241f826a59d190c3dd69cf732 100644
+--- a/tests/site.test.mjs
++++ b/tests/site.test.mjs
+@@ -40,6 +40,6 @@ test("versions browser assets so production never mixes new markup with cached s
+   const html = await (await fetchPath("/index.html")).text();
+   assert.match(html, /styles\.css\?v=20261207-us-camera-warehouses/);
+-  assert.match(html, /feishu-team-task\.js\?v=20261210-orsign-owner/);
+-  assert.match(html, /feishu-team-attendance\.js\?v=20261209-makeup-outing/);
++  assert.match(html, /feishu-team-task\.js\?v=20261212-feishu-sync-2/);
++  assert.match(html, /feishu-team-attendance\.js\?v=20261212-feishu-sync-2/);
+   assert.match(html, /feishu-team\.js\?v=20261210-orsign-accounts/);
+   assert.match(html, /team\.js\?v=20261212-erp-sync-1/);
