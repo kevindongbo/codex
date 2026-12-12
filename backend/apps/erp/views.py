@@ -13,7 +13,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404
 from django.db import IntegrityError, connection, transaction
-from django.db.models import OuterRef, Q, Subquery
+from django.db.models import OuterRef, Prefetch, Q, Subquery
 from django.db.models.deletion import ProtectedError
 from django.utils import timezone
 from rest_framework import mixins, status, viewsets
@@ -72,6 +72,7 @@ from .local_imports import commit_local_import, validate_local_import
 from .replenishment import (
     ReplenishmentPolicy as ForecastPolicy,
     build_replenishment_forecast,
+    forecast_batches,
     multi_warehouse_demand_detail,
 )
 from .analytics import overview_payload, skus_payload, stores_payload
@@ -814,18 +815,14 @@ def replenishment_recommendations(request):
     warehouse = query.validated_data["warehouse"]
     profiles = {profile.sku_id: profile for profile in SKUReplenishmentProfile.objects.filter(organization=organization).select_related("primary_warehouse")}
     settings, _ = ReplenishmentSettings.objects.get_or_create(organization=organization)
-    default_policy = ForecastPolicy(
-        target_days=Decimal(settings.target_days),
-        manual_lead_days=Decimal(settings.default_lead_time_days),
-    )
-    weights = (settings.velocity_weight_3, settings.velocity_weight_7, settings.velocity_weight_15, settings.velocity_weight_30)
     recommendations = []
     skus = SKU.objects.filter(
         organization=organization,
         active=True,
         product__status=Product.Status.ACTIVE,
     ).select_related("product", "product__default_supplier").order_by("code", "id")
-    for sku in skus:
+    as_of = timezone.now()
+    for sku, facts in forecast_batches(organization, warehouse, list(skus), profiles, as_of):
         profile = profiles.get(sku.pk)
         primary = profile.primary_warehouse if profile else None
         if primary is not None and primary.pk != warehouse.pk:
@@ -838,6 +835,7 @@ def replenishment_recommendations(request):
             raise ValidationError("3/7/15/30 天权重合计必须为 100%。")
         forecast_policy = ForecastPolicy(target_days=Decimal(settings.target_days), coverage_days=profile.target_coverage_days if profile else settings.target_days, moq=profile.min_order_qty if profile else None, pack_size=profile.pack_size if profile else None, manual_lead_days=Decimal(profile.manual_lead_time_days or settings.default_lead_time_days) if profile else Decimal(settings.default_lead_time_days), safety_stock_units=sku.safety_stock)
         forecast = build_replenishment_forecast(
+            _facts=facts, as_of=as_of,
             organization=organization,
             sku=sku,
             warehouse=primary,
@@ -2862,7 +2860,11 @@ class CreatorAttributionViewSet(CreatorRelatedViewSet):
 
 
 class ProfitPlanViewSet(OrganizationScopedViewSet):
-    queryset = ProfitPlan.objects.select_related("sku__product", "store", "created_by", "updated_by").prefetch_related("versions")
+    queryset = ProfitPlan.objects.select_related("sku__product", "store", "created_by", "updated_by").prefetch_related(
+        Prefetch("versions", queryset=ProfitPlanVersion.objects.select_related("created_by").order_by(
+            "-version_number"
+        )[:1], to_attr="current_versions")
+    )
     serializer_class = ProfitPlanSerializer
     permission_classes = [CapabilityPermission]
     read_capability = "profit_record_view"

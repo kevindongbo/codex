@@ -31,7 +31,7 @@ from .models import (
     StockTransfer,
     StockTransferLine,
 )
-from .inbound import calculate_inbound_snapshot
+from .inbound import calculate_inbound_snapshot, load_inbound_snapshots
 
 
 ZERO = Decimal("0")
@@ -163,6 +163,7 @@ def estimate_lead_time(
     lookback_days: int = 730,
     max_valid_days: Decimal | int = 365,
     manual_is_final: bool = False,
+    _facts=None,
 ) -> LeadTimeEstimate:
     """Estimate order-to-first/full-receipt time for one SKU and destination.
 
@@ -176,21 +177,13 @@ def estimate_lead_time(
     if lookback_days <= 0:
         raise ValueError("lookback_days must be positive")
 
-    lines = PurchaseOrderLine.objects.filter(
-        purchase_order__organization=organization,
-        purchase_order__warehouse=warehouse,
-        sku=sku,
-    ).select_related("purchase_order")
+    if _facts is None:
+        lines = _purchase_history(organization, warehouse, [sku.pk], current_time, lookback_days)
+    else:
+        lines = _facts.purchases
     if supplier is not None:
-        lines = lines.filter(purchase_order__supplier=supplier)
-    lines = lines.filter(
-        Q(purchase_order__ordered_at__gte=current_time - timedelta(days=lookback_days))
-        | Q(
-            purchase_order__ordered_at__isnull=True,
-            purchase_order__created_at__gte=current_time
-            - timedelta(days=lookback_days),
-        )
-    )
+        supplier_id = getattr(supplier, "pk", supplier)
+        lines = [line for line in lines if line.purchase_order.supplier_id == supplier_id]
 
     selected_lines = []
     route_attribute_missing = False
@@ -210,15 +203,8 @@ def estimate_lead_time(
     line_by_purchase = {line.purchase_order_id: line for line in selected_lines}
     receipt_events: dict[object, list[tuple[datetime, Decimal]]] = defaultdict(list)
     if line_by_purchase:
-        receipt_lines = ReceiptLine.objects.filter(
-            receipt__purchase_order_id__in=line_by_purchase,
-            receipt__organization=organization,
-            receipt__warehouse=warehouse,
-            receipt__status=Receipt.Status.COMPLETED,
-            receipt__received_at__isnull=False,
-            receipt__received_at__lte=current_time,
-            sku=sku,
-        ).select_related("receipt")
+        receipt_lines = (_facts.receipts if _facts is not None else
+                         _receipt_history(organization, warehouse, [sku.pk], line_by_purchase, current_time))
         for receipt_line in receipt_lines:
             receipt_events[receipt_line.receipt.purchase_order_id].append(
                 (receipt_line.receipt.received_at, _decimal(receipt_line.quantity))
@@ -333,6 +319,7 @@ def estimate_demand_velocity(
     weights: Sequence[Decimal | int | float] = (
         Decimal("0.40"), Decimal("0.30"), Decimal("0.20"), Decimal("0.10"),
     ),
+    _facts=None,
 ) -> DemandVelocity:
     """Calculate all-warehouse weighted demand from final outbound ledgers.
 
@@ -354,21 +341,8 @@ def estimate_demand_velocity(
 
     current_time = _as_aware(as_of)
     oldest = current_time - timedelta(days=max(windows))
-    lines = list(
-        StockLedger.objects.filter(
-            organization=organization,
-            **({"warehouse": warehouse} if warehouse is not None else {}),
-            sku=sku,
-            event_type__in=(
-                StockLedger.Type.SHIPMENT,
-                StockLedger.Type.MANUAL_OUTBOUND,
-            ),
-            on_hand_delta__lt=0,
-            occurred_at__gte=oldest,
-            occurred_at__lte=current_time,
-            reversal__isnull=True,
-        ).order_by("occurred_at")
-    )
+    lines = (_facts.outbound if _facts is not None else
+             list(_outbound(organization, warehouse, [sku.pk], oldest, current_time)))
 
     order_quantities: dict[int, Decimal] = {}
     manual_quantities: dict[int, Decimal] = {}
@@ -483,13 +457,17 @@ def get_inventory_position(*, organization, sku, warehouse) -> InventoryPosition
     balance = StockBalance.objects.filter(
         organization=organization, warehouse=warehouse, sku=sku
     ).first()
+    inbound = calculate_inbound_snapshot(
+        organization=organization, warehouse=warehouse, sku=sku, balance=balance
+    )
+    return _position(balance, inbound)
+
+
+def _position(balance, inbound):
     on_hand = _decimal(getattr(balance, "on_hand", ZERO))
     reserved = _decimal(getattr(balance, "reserved", ZERO))
     available = max(ZERO, on_hand - reserved)
 
-    inbound = calculate_inbound_snapshot(
-        organization=organization, warehouse=warehouse, sku=sku, balance=balance
-    )
     purchase_pending = inbound.purchased_pending_shipment
     in_transit = inbound.in_transit
     expected_dates = [
@@ -786,6 +764,88 @@ def calculate_replenishment(
     )
 
 
+def _purchase_history(organization, warehouse, sku_ids, current_time, lookback_days):
+    lines = PurchaseOrderLine.objects.filter(
+        purchase_order__organization=organization,
+        purchase_order__warehouse=warehouse,
+        sku_id__in=sku_ids,
+    ).select_related("purchase_order")
+    lines = lines.filter(
+        Q(purchase_order__ordered_at__gte=current_time - timedelta(days=lookback_days))
+        | Q(
+            purchase_order__ordered_at__isnull=True,
+            purchase_order__created_at__gte=current_time
+            - timedelta(days=lookback_days),
+        )
+    )
+    return lines
+
+
+def _receipt_history(organization, warehouse, sku_ids, line_by_purchase, current_time):
+    return ReceiptLine.objects.filter(
+        receipt__purchase_order_id__in=line_by_purchase,
+        receipt__organization=organization,
+        receipt__warehouse=warehouse,
+        receipt__status=Receipt.Status.COMPLETED,
+        receipt__received_at__isnull=False,
+        receipt__received_at__lte=current_time,
+        sku_id__in=sku_ids,
+    ).select_related("receipt")
+
+
+def _outbound(organization, warehouse, sku_ids, oldest, current_time):
+    return (
+        StockLedger.objects.filter(
+            organization=organization,
+            **({"warehouse": warehouse} if warehouse is not None else {}),
+            sku_id__in=sku_ids,
+            event_type__in=(
+                StockLedger.Type.SHIPMENT,
+                StockLedger.Type.MANUAL_OUTBOUND,
+            ),
+            on_hand_delta__lt=0,
+            occurred_at__gte=oldest,
+            occurred_at__lte=current_time,
+            reversal__isnull=True,
+        ).only("sku_id", "event_type", "on_hand_delta", "occurred_at").order_by("occurred_at")
+    )
+
+
+@dataclass
+class _ForecastFacts:
+    inventory: InventoryPosition
+    purchases: list = field(default_factory=list)
+    receipts: list = field(default_factory=list)
+    outbound: list = field(default_factory=list)
+
+
+def forecast_batches(organization, warehouse, skus, profiles, as_of):
+    """Bound memory per batch and keep the same reference time across the report."""
+    for offset in range(0, len(skus), 200):
+        chunk = skus[offset:offset + 200]
+        ids = [sku.pk for sku in chunk if sku.pk in profiles and
+               profiles[sku.pk].primary_warehouse_id == warehouse.pk]
+        facts = {}
+        if ids:
+            balances = {b.sku_id: b for b in StockBalance.objects.filter(
+                organization=organization, warehouse=warehouse, sku_id__in=ids
+            )}
+            snapshots = load_inbound_snapshots(organization=organization, warehouse=warehouse,
+                                               sku_ids=ids, balances=balances)
+            facts = {key: _ForecastFacts(_position(balances.get(key), snapshots[key])) for key in ids}
+            purchases = _purchase_history(organization, warehouse, ids, as_of, 730)
+            for line in purchases:
+                facts[line.sku_id].purchases.append(line)
+            if purchases:
+                for line in _receipt_history(organization, warehouse, ids,
+                                             purchases.values("purchase_order_id"), as_of):
+                    facts[line.sku_id].receipts.append(line)
+            for line in _outbound(organization, None, ids, as_of - timedelta(days=30), as_of):
+                facts[line.sku_id].outbound.append(line)
+        for sku in chunk:
+            yield sku, facts.get(sku.pk)
+
+
 def build_replenishment_forecast(
     *,
     organization,
@@ -795,6 +855,7 @@ def build_replenishment_forecast(
     route: object | None = None,
     route_resolver: Callable[[PurchaseOrder], object] | None = None,
     policy: ReplenishmentPolicy | None = None,
+    _facts: _ForecastFacts | None = None,
     as_of: datetime | None = None,
     weights: Sequence[Decimal | int | float] = (Decimal("0.40"), Decimal("0.30"), Decimal("0.20"), Decimal("0.10")),
 ) -> ReplenishmentForecast:
@@ -803,6 +864,7 @@ def build_replenishment_forecast(
     policy = policy or ReplenishmentPolicy()
     current_time = _as_aware(as_of)
     lead_time = estimate_lead_time(
+        _facts=_facts,
         organization=organization,
         sku=sku,
         warehouse=warehouse,
@@ -814,6 +876,7 @@ def build_replenishment_forecast(
         as_of=current_time,
     )
     demand = estimate_demand_velocity(
+        _facts=_facts,
         organization=organization,
         sku=sku,
         # Demand is an SKU-level all-warehouse fact. ``warehouse`` below is
@@ -822,7 +885,7 @@ def build_replenishment_forecast(
         as_of=current_time,
         weights=weights,
     )
-    inventory = get_inventory_position(
+    inventory = _facts.inventory if _facts is not None else get_inventory_position(
         organization=organization,
         sku=sku,
         warehouse=warehouse,

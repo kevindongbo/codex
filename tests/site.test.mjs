@@ -42,7 +42,7 @@ test("versions browser assets so production never mixes new markup with cached s
   assert.match(html, /feishu-team-task\.js\?v=20261208-task-signers/);
   assert.match(html, /feishu-team-attendance\.js\?v=20261207-feishu-ranges/);
   assert.match(html, /feishu-team\.js\?v=20261207-feishu-ranges/);
-  assert.match(html, /team\.js\?v=20261203-erp-catalog-1/);
+  assert.match(html, /team\.js\?v=20261212-erp-sync-1/);
   assert.match(html, /profit-calculator\.js\?v=20261028-data-display-1/);
   assert.match(html, /scheduling\.js\?v=20261028-data-display-1/);
   assert.match(html, /scheduling\.css\?v=20261028-data-display-1/);

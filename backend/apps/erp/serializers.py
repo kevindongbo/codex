@@ -1202,7 +1202,11 @@ class ProfitPlanSerializer(ScopedSerializer):
         ]
 
     def get_latest_version(self, obj):
-        version = obj.versions.order_by("-version_number").first()
+        versions = getattr(obj, "current_versions", None)
+        if versions is None:
+            version = obj.versions.select_related("created_by").order_by("-version_number").first()
+        else:
+            version = versions[0] if versions else None
         return ProfitPlanVersionSerializer(version).data if version is not None else None
 
 

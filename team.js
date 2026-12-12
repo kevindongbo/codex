@@ -107,6 +107,9 @@
       this.role = '';
       this.permissions = [];
       this.emailVerificationEnabled = false;
+      this.loadSequence = (this.loadSequence || 0) + 1;
+      this.activePoll = null;
+      this.cacheScope = null;
       this.syncRevision = 0;
       this.warehouses = [];
       this.cache = {};
@@ -149,6 +152,9 @@
       this.role = '';
       this.permissions = [];
       this.emailVerificationEnabled = false;
+      this.loadSequence = (this.loadSequence || 0) + 1;
+      this.activePoll = null;
+      this.cacheScope = null;
       this.syncRevision = 0;
       this.warehouses = [];
       this.cache = {};
@@ -336,14 +342,16 @@
     async listAll(path) {
       const items = [];
       let next = path;
-      let guard = 0;
-      while (next && guard < 200) {
+      const visited = new Set();
+      while (next) {
+        if (visited.has(next) || visited.size >= 200) {
+          throw new ApiError('分页数据异常，已停止继续读取。', 500, null);
+        }
+        visited.add(next);
         const payload = await this.request(next);
         items.push.apply(items, pageItems(payload));
         next = payload && !Array.isArray(payload) ? payload.next : null;
-        guard += 1;
       }
-      if (guard >= 200) throw new ApiError('分页数据异常，已停止继续读取。', 500, null);
       return items;
     }
 
@@ -352,15 +360,27 @@
       return Number(payload && payload.revision) || 0;
     }
 
+    syncScope() {
+      return JSON.stringify([this.organizationId, this.warehouseId, this.user && this.user.id]);
+    }
+
     async pollForUpdates() {
       if (!this.accessToken || this.online === false) return null;
-      if (this.loadErrors.length || !this.stateLoaded) {
-        return Date.now() >= this.nextLoadRetryAt ? this.loadState() : null;
+      const scope = this.syncScope();
+      if (this.activePoll && this.activePoll.scope === scope) return null;
+      const poll = { scope, sequence: this.loadSequence };
+      this.activePoll = poll;
+      try {
+        if (this.loadErrors.length || !this.stateLoaded) {
+          return Date.now() >= this.nextLoadRetryAt ? await this.loadState() : null;
+        }
+        const revision = await this.loadSyncVersion();
+        if (scope !== this.syncScope() || poll.sequence !== this.loadSequence) return null;
+        if (revision !== this.syncRevision) return await this.loadState(revision);
+        return null;
+      } finally {
+        if (this.activePoll === poll) this.activePoll = null;
       }
-      const revision = await this.loadSyncVersion();
-      if (this.syncRevision && revision !== this.syncRevision) return this.loadState();
-      this.syncRevision = revision;
-      return null;
     }
 
     canWrite() {
@@ -459,25 +479,68 @@
       if (!error || (error.status > 0 && error.status < 500)) this.pendingIdempotency.delete(key.slot);
     }
 
-    async loadState() {
-      const paths = [
+    async loadState(knownRevision) {
+      const sequence = ++this.loadSequence;
+      const scope = this.syncScope();
+      const current = () => sequence === this.loadSequence && scope === this.syncScope();
+      let before = knownRevision;
+      if (before === undefined) {
+        try {
+          before = await this.loadSyncVersion();
+        } catch (error) {
+          if (!current()) return null;
+          if ([401, 403].includes(error.status)) throw error;
+          // A temporary version outage still allows the usual read-only partial view.
+          const results = await this.readCollections();
+          return current() ? this.applyCollections(results.concat({status: 'rejected', reason: error})) : null;
+        }
+      }
+      for (let attempt = 0; attempt < 2 && current(); attempt++) {
+        const results = await this.readCollections();
+        if (!current()) return null;
+        const denied = results.find(r => r.status === 'rejected' && [401, 403].includes(r.reason.status));
+        if (denied) throw denied.reason;
+        const [after] = await Promise.allSettled([this.loadSyncVersion()]);
+        if (!current()) return null;
+        if (after.status === 'fulfilled' && before !== after.value) {
+          before = after.value;
+          continue;
+        }
+        return this.applyCollections(results.concat(after));
+      }
+      if (!current()) return null;
+      this.loadErrors = [{ path: '/sync/version/', status: 409, message: '数据持续变化，正在重新同步。' }];
+      this.nextLoadRetryAt = Date.now() + 3000;
+      throw new ApiError(this.loadErrors[0].message, 409, null);
+    }
+
+    collectionPaths() {
+      return [
         '/products/', '/suppliers/', '/purchase-orders/', '/stock-balances/', '/stock-ledger/',
         '/orders/', '/shipments/', '/returns/', '/competitors/', '/competitor-snapshots/',
         '/stock-transfers/', '/replenishment-policies/',
         '/replenishment/recommendations/?warehouse=' + encodeURIComponent(this.warehouseId),
         '/stores/', '/store-products/', '/skus/profit-summary/'
       ];
-      const keys = ['products', 'suppliers', 'purchaseOrders', 'balances', 'ledger', 'orders',
-        'shipments', 'returns', 'competitors', 'snapshots', 'transfers', 'replenishmentPolicies',
-        'replenishmentRecommendations', 'stores', 'storeProducts', 'profitSummaries', 'profitConfig', 'syncRevision'];
-      const results = await Promise.allSettled(paths.map((path) => this.listAll(path)).concat([
+    }
+
+    readCollections() {
+      const paths = this.collectionPaths();
+      return Promise.allSettled(paths.map((path) => this.listAll(path)).concat([
         this.request('/profit-calculator/config/').catch(function (error) {
           // Catalog editors can save SKU/store pricing without permission to
           // inspect profit rules. Keep only that optional directory empty.
           if (error.status === 403) return { categories: [], category_tree: [] };
           throw error;
-        }), this.loadSyncVersion()
+        })
       ]));
+    }
+
+    applyCollections(results) {
+      const paths = this.collectionPaths();
+      const keys = ['products', 'suppliers', 'purchaseOrders', 'balances', 'ledger', 'orders',
+        'shipments', 'returns', 'competitors', 'snapshots', 'transfers', 'replenishmentPolicies',
+        'replenishmentRecommendations', 'stores', 'storeProducts', 'profitSummaries', 'profitConfig', 'syncRevision'];
       this.loadErrors = results.flatMap((result, index) => result.status === 'rejected'
         ? [{ path: paths[index] || (index === 16 ? '/profit-calculator/config/' : '/sync/version/'),
           status: result.reason.status || 0, message: result.reason.message || '读取失败' }] : []);
@@ -487,8 +550,9 @@
       // a persistent warning and all writes disabled until a complete refresh.
       const denied = results.find(result => result.status === 'rejected' && [401, 403].includes(result.reason.status));
       if (denied) throw denied.reason;
+      const previous = this.cacheScope === this.syncScope() ? this.cache : {};
       const values = results.map((result, index) => result.status === 'fulfilled'
-        ? result.value : (this.cache[keys[index]] || (index === 16 ? { categories: [], category_tree: [] } : index === 17 ? this.syncRevision : [])));
+        ? result.value : (previous[keys[index]] || (index === 16 ? { categories: [], category_tree: [] } : index === 17 ? this.syncRevision : [])));
       const raw = {
         products: values[0], suppliers: values[1], purchaseOrders: values[2],
         balances: values[3], ledger: values[4], orders: values[5], shipments: values[6],
@@ -497,6 +561,7 @@
         stores: values[13], storeProducts: values[14], profitSummaries: values[15], profitConfig: values[16]
       };
       this.cache = raw;
+      this.cacheScope = this.syncScope();
       this.stateLoaded = true;
       if (!this.loadErrors.length) this.syncRevision = values[17] || this.syncRevision;
       return this.adaptState(raw);

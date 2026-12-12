@@ -141,7 +141,7 @@ test('default buyer loads the complete catalog when only the optional profit rul
   gateway.warehouses = [{ id: 'warehouse-1', name: '授权仓', active: true }];
   const state = await gateway.loadState();
   assert.equal(gateway.can('profit_rules'), false);
-  assert.equal(calls.length, 18);
+  assert.equal(calls.length, 19);  // revision fence around 17 collections
   assert.equal(state.products[0].storeProducts[0].sale_price_myr, '79.90');
   assert.equal(state.products[0].profitSummary.gross_profit.min, '30');
   assert.equal(state.profitCategories.length, 0);
@@ -899,4 +899,91 @@ test('an account outside the internal organization cannot enter onboarding', asy
   await assert.rejects(gateway.login('owner', 'secret'), /尚未被主账号启用/);
   assert.equal(gateway.organizationId, '');
   assert.equal(gateway.refreshToken, 'r');
+});
+
+
+test('pagination accepts exactly 200 pages and rejects loops or overflow', async () => {
+  const Team = await loadTeam();
+  const g = new Team.TeamGateway();
+  for (const limit of [199, 200, 201]) {
+    let count = 0;
+    g.request = async () => ({results: [++count], next: count < limit ? 'p' + count : null});
+    if (limit <= 200) assert.equal((await g.listAll('start')).length, limit);
+    else await assert.rejects(g.listAll('start'), /分页/);
+    assert.equal(count, Math.min(200, limit));
+  }
+  g.request = async () => ({results: [], next: 'start'});
+  await assert.rejects(g.listAll('start'), /分页/);
+});
+
+test('a changed revision during a read discards stale items and overlapping polls share one refresh', async () => {
+  const Team = await loadTeam();
+  const g = new Team.TeamGateway();
+  g.accessToken = 'fixture';
+  let revision = 1, productReads = 0, calls = 0;
+  g.request = async path => {
+    calls++;
+    if (path === '/sync/version/') return {revision};
+    if (path === '/products/') {
+      const sample = revision;
+      if (!productReads++) revision++;
+      return [{sample}];
+    }
+    return [];
+  };
+  g.adaptState = x => x;
+  const state = await g.loadState();
+  assert.equal(state.products[0].sample, 2);
+  assert.equal(g.syncRevision, 2);
+  assert.equal(productReads, 2);
+  revision++;
+  calls = 0;
+  const updates = await Promise.all([g.pollForUpdates(), g.pollForUpdates()]);
+  assert.equal(updates.filter(Boolean).length, 1);
+  assert.equal(calls, 19);
+  assert.equal(g.cache.products[0].sample, 3);
+  assert.equal(await g.pollForUpdates(), null);
+});
+
+test('rapid writes never mark a mixed collection as current', async () => {
+  const Team = await loadTeam();
+  const g = new Team.TeamGateway();
+  let v = 0;
+  g.request = async path => path === '/sync/version/' ? {revision: ++v} : [];
+  await assert.rejects(g.loadState(), e => e.status === 409);
+  assert.equal(v, 3);
+  assert.equal(g.syncRevision, 0);
+  assert.equal(g.stateLoaded, false);
+  assert.equal(g.canWrite(), false);
+});
+
+test('late responses cannot replace a new warehouse or refill a cleared session', async () => {
+  const Team = await loadTeam();
+  const g = new Team.TeamGateway();
+  g.adaptState = x => x;
+  g.request = async path => path === '/sync/version/' ? {revision: 1} : [];
+  const read = g.loadState();
+  g.warehouseId = 'warehouse-B';
+  assert.equal(await read, null);
+  const read2 = g.loadState();
+  g.clearSession();
+  assert.equal(await read2, null);
+  assert.equal(g.stateLoaded, false);
+});
+
+test('partial reads do not reuse another warehouse cache', async () => {
+  const Team = await loadTeam();
+  const g = new Team.TeamGateway();
+  g.adaptState = x => x;
+  g.request = async path => {
+    if (path === '/sync/version/') return {revision: 1};
+    if (path !== '/stock-balances/') return [];
+    if (g.warehouseId === 'B') throw new Error('temporary outage');
+    return [{value: 17}];
+  };
+  g.warehouseId = 'A';
+  await g.loadState();
+  g.warehouseId = 'B';
+  assert.equal((await g.loadState()).balances.length, 0);
+  assert.equal(g.canWrite(), false);
 });

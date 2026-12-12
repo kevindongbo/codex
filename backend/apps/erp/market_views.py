@@ -351,9 +351,9 @@ def perform_calculation(org, raw):
     serializer.is_valid(raise_exception=True)
     data = serializer.validated_data
     check_store(org, data)
-    for item in data["items"]:
-        if item.get("sku_id") and not SKU.objects.filter(pk=item["sku_id"], organization=org).exists():
-            raise NotFound("SKU不存在")
+    sku_ids = {item["sku_id"] for item in data["items"] if item.get("sku_id")}
+    if sku_ids and SKU.objects.filter(pk__in=sku_ids, organization=org).count() != len(sku_ids):
+        raise NotFound("SKU不存在")
     rates = resolve_snapshot(org, data["country"], data.get("exchange_rate_set_id"), "rates")
     quote = resolve_snapshot(org, data["country"], data.get("shipping_quote_id"), "quote")
     if quote and quote.payload["binding_hash"] != quote_binding(data):

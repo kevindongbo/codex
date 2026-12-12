@@ -6,6 +6,7 @@ derive the business truth from the purchase/transfer documents and expose the
 stored values separately for reconciliation.
 """
 
+from collections import defaultdict
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -75,6 +76,10 @@ def pending_purchase_quantity(line):
         ).aggregate(total=Sum("quantity"))["total"]
         or ZERO
     )
+    return _pending(line, confirmed, direct_received, confirmed_received)
+
+
+def _pending(line, confirmed, direct_received, confirmed_received):
     # Old imports may carry only the cumulative line field without receipt
     # events. Infer only the portion not already tied to confirmed shipments.
     inferred_direct_received = max(
@@ -97,20 +102,55 @@ def calculate_inbound_snapshot(*, organization, warehouse, sku, balance=None):
         balance = StockBalance.objects.filter(
             organization=organization, warehouse=warehouse, sku=sku
         ).first()
-    stored_pending = _decimal(getattr(balance, "purchased_pending_shipment", ZERO))
-    stored_transit = _decimal(getattr(balance, "in_transit", ZERO))
+    return load_inbound_snapshots(
+        organization=organization, warehouse=warehouse, sku_ids=[sku.pk], balances={sku.pk: balance}
+    )[sku.pk]
 
-    pending_sources = []
+
+def load_inbound_snapshots(*, organization, warehouse, sku_ids, balances):
+    """Read only active documents for a bounded group of SKUs in one warehouse."""
+    pending = defaultdict(list)
+    transit = defaultdict(list)
     purchase_lines = PurchaseOrderLine.objects.filter(
         purchase_order__organization=organization,
         purchase_order__warehouse=warehouse,
         purchase_order__status__in=(PurchaseOrder.Status.SUBMITTED, PurchaseOrder.Status.PARTIAL),
-        sku=sku,
+        sku_id__in=sku_ids,
     ).select_related("purchase_order")
+    shipment_lines = PurchaseShipmentLine.objects.filter(
+        purchase_shipment__purchase_order__organization=organization,
+        purchase_shipment__purchase_order__warehouse=warehouse,
+        purchase_shipment__purchase_order__status__in=(
+            PurchaseOrder.Status.SUBMITTED,
+            PurchaseOrder.Status.PARTIAL,
+        ),
+        purchase_shipment__confirmed_at__isnull=False,
+        purchase_line__sku_id__in=sku_ids,
+    ).select_related("purchase_shipment__purchase_order", "purchase_line")
+    # Aggregate once per line and package. Direct receipts and confirmed packages
+    # must stay distinct even when a PO is partially received.
+    shipped = defaultdict(Decimal)
+    for line in shipment_lines:
+        shipped[line.purchase_line_id] += line.quantity_shipped
+    direct = defaultdict(Decimal)
+    received_by_line = defaultdict(Decimal)
+    received_by_package = defaultdict(Decimal)
+    receipts = ReceiptLine.objects.filter(
+        receipt__status=Receipt.Status.COMPLETED, purchase_line__in=purchase_lines,
+    ).order_by().values(
+        "purchase_line_id", "receipt__purchase_shipment_id", "receipt__purchase_shipment__confirmed_at"
+    ).annotate(total=Sum("quantity"))
+    for row in receipts:
+        line_id = row["purchase_line_id"]
+        if row["receipt__purchase_shipment__confirmed_at"] is None:
+            direct[line_id] += row["total"]
+        else:
+            received_by_line[line_id] += row["total"]
+            received_by_package[line_id, row["receipt__purchase_shipment_id"]] += row["total"]
     for line in purchase_lines:
-        remaining = pending_purchase_quantity(line)
+        remaining = _pending(line, shipped[line.pk], direct[line.pk], received_by_line[line.pk])
         if remaining:
-            pending_sources.append({
+            pending[line.sku_id].append({
                 "source_type": "purchase",
                 "source_stage": "pending_shipment",
                 "source_number": line.purchase_order.number,
@@ -125,26 +165,8 @@ def calculate_inbound_snapshot(*, organization, warehouse, sku, balance=None):
                 "expected_at": line.purchase_order.expected_at,
             })
 
-    transit_sources = []
-    shipment_lines = PurchaseShipmentLine.objects.filter(
-        purchase_shipment__purchase_order__organization=organization,
-        purchase_shipment__purchase_order__warehouse=warehouse,
-        purchase_shipment__purchase_order__status__in=(
-            PurchaseOrder.Status.SUBMITTED,
-            PurchaseOrder.Status.PARTIAL,
-        ),
-        purchase_shipment__confirmed_at__isnull=False,
-        purchase_line__sku=sku,
-    ).select_related("purchase_shipment__purchase_order", "purchase_line")
     for line in shipment_lines:
-        received = (
-            ReceiptLine.objects.filter(
-                receipt__status=Receipt.Status.COMPLETED,
-                receipt__purchase_shipment=line.purchase_shipment,
-                purchase_line=line.purchase_line,
-            ).aggregate(total=Sum("quantity"))["total"]
-            or ZERO
-        )
+        received = received_by_package[line.purchase_line_id, line.purchase_shipment_id]
         remaining = max(
             ZERO,
             _decimal(line.quantity_shipped)
@@ -152,7 +174,7 @@ def calculate_inbound_snapshot(*, organization, warehouse, sku, balance=None):
             - _decimal(line.quantity_exception_closed),
         )
         if remaining:
-            transit_sources.append({
+            transit[line.purchase_line.sku_id].append({
                 "source_type": "purchase",
                 "source_stage": "in_transit",
                 "source_number": line.purchase_shipment.purchase_order.number,
@@ -175,7 +197,7 @@ def calculate_inbound_snapshot(*, organization, warehouse, sku, balance=None):
             StockTransfer.Status.IN_TRANSIT,
             StockTransfer.Status.PARTIALLY_RECEIVED,
         ),
-        sku=sku,
+        sku_id__in=sku_ids,
     ).select_related("transfer").prefetch_related("transfer__packages")
     for line in transfer_lines:
         remaining = max(
@@ -186,9 +208,9 @@ def calculate_inbound_snapshot(*, organization, warehouse, sku, balance=None):
         )
         if remaining:
             tracking = "、".join(
-                value for value in line.transfer.packages.values_list("tracking_number", flat=True) if value
+                package.tracking_number for package in line.transfer.packages.all() if package.tracking_number
             )
-            transit_sources.append({
+            transit[line.sku_id].append({
                 "source_type": "transfer",
                 "source_stage": "in_transit",
                 "source_number": line.transfer.number,
@@ -200,6 +222,15 @@ def calculate_inbound_snapshot(*, organization, warehouse, sku, balance=None):
                 "started_at": line.transfer.dispatched_at,
                 "expected_at": None,
             })
+
+    return {
+        key: _snapshot(balances.get(key), pending[key], transit[key]) for key in sku_ids
+    }
+
+
+def _snapshot(balance, pending_sources, transit_sources):
+    stored_pending = _decimal(getattr(balance, "purchased_pending_shipment", ZERO))
+    stored_transit = _decimal(getattr(balance, "in_transit", ZERO))
 
     pending_total = sum((_decimal(item["remaining_quantity"]) for item in pending_sources), ZERO)
     transit_total = sum((_decimal(item["remaining_quantity"]) for item in transit_sources), ZERO)
