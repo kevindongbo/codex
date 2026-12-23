@@ -38,6 +38,7 @@ INSTALLED_APPS = [
     "corsheaders",
     "rest_framework",
     "apps.erp",
+    "apps.erp.xiaoling",
 ]
 
 MIDDLEWARE = [

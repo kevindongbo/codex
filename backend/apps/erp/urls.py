@@ -36,6 +36,7 @@ router.register("ai-invocations", views.AIInvocationLogViewSet, basename="ai-inv
 router.register("ai-recommendations", views.AIRecommendationViewSet, basename="ai-recommendation")
 
 urlpatterns = [
+    path("xiaoling/", include("apps.erp.xiaoling.urls")),
     path("health/", views.health, name="health"),
     path("sync/version/", views.sync_version, name="sync-version"),
     path("auth/me/", views.me, name="me"),
