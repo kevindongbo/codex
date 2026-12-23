@@ -78,6 +78,9 @@ services:
       - ./styles.css:/srv/www/styles.css:ro
       - ./app.js:/srv/www/app.js:ro
       - ./team.js:/srv/www/team.js:ro
+      - ./xiaoling.js:/srv/www/xiaoling.js:ro
+      - ./xiaoling.css:/srv/www/xiaoling.css:ro
+      - ./assets/dongbo-erp-mark.png:/srv/www/assets/dongbo-erp-mark.png:ro
       - ./monitoring-targets.json:/srv/www/monitoring-targets.json:ro
       - django_static:/srv/django-static:ro
       - django_media:/srv/django-media:ro

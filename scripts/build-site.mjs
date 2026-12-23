@@ -11,7 +11,14 @@ const sources = {
   "/styles.css": { file: "styles.css", type: "text/css; charset=utf-8" },
   "/app.js": { file: "app.js", type: "text/javascript; charset=utf-8" },
   "/team.js": { file: "team.js", type: "text/javascript; charset=utf-8" },
+  "/xiaoling.js": { file: "xiaoling.js", type: "text/javascript; charset=utf-8" },
+  "/xiaoling.css": { file: "xiaoling.css", type: "text/css; charset=utf-8" },
   "/runtime-config.js": { file: "runtime-config.js", type: "text/javascript; charset=utf-8" },
+  "/assets/dongbo-erp-mark.png": {
+    file: "assets/dongbo-erp-mark.png",
+    type: "image/png",
+    encoding: "base64",
+  },
   "/assets/og-dongbo-crossborder.png": {
     file: "assets/og-dongbo-crossborder.png",
     type: "image/png",

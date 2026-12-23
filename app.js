@@ -520,7 +520,8 @@ function restoreUiPreferences() {
   if (!TEAM_MODE) return;
   try {
     const saved = JSON.parse(localStorage.getItem(UI_STORAGE_KEY) || '{}');
-    if (saved.ui && ['products', 'selection', 'warehouse', 'competitors'].includes(saved.ui.module)) state.ui.module = saved.ui.module;
+    if (saved.ui && ['products', 'selection', 'warehouse', 'competitors', 'xiaoling'].includes(saved.ui.module)) state.ui.module = saved.ui.module;
+    if (location.hash.startsWith('#xiaoling') && xlDesk) state.ui.module = 'xiaoling';
     if (saved.ui && ['purchase', 'inventory', 'transfers', 'replenishment', 'orders'].includes(saved.ui.warehouseTab)) state.ui.warehouseTab = saved.ui.warehouseTab;
     if (saved.ui && saved.ui.warehouseId) state.ui.warehouseId = saved.ui.warehouseId;
     if (saved.ui && ['products', 'snapshots', 'trends', 'alerts'].includes(saved.ui.competitorTab)) state.ui.competitorTab = saved.ui.competitorTab;
@@ -957,6 +958,7 @@ function renderMigrationPreview(preview) {
 }
 
 function renderRuntimeState() {
+  if (xlDesk) xlDesk.sync(teamAuthenticated(), state.ui.module === 'xiaoling');
   const button = $('#runtimeStateButton');
   const banner = $('#connectionBanner');
   if (!button || !banner) return;
@@ -1394,7 +1396,7 @@ function statusPill(label, className) {
   return '<span class="status-pill ' + escapeHtml(className) + '">' + escapeHtml(label) + '</span>';
 }
 function rowButton(action, id, label, className) {
-  const readOnlyActions = ['edit-product', 'open-warehouse', 'view-movements'];
+  const readOnlyActions = ['edit-product', 'open-warehouse', 'view-movements', 'xl-product'];
   const writeAction = !readOnlyActions.includes(action);
   const disabled = writeAction && TEAM_MODE && !teamWriteAuthorized();
   return '<button class="row-action ' + (className || '') + '" data-action="' + action + '" data-id="' + escapeHtml(id) + '"' +
@@ -1406,6 +1408,7 @@ function setRoute(module, subtab) {
   if (module === 'warehouse' && subtab) state.ui.warehouseTab = subtab;
   if (module === 'competitors' && subtab) state.ui.competitorTab = subtab;
   let route = '#' + module;
+  if (module === 'xiaoling') route += '/' + (subtab || 'chat');
   if (module === 'products' && productFilter !== 'all') route += '/' + productFilter;
   if (module === 'warehouse') {
     route += '/' + state.ui.warehouseTab;
@@ -1424,6 +1427,7 @@ function setRoute(module, subtab) {
 }
 function applyHashRoute() {
   const parts = location.hash.replace(/^#/, '').split('/');
+  if (xlDesk && parts[0] === 'xiaoling') state.ui.module = 'xiaoling';
   if (['products', 'selection', 'warehouse', 'competitors'].includes(parts[0])) state.ui.module = parts[0];
   if (parts[0] === 'products') productFilter = ['own', 'direct', 'indirect', 'inactive'].includes(parts[1]) ? parts[1] : 'all';
   if (parts[0] === 'warehouse' && ['purchase', 'inventory', 'transfers', 'replenishment', 'orders'].includes(parts[1])) {
@@ -1583,6 +1587,7 @@ function renderProducts() {
     const transit = product.kind === 'own' ? purchaseTransitFor(product.id) : 0;
     const available = product.kind === 'own' ? availableFor(product.id) : 0;
     let actions = teamCapabilityAllowed('catalog') ? rowButton('edit-product', product.id, product.status === 'draft' ? '继续完善' : '编辑', 'primary') : '';
+    if (xlDesk && xlDesk.canDraft(product)) actions += rowButton('xl-product', product.id, '小灵写文案');
     if (product.kind === 'own' && product.status === 'active' && !product.needsReview) actions += rowButton('open-warehouse', product.id, '看库存');
     if (teamCapabilityAllowed('catalog') && product.kind === 'own' && product.status === 'active' && !product.needsReview && !product.monitoringEnabled) actions += rowButton('add-own-monitoring', product.id, '加入竞品监控');
     if (teamCapabilityAllowed('competitor') && product.status === 'active' && (product.kind !== 'own' || product.monitoringEnabled)) actions += rowButton('add-snapshot', product.id, '更新销量');
@@ -3704,6 +3709,7 @@ async function handleSnapshotSubmit(event) {
 }
 
 async function handleAction(action, id) {
+  if (action === 'xl-product' && xlDesk) return xlDesk.openSku(productById(id));
   if (action === 'edit-warehouse') return openWarehouseEditor(id);
   if (action === 'archive-warehouse' || action === 'activate-warehouse') {
     const active = action === 'activate-warehouse';
@@ -4710,6 +4716,11 @@ function bindEvents() {
     if (teamAuthenticated()) refreshTeamState('网络已恢复，团队数据已重新同步。');
   });
 }
+
+const xlDesk = teamGateway && globalThis.createXiaolingDesk ? globalThis.createXiaolingDesk({
+  gateway: teamGateway, products: () => state.products, navigate: setRoute, refreshRows: renderProducts,
+  escape: escapeHtml, toast: showToast, onSessionError: handleTeamError
+}) : null;
 
 applyHashRoute();
 bindEvents();

@@ -1,0 +1,68 @@
+/* Use the ERP shell, including its mobile navigation drawer. */
+body:has(#xlNav.active) #xlSide { display: block; }
+.row-actions:has([data-action="xl-product"]) { flex-wrap: wrap; }
+[data-action="xl-product"] { color: var(--teal-dark); background: var(--teal-soft); }
+#xlDesk { min-width: 0; overflow-wrap: anywhere; }
+.xl-heading, .xl-actions, .xl-between, .xl-member {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+}
+.xl-heading, .xl-between { justify-content: space-between; }
+.xl-heading { margin-bottom: 20px; }
+.xl-heading h1 { margin: 0; font-size: 25px; }
+.xl-heading .eyebrow { margin-bottom: 5px; }
+#xlSkill { width: auto; max-width: min(51vw, 300px); }
+.xl-grid { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); align-items: start; gap: 18px; }
+.xl-library { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); }
+.xl-card {
+  min-width: 0; background: white; border: 1px solid var(--line); border-radius: 14px;
+  padding: clamp(16px, 2vw, 26px); box-shadow: var(--shadow);
+}
+.xl-card h2, .xl-card h3 { margin: 0; color: var(--ink); line-height: 1.5; }
+.xl-card h2 { font-size: 17px; }
+.xl-card h3 { font-size: 15px; }
+.xl-card > h3 { margin-top: 24px; }
+.xl-badge { padding: 4px 10px; border-radius: 6px; background: var(--teal-soft); color: var(--teal-dark); font-size: 12px; }
+.xl-card label { display: grid; gap: 7px; margin: 16px 0; font-size: 13px; font-weight: 650; color: var(--ink); }
+#xlDesk :is(select, input, textarea) {
+  min-width: 0; max-width: 100%; min-height: 40px; padding: 9px 11px;
+  background: white; color: var(--ink); border: 1px solid #cedae5; border-radius: 8px;
+  font-family: inherit; font-size: 14px; font-weight: 400; line-height: 1.6;
+}
+#xlDesk textarea { resize: vertical; min-height: 112px; }
+#xlDesk :is(select, input, textarea):focus { outline: 3px solid #e1f4f3; border-color: var(--teal); }
+.xl-empty { padding: 44px 14px; text-align: center; }
+.xl-empty strong { font-size: 16px; }
+.xl-empty p, .xl-card p, .xl-card li { font-size: 13px; line-height: 1.75; color: var(--muted); margin: 10px 0 16px; }
+.xl-empty p { max-width: 32em; margin-inline: auto; }
+.xl-preview pre {
+  margin: 16px 0; padding: 16px; border-radius: 10px; border: 1px solid var(--line); background: #f7fafc;
+  font: inherit; line-height: 1.8; white-space: pre-wrap; max-height: 50vh; overflow: auto;
+}
+.xl-preview ul { margin-bottom: 0; padding: 0; list-style: none; }
+.xl-preview li { margin-bottom: 4px; }
+.xl-preview .xl-warning { background: var(--amber-soft); color: #82500d; padding: 10px 14px; border-radius: 8px; }
+.xl-search { margin: 18px 0; }
+.xl-search input, .xl-member strong { flex: 1; min-width: 0; }
+.xl-entry, .xl-member { padding: 16px 0; border-top: 1px solid var(--line); }
+.xl-card > h2 + .xl-entry { margin-top: 18px; }
+.xl-entry .xl-body { white-space: pre-wrap; color: var(--ink); margin-bottom: 4px; }
+.xl-entry .button, .xl-member .button { min-height: 34px; padding: 6px 12px; font-size: 13px; }
+.xl-pagination { margin-top: 12px; justify-content: center; color: var(--muted); font-size: 12px; }
+@media (min-width: 901px) and (max-width: 1440px) {
+  body:has(#xlNav:not([hidden])) .primary-nav-item { min-width: auto; padding-inline: 9px; gap: 5px; white-space: nowrap; }
+}
+@media (min-width: 901px) and (max-width: 1150px) {
+  body:has(#xlNav:not([hidden])) .global-search { display: none; }
+}
+@media (max-width: 1060px) {
+  .xl-grid { grid-template-columns: minmax(0, 1fr); }
+  .xl-library #xlEditor { grid-row: 1; }
+}
+@media (max-width: 620px) {
+  .xl-heading { align-items: start; }
+  .xl-heading h1 { font-size: 22px; }
+  .xl-actions { gap: 8px; }
+  .xl-card .button { padding-inline: 11px; }
+  .xl-member strong { flex-basis: 100%; }
+  .xl-empty { padding: 28px 4px; }
+}

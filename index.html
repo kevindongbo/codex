@@ -21,6 +21,7 @@
   <meta name="twitter:image" content="https://dongbokeji.com/assets/dongbo-erp-mark.png" />
   <title>东铂跨境 · 跨境电商运营管理系统</title>
   <link rel="stylesheet" href="styles.css?v=20260723-competitor-monitoring-1" />
+  <link rel="stylesheet" href="xiaoling.css?v=20261224-1" />
 </head>
 <body>
   <header class="app-header">
@@ -32,6 +33,7 @@
     <nav class="primary-nav" aria-label="主导航">
       <button class="primary-nav-item active" data-module="products"><span>商品中心</span><b id="navProductCount">0</b></button>
       <button class="primary-nav-item" data-module="selection"><span>智能选品</span><b>AI</b></button>
+      <button class="primary-nav-item" data-module="xiaoling" id="xlNav" hidden><span>小灵工作台</span></button>
       <button class="primary-nav-item" data-module="warehouse"><span>仓配中心</span><b id="navWarehouseCount">0</b></button>
       <button class="primary-nav-item" data-module="competitors"><span>竞品监控</span><b id="navAlertCount">0</b></button>
     </nav>
@@ -67,6 +69,7 @@
         </nav>
       </section>
 
+      <section class="sidebar-module" data-sidebar-module="xiaoling" id="xlSide" hidden></section>
       <section class="sidebar-module" data-sidebar-module="selection">
         <div class="sidebar-heading"><span>智能选品</span><small>市场机会分析</small></div>
         <nav class="sidebar-nav" aria-label="智能选品功能">
@@ -172,6 +175,9 @@
       </section>
     </section>
 
+    <section class="module-page" id="module-xiaoling" data-module-page="xiaoling" hidden>
+      <div id="xlDesk"></div>
+    </section>
     <section class="module-page" id="module-selection" data-module-page="selection" hidden>
       <div class="page-heading">
         <div>
@@ -831,6 +837,7 @@
 
   <script src="runtime-config.js"></script>
   <script src="team.js?v=20260723-purchase-create-1"></script>
-  <script src="app.js?v=20260723-purchase-create-1"></script>
+  <script src="xiaoling.js?v=20261224-1"></script>
+  <script src="app.js?v=20261224-xiaoling-1"></script>
 </body>
 </html>
