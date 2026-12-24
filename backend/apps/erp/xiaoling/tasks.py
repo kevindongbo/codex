@@ -142,7 +142,7 @@ def validate_run(data):
     else:
         data.pop("options", None)
     if code == "video-prompt":
-        briefs.validate_shots(data["input"], data["options"])
+        briefs.validate_shots(data["input"], data["options"], selected=bool(data.get("handoff_id")))
     if code == "creator-ops":
         if not data["input"]:
             raise serializers.ValidationError("请填写合作问题或脱敏后的来信")

@@ -11,7 +11,7 @@ from rest_framework.views import APIView
 
 from ..models import Membership
 from ..permissions import is_owner, request_organization
-from . import billing, briefs, responses, services, tasks, versions
+from . import billing, briefs, handoffs, responses, services, tasks, versions
 from . import serializers as inputs
 from .models import Agent, KnowledgeBase, KnowledgeItem, ModelCall, Skill, SkillGrant, SkillRun
 
@@ -299,6 +299,31 @@ class Reconcile(Workspace):
         return Response(billing.report(skill))
 
 
+class Handoffs(Workspace):
+    @transaction.atomic
+    def post(self, request):
+        data = read(inputs.Selection, request)
+        target = self.access(data["target"], lock=True)
+        return Response(handoffs.preview(target, self.member, data), status=201)
+
+
+class CancelHandoff(Workspace):
+    @transaction.atomic
+    def delete(self, request, pk):
+        ticket = handoffs.find(pk, self.member, lock=True)
+        if ticket.confirmed_at:
+            raise services.Conflict("交接已确认，请清空目标工作区")
+        ticket.delete()
+        return Response(status=204)
+
+
+class ConfirmHandoff(Workspace):
+    @transaction.atomic
+    def post(self, request, pk):
+        data = read(inputs.ConfirmHandoff, request)
+        return Response(handoffs.confirm(pk, self.member, data["payload"]))
+
+
 class Preview(Workspace):
     @transaction.atomic
     def post(self, request):
@@ -306,6 +331,7 @@ class Preview(Workspace):
         skill = self.access(data["skill"], lock=True)
         if SkillRun.objects.filter(member=self.member, request_id=data["request_id"]).exists():
             raise services.Conflict("该请求已有记录，请到个人历史查看")
+        handoffs.require_current(skill, self.member, data)
         return Response(billing.preview(skill, self.member, data)[2])
 
 
@@ -313,13 +339,19 @@ class Runs(Workspace):
     def get(self, request):
         skill = self.access(request.query_params.get("skill", ""))
         rows = skill.runs.filter(member=self.member, deleted=False).select_related("call__log")
-        return page(request, rows, lambda row: {
-            "id": row.pk, "input": row.payload["input"][:100], "sku_id": row.payload["sku_id"],
-            "mode": row.payload["mode"], "request_id": row.request_id,
-            "usage": billing.usage_for(row.call) if row.payload["mode"] == "chat" else None,
-            "status": row.call.log.status if row.payload["mode"] == "chat" else "completed",
-            "created_at": row.created_at, "adopted": row.adopted,
-        })
+
+        def summary(row):
+            current = handoffs.valid(skill, self.member, row.payload)
+            chat = row.payload["mode"] == "chat"
+            status = row.call.log.status if chat else "completed"
+            return {
+                "id": row.pk, "input": row.payload["input"][:100] if current else "交接已失效",
+                "sku_id": row.payload["sku_id"] if current else None, "skill_version": row.skill_version,
+                "mode": row.payload["mode"], "request_id": row.request_id,
+                "usage": billing.usage_for(row.call) if chat else None,
+                "status": status if current else "outdated", "created_at": row.created_at, "adopted": row.adopted,
+            }
+        return page(request, rows, summary)
 
     def post(self, request):
         data = read(inputs.SubmitInput, request)
@@ -334,6 +366,7 @@ class Runs(Workspace):
                     raise services.Conflict("请求编号已使用，请重新生成")
                 return Response(billing.result_for(existing))
 
+            handoffs.require_current(skill, self.member, data)
             if data["mode"] == "chat":
                 binding, body, info, period, held = billing.preview(skill, self.member, data)
                 if data["preview_id"] != info["preview_id"]:
@@ -346,7 +379,7 @@ class Runs(Workspace):
                 citations=citations, kb_revision=skill.library.revision, skill_version=skill.version,
             )
             if data["mode"] == "prompt":
-                return Response(services.run_result(run), status=201)
+                return Response(billing.result_for(run), status=201)
             call = billing.reserve(run, binding, period, held)
 
         # Commit the pending record before I/O. Never retry a request with unknown outcome.
@@ -368,6 +401,7 @@ class Runs(Workspace):
         if call.log.status == "pending":
             binding = getattr(call.skill, "binding", None)
             if (not allowed or not billing.available(binding) or binding.version != call.binding_version
+                    or not handoffs.valid(call.skill, member, data, lock=True)
                     or not billing.still_current(call.skill, member, binding, data)):
                 outcome = responses.Outcome("changed", outcome.usage, attempted=outcome.attempted)
             billing.settle(call, outcome, latency)

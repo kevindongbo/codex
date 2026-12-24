@@ -47,7 +47,7 @@ def current_items(skill, day):
     )
 
 
-def search(skill, data, day=None):
+def product_fields(skill, data):
     sku_id = data["sku_id"]
     product = {}
     if sku_id is not None:
@@ -58,6 +58,12 @@ def search(skill, data, day=None):
                 value = sku.attributes.get(key)
                 if isinstance(value, (str, int, float)):
                     product[key] = str(value)[:80]
+    return product
+
+
+def search(skill, data, day=None):
+    sku_id = data["sku_id"]
+    product = product_fields(skill, data)
     options = data.get("options", {})
     extra = [options.get(k, "") for k in ("scene", "audience", "constraints", "goal", "tool")]
     if "stage" in options:

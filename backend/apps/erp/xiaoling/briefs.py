@@ -49,7 +49,7 @@ _SHOT = re.compile(
 )
 
 
-def validate_shots(text, options):
+def validate_shots(text, options, *, selected=False):
     previous = Decimal(0)
     ids = set()
     timeline = []
@@ -63,11 +63,13 @@ def validate_shots(text, options):
             raise ValidationError(f"第 {number} 行镜号无效或重复")
         ids.add(shot)
         start, end = Decimal(match["start"]), Decimal(match["end"])
-        if start != previous or end <= start:
+        if selected and (not match["id"] or start < previous or end > options["duration_seconds"] or end <= start):
+            raise ValidationError("交接分镜必须带原镜号，按原时码排列且不超出总时长")
+        if not selected and (start != previous or end <= start):
             raise ValidationError(f"第 {number} 行时间有重叠或空档，请从 {previous} 秒开始并检查结束时间")
         previous = end
         timeline.append((shot, start, end))
-    if not ids or previous != options["duration_seconds"]:
+    if not ids or (not selected and previous != options["duration_seconds"]):
         raise ValidationError("分镜需从 0 秒连续到所填总时长，请核对最后一镜")
     if "focus_shot" in options and options["focus_shot"] not in ids:
         raise ValidationError("指定的重做镜号不在分镜中")
@@ -157,7 +159,10 @@ def build(data, day):
     task = data["task"]
     options = data.get("options", {})
     if task in ("script", "shot_prompts"):
-        return _video(options, task == "shot_prompts")
+        result = _video(options, task == "shot_prompts")
+        if data.get("handoff_id"):
+            result.lines.append("仅处理本次交接的镜头，保留原镜号与时码，不补齐其余时段。")
+        return result
     if task == "creator_reply":
         return _creator(data["input"], options, day)
     return Brief()

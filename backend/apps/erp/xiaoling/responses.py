@@ -152,7 +152,7 @@ def valid_answer(answer, data, count):
         if not timeline:
             return False
         if task == "shot_prompts":
-            original = briefs.validate_shots(data["input"], options)
+            original = briefs.validate_shots(data["input"], options, selected=bool(data.get("handoff_id")))
             return timeline == [row for row in original if not options.get("focus_shot") or row[0] == options["focus_shot"]]
         previous = 0
         for index, (number, start, end) in enumerate(timeline, 1):

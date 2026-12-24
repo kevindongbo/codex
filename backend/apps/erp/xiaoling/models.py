@@ -113,6 +113,16 @@ class SkillRun(TimeStampedModel):
         ]
 
 
+class Handoff(TimeStampedModel):
+    """No copy of the source prompt, answer or transferred text in the preview table."""
+    source = models.ForeignKey(SkillRun, on_delete=models.CASCADE, related_name="handoffs")
+    target = models.ForeignKey(Skill, on_delete=models.CASCADE, related_name="incoming")
+    scope_digest = models.CharField(max_length=64)
+    preview_digest = models.CharField(max_length=64)
+    material_digest = models.CharField(max_length=64)
+    confirmed_at = models.DateTimeField(null=True)
+
+
 class SkillEvent(TimeStampedModel):
     skill = models.ForeignKey(Skill, on_delete=models.CASCADE, related_name="events")
     actor = models.ForeignKey(Membership, null=True, on_delete=models.SET_NULL)

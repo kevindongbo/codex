@@ -83,6 +83,7 @@ class Query(StrictInput):
 
 
 class RunInput(Query):
+    handoff_id = serializers.UUIDField(required=False)
     request_id = serializers.RegexField(r"^[a-zA-Z0-9_-]{1,80}$")
     skill = serializers.SlugField(max_length=60)
     task = serializers.SlugField(max_length=60)
@@ -98,6 +99,20 @@ class RunInput(Query):
         if data["skill"] != "video-prompt" and len(data["input"]) > 2000:
             raise serializers.ValidationError("任务材料最多 2000 字")
         return validate_run(data)
+
+
+class Selection(StrictInput):
+    source_id = serializers.UUIDField()
+    target = serializers.ChoiceField(choices=("video-prompt", "copywriting", "creator-ops"))
+    shots = serializers.ListField(child=serializers.IntegerField(min_value=1, max_value=999),
+                                  max_length=999, default=list)
+    manual = serializers.CharField(max_length=12000, allow_blank=True, default="")
+    include_product = serializers.BooleanField(default=False)
+    include_constraints = serializers.BooleanField(default=False)
+
+
+class ConfirmHandoff(StrictInput):
+    payload = serializers.DictField()
 
 
 class PreviewInput(RunInput):

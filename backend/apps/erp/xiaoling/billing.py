@@ -10,7 +10,7 @@ from django.utils import timezone
 from rest_framework.exceptions import APIException, ValidationError
 
 from ..models import AIInvocationLog, AIProviderConfig
-from . import briefs, responses, services
+from . import briefs, handoffs, responses, services
 from .models import ModelBinding, ModelCall
 
 NANO = 1_000_000_000
@@ -124,7 +124,7 @@ def material(skill, member, binding, data, day):
     serialized = json.dumps(body, sort_keys=True, ensure_ascii=False).encode("utf-8")
     scope = [str(member.pk), str(skill.pk), data["request_id"], str(binding.pk), binding.version,
              skill.version, skill.agent.version, skill.library.revision, str(day), citations,
-             str(data["sku_id"]), str(data["product_id"])]
+             str(data["sku_id"]), str(data["product_id"]), str(data.get("handoff_id"))]
     digest = hashlib.sha256(json.dumps(scope, sort_keys=True).encode() + serialized).hexdigest()
     return digest, body, citations, len(serialized)
 
@@ -219,6 +219,12 @@ def usage_for(call):
 
 def result_for(run):
     result = services.run_result(run)
+    if run.payload.get("handoff_id"):
+        if handoffs.valid(run.skill, run.member, run.payload):
+            result["handoff_id"] = run.payload["handoff_id"]
+        else:
+            result.update(status="outdated", input="", prompt="", options={}, sku_id=None, product_id=None,
+                          citations=[], warnings=[handoffs.EXPIRED], missing_fields=[])
     if run.payload.get("mode") != "chat":
         return result
     call = run.call
