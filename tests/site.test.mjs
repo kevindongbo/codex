@@ -42,7 +42,7 @@ test("loads the gated Xiaoling entry and serves both assets in the worker and te
   for (const [file, type] of [
     ["xiaoling.js", "text/javascript"], ["xiaoling.css", "text/css"], ["assets/dongbo-erp-mark.png", "image/png"]
   ]) {
-    const response = await fetchPath("/" + file + "?v=20261224-1");
+    const response = await fetchPath("/" + file + "?v=20261224-2a");
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("content-type").split(";")[0], type);
     assert.ok(compose.includes("./" + file + ":/srv/www/" + file + ":ro"));
@@ -54,8 +54,8 @@ test("versions browser assets so production never mixes new markup with cached s
   assert.match(html, /styles\.css\?v=20260723-competitor-monitoring-1/);
   assert.match(html, /team\.js\?v=20260723-purchase-create-1/);
   assert.match(html, /app\.js\?v=20261224-xiaoling-1/);
-  assert.match(html, /xiaoling\.js\?v=20261224-1/);
-  assert.match(html, /xiaoling\.css\?v=20261224-1/);
+  assert.match(html, /xiaoling\.js\?v=20261224-2a/);
+  assert.match(html, /xiaoling\.css\?v=20261224-2a/);
   assert.match(html, /for="productImageFile">从电脑选择<\/label>/);
   assert.match(html, /id="productImageStatus" aria-live="polite"/);
 });

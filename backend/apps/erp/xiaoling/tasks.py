@@ -19,8 +19,8 @@ class VideoOptions(StrictInput):
     aspect_ratio = serializers.ChoiceField(
         label="画幅", choices=("9:16", "16:9", "1:1", "4:5"), default="9:16",
     )
-    voiceover = serializers.ChoiceField(label="口播", choices=briefs.VOICES, default="ms-MY")
-    subtitles = serializers.ChoiceField(label="字幕", choices=briefs.SUBTITLES, default="none")
+    voiceover = serializers.ChoiceField(label="口播", choices=tuple(briefs.VOICES.items()), default="ms-MY")
+    subtitles = serializers.ChoiceField(label="字幕", choices=tuple(briefs.SUBTITLES.items()), default="none")
 
 
 class ScriptOptions(VideoOptions):
@@ -39,7 +39,7 @@ class ShotOptions(VideoOptions):
     focus_shot = serializers.IntegerField(label="仅重做镜号", min_value=1, max_value=999, required=False)
     tool = serializers.CharField(label="目标工具", max_length=100, allow_blank=True, default="")
     negative_mode = serializers.ChoiceField(
-        label="负面提示词", choices={"separate": "独立列出", "merged": "并入约束段"}, default="separate",
+        label="负面提示词", choices=(("separate", "独立列出"), ("merged", "并入约束段")), default="separate",
     )
     references = serializers.CharField(
         label="参考素材与用途", max_length=500, allow_blank=True, default="", help_text="仅描述拟用素材，未上传图片",
@@ -47,7 +47,7 @@ class ShotOptions(VideoOptions):
 
 
 class CreatorOptions(StrictInput):
-    stage = serializers.ChoiceField(label="合作阶段", choices=briefs.STAGES, initial="reply")
+    stage = serializers.ChoiceField(label="合作阶段", choices=tuple(briefs.STAGES.items()), initial="reply")
     goal = serializers.CharField(
         label="跟进目标", max_length=240, allow_blank=True, default="", help_text="例如，询问偏好的款式与颜色",
     )
@@ -56,7 +56,7 @@ class CreatorOptions(StrictInput):
         max_value=Decimal("100"), required=False, coerce_to_string=True,
     )
     commission_until = serializers.DateField(label="佣金有效至", required=False)
-    sample_policy = serializers.ChoiceField(label="已核实样品条件", choices=briefs.SAMPLES, default="unknown")
+    sample_policy = serializers.ChoiceField(label="已核实样品条件", choices=tuple(briefs.SAMPLES.items()), default="unknown")
     sample_until = serializers.DateField(label="样品条件有效至", required=False)
 
 

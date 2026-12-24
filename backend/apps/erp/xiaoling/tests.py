@@ -185,6 +185,38 @@ class XiaolingTests(TestCase):
     def enable(self, code):
         return self.send("skills/", {"code": code}, 201)
 
+    def test_phase_one_request_id_and_history_remain_compatible(self):
+        legacy = {
+            "skill": "copywriting", "mode": "prompt", "task": "product_title", "request_id": "legacy-1",
+            "input": "帆布包", "sku_id": None, "product_id": None, "market": "MY", "language": "ms-MY",
+            "attachment_ids": [],
+        }
+        skill = Agent.objects.get(code="copywriting").skill
+        old = SkillRun.objects.create(
+            skill=skill, member=Membership.objects.get(organization=self.org, user=self.owner), request_id="legacy-1",
+            payload=legacy, prompt="已存的标题指令", kb_revision=0, skill_version=1,
+        )
+        self.enable("short-video")
+        result = self.send(f"runs/{old.pk}/")
+        self.assertEqual(result["options"], {})
+        self.assertEqual(result["prompt"], "已存的标题指令")
+        self.assertEqual(self.run_prompt(200, request_id="legacy-1", options={})["id"], str(old.pk))
+        self.assertEqual(SkillRun.objects.count(), 1)
+
+    def test_old_editor_cannot_accidentally_remove_expiry(self):
+        item = self.add("旧条件", valid_until="2001-01-01")
+        path = "items/" + item["id"] + "/"
+        edited = self.send(path, {
+            "title": "帆布包", "body": "原编辑器保存", "version": 1, "publish": True,
+        }, method="patch")
+        self.assertEqual(edited["valid_until"], "2001-01-01")
+        self.assertTrue(edited["expired"])
+        self.assertEqual(self.run_prompt()["citations"], [])
+        self.send(path, {
+            "title": "帆布包", "body": "无期限的新规则", "version": 2, "publish": True, "valid_until": None,
+        }, method="patch")
+        self.assertIn("无期限的新规则", self.run_prompt()["prompt"])
+
     def test_owner_enables_builtins_separately_and_preserves_custom_roles(self):
         default = self.send("skills/")
         self.assertSetEqual({r["code"] for r in default["available"]}, {"short-video", "creator-ops", "video-prompt"})
@@ -197,6 +229,8 @@ class XiaolingTests(TestCase):
         role = self.enable("short-video")
         self.assertEqual(role["task"], "script")
         self.assertIn("scene", {field["name"] for field in role["option_fields"]})
+        voice = next(field for field in role["option_fields"] if field["name"] == "voiceover")
+        self.assertEqual(dict(voice["choices"])["ms-MY"], "自然马来语口播")
         self.assertNotIn("instruction", role)
         self.send("skills/", {"code": "short-video"}, 409)
         self.send("skills/short-video/", {"enabled": False, "version": 1}, method="patch")

@@ -55,6 +55,7 @@ const errors = [];
 page.on('pageerror', err => errors.push(err.message));
 page.on('dialog', dialog => dialog.accept());
 let member = false;
+let expectedBadTimeline = false;
 try {
   const ids = await read();
   const origin = 'http://127.0.0.1:8198';
@@ -69,14 +70,21 @@ try {
       backend.stdin.write(JSON.stringify({member, method: req.method(), org: req.headers()['x-organization-id'],
         path: url.pathname + url.search, body: req.postData()}) + '\n');
       const result = await read();
-      if (result.status >= 400) errors.push([url.pathname, result.status, result.body.slice(0, 160)]);
+      const expectedFailure = expectedBadTimeline && url.pathname === '/api/xiaoling/runs/' && result.status === 400;
+      if (result.status >= 400 && !expectedFailure) errors.push([url.pathname, result.status, result.body.slice(0, 160)]);
       return route.fulfill({...result, contentType: 'application/json'});
     }
     const asset = await worker.fetch(new Request(req.url()));
     return route.fulfill({status: asset.status, body: Buffer.from(await asset.arrayBuffer()),
       contentType: asset.headers.get('content-type')});
   });
-  await page.addInitScript(() => { window.DONGBO_CONFIG = {mode: 'team', apiBase: '/api'}; });
+  await page.addInitScript(() => {
+    window.DONGBO_CONFIG = {mode: 'team', apiBase: '/api'};
+    // Assert the copy action without touching the machine's clipboard.
+    Object.defineProperty(navigator, 'clipboard', {
+      value: {writeText: async text => { window.copiedPrompt = text; }}
+    });
+  });
   const login = async asMember => {
     member = asMember;
     await page.evaluate(({ids, asMember}) => {
@@ -99,7 +107,9 @@ try {
   await page.goto(origin);
   await login(false);
   await page.click('#xlNav');
-  await click('start');
+  await page.waitForSelector('.xl-catalog');
+  assert.equal(await page.locator('.xl-catalog [data-xl=start]').count(), 4);
+  await page.click('[data-xl=start][data-value=copywriting]');
   await page.waitForSelector('#xlCompose');
   await go('knowledge');
   await page.fill('#xlEditor [name=title]', '帆布包');
@@ -114,7 +124,7 @@ try {
   assert.equal(await page.inputValue('#xlEditor [name=scope]'), ids.sku);
   await page.fill('#xlEditor [name=body]', '仅供测试的知识点 青叶七号');
   await page.click('#xlEditor button[type=submit]:not([value])');
-  await waitText('新草稿 · 旧版生效中');
+  await waitText('新草稿 · 已有发布版');
   await click('publish');
   await waitText('已发布');
   await page.click('[data-module=products]');
@@ -169,6 +179,98 @@ try {
   await waitText('暂无匹配知识');
   await page.selectOption('#xlSkill', 'copywriting');
   await waitText('已发布');
+  // The owner chooses each role explicitly. No cross-skill history or grants.
+  const activate = async code => {
+    await go('skills');
+    await page.click('[data-xl=start][data-value="' + code + '"]');
+    await page.waitForSelector('#xlCompose');
+    assert.equal(await page.inputValue('#xlSkill'), code);
+    assert.equal(await page.inputValue('#xlCompose textarea'), '');
+    assert.equal(await page.locator('.xl-preview pre').count(), 0);
+  };
+  const option = key => page.locator('#xlCompose [name=' + key + ']');
+  const prompt = async () => page.innerText('.xl-preview pre');
+  await activate('short-video');
+  await option('input').fill('帆布包');
+  await option('scene').fill('早高峰的车站');
+  assert.equal(await option('duration_seconds').inputValue(), '15');
+  assert.equal(await option('voiceover').locator('option:checked').innerText(), '自然马来语口播');
+  await page.selectOption('#xlSku', ids.sku);
+  await submit();
+  assert.match(await prompt(), /0–3秒.*3–12秒.*12–15秒/);
+  assert.doesNotMatch(await prompt(), /青叶七号/);
+  await go('history');
+  await click('review');
+  assert.equal(await option('scene').inputValue(), '早高峰的车站');
+  assert.equal(await page.inputValue('#xlSku'), ids.sku);
+  await page.selectOption('#xlSkill', 'copywriting');
+  await page.waitForSelector('#xlCompose');
+  assert.equal(await option('input').inputValue(), '');
+  assert.equal(await option('scene').count(), 0);
+  assert.equal(await page.inputValue('#xlSku'), ids.sku);
+  assert.equal(await page.locator('.xl-preview pre').count(), 0);
+  await activate('creator-ops');
+  await go('knowledge');
+  await page.fill('#xlEditor [name=title]', 'Nak');
+  await page.fill('#xlEditor [name=body]', '过期测试政策');
+  await page.fill('#xlEditor [name=valid_until]', '2001-02-03');
+  await page.click('#xlEditor [value=publish]');
+  await waitText('已过期');
+  await go('chat');
+  assert.equal(await option('stage').inputValue(), 'reply');
+  await option('input').fill('Nak');
+  await option('sample_policy').selectOption('free');
+  await option('sample_until').fill('2001-02-03');
+  await submit();
+  await waitText('待补充 · 佣金、样品政策');
+  assert.match(await prompt(), /Terima kasih/);
+  assert.doesNotMatch(await prompt(), /免费样品|过期测试政策|%/);
+  await click('copy');
+  await page.waitForFunction(() => Boolean(window.copiedPrompt));
+  assert.equal(await page.evaluate(() => window.copiedPrompt), await prompt());
+  await option('stage').selectOption('invite');
+  assert.equal(await page.locator('.xl-preview pre').count(), 0);
+  await option('input').fill('第一次邀请达人体验帆布包');
+  await option('commission_percent').fill('13.5');
+  await option('sample_until').fill('');
+  await submit();
+  assert.match(await prompt(), /已核实佣金 · 13.50%/);
+  assert.match(await prompt(), /已核实样品政策 · 免费样品/);
+  await activate('video-prompt');
+  await page.setViewportSize({width: 390, height: 844});
+  await option('input').fill('01 | 0–3 | 进门\n02 | 4–15 | 帆布包落在桌上');
+  await option('constraints').fill('外袋数量不变');
+  await option('focus_shot').fill('2');
+  await checkWidth();
+  expectedBadTimeline = true;
+  await submit();
+  await page.waitForSelector('#xlProblem:not([hidden])');
+  assert.match(await page.innerText('#xlProblem'), /重叠或空档/);
+  expectedBadTimeline = false;
+  assert.equal(await option('focus_shot').inputValue(), '2');
+  const shots = '01 | 0–3 | 进门\n02 | 3–15 | 帆布包落在桌上';
+  await option('input').fill(shots);
+  await option('negative_mode').selectOption('merged');
+  await submit();
+  assert.ok((await prompt()).includes(shots));
+  assert.match(await prompt(), /仅重做第 2 镜/);
+  assert.match(await prompt(), /保留马来语口播，画面不叠加字幕/);
+  await checkWidth();
+  await page.setViewportSize({width: 1440, height: 930});
+  await go('history');
+  await click('review');
+  assert.equal(await option('negative_mode').inputValue(), 'merged');
+  assert.equal(await option('input').inputValue(), shots);
+  assert.equal(await option('focus_shot').inputValue(), '2');
+  await go('skills');
+  await page.waitForSelector('#xlCreate');
+  assert.equal(await page.locator('[data-xl=start]').count(), 0);
+  await click('toggle');
+  await waitText('已停用');
+  await page.selectOption('#xlSkill', 'copywriting');
+  await waitText('已启用');
+  await go('knowledge');
+  await waitText('已发布');
   await login(true);
   await page.waitForSelector('#xlCompose');
   assert.equal(await page.locator('#xlSide [data-value=knowledge], #xlSide [data-value=skills]').count(), 0);
@@ -176,9 +278,12 @@ try {
   assert.doesNotMatch(await page.innerText('#xlDesk'), /青叶七号|测试助手/);
   await go('history');
   await waitText('还没有指令');
+  assert.equal(await page.locator('#xlSkill option').count(), 1);
+  assert.equal(await page.locator('.xl-catalog, #xlDesk [data-value=skills]').count(), 0);
+  assert.doesNotMatch(await page.innerText('#xlDesk'), /进门|独立标记|早高峰|过期测试政策/);
   assert.doesNotMatch(await page.evaluate(() => JSON.stringify(localStorage)), /青叶七号|帆布包通勤/);
   assert.deepEqual(errors, []);
-  console.log('PASS SKU, knowledge lifecycle, citations, replay, scoped grants, session isolation and viewport checks');
+  console.log('PASS four skills, SKU, knowledge lifecycle, creator expiry, shot timing, replay, grants, session isolation and responsive layouts');
 } catch (err) {
   console.error(errors, await page.locator('#toast').textContent({timeout: 500}).catch(() => ''));
   throw err;

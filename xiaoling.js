@@ -14,7 +14,7 @@
     const tabs = {chat: '生成指令', knowledge: '知识库', history: '个人历史', skills: '智能体管理'};
     const access = {none: '未授权', use: '使用', edit: '维护草稿', publish: '发布与撤回', owner: '主账号'};
     let account = '', active = false, tab = '', epoch = 0, busy = false;
-    let skills = [], owner = false, code = '', sku = '', input = '', result = null;
+    let skills = [], catalog = [], options = {}, owner = false, code = '', sku = '', input = '', result = null;
     let rows = [], page = 1, trash = false, query = '', edit = null, requestId = null;
     const skill = () => skills.find(s => s.code === code);
     const editable = () => ['owner', 'publish', 'edit'].includes(skill()?.level);
@@ -41,6 +41,7 @@
 
     function resetTask() {
       sku = input = '';
+      options = {};
       result = edit = requestId = null;
       resetList();
     }
@@ -63,6 +64,7 @@
         owner = busy = false;
         code = tab = '';
         skills = [];
+        catalog = [];
         resetTask();
         side.replaceChildren();
         panel.replaceChildren();
@@ -91,6 +93,7 @@
       const old = skill();
       skills = profile.skills;
       owner = profile.can_manage;
+      catalog = owner ? (profile.available || []) : [];
       nav.hidden = !owner && !skills.length;
       if (!skill() || (!skill().enabled && tab !== 'skills')) {
         const next = skills.find(s => s.enabled) || skills[0];
@@ -120,8 +123,9 @@
       const choices = skills.filter(s => s.enabled || tab === 'skills');
       const select = choices.map(s => option(s.code, s.name + (s.enabled ? '' : ' · 已停用'), code)).join('');
       return `<div class="xl-heading"><div><p class="eyebrow">小灵 AI 工作台 / TikTok MY</p>
-        <h1>${tabs[tab]}</h1></div><div class="xl-actions">
+        <h1>${skills.length ? tabs[tab] : '选择智能体'}</h1></div><div class="xl-actions">
         ${select ? `<select id="xlSkill" aria-label="切换智能体">${select}</select>` : ''}
+        ${tab === 'chat' && owner && select && catalog.length ? button('go', '启用更多智能体', 'skills') : ''}
         ${button('refresh', '刷新')}</div></div>`;
     }
 
@@ -130,6 +134,13 @@
       if (err.status === 403 || err.status === 404) {
         resetTask();
         if (active) panel.innerHTML = empty('当前内容不可用', '请重新检查账号权限和资料状态。', button('refresh', '重新加载'));
+      }
+      const problem = panel.querySelector('#xlProblem');
+      if (problem && err.status === 400) {
+        problem.textContent = err.message || '请检查任务材料与选项';
+        problem.hidden = false;
+        problem.scrollIntoView({block: 'nearest'});
+        return;
       }
       toast(err.message || '操作失败，请重试');
     }
@@ -152,10 +163,8 @@
         if ((tab === 'knowledge' && !editable()) || (tab === 'skills' && !owner)) return navigate('xiaoling', 'chat');
         sidebar();
         if (!skills.length || (!skill()?.enabled && tab !== 'skills')) {
-          panel.innerHTML = heading() + `<section class="xl-card">${!skills.length ?
-            empty('启用标题文案智能体', '主账号启用后可建立专属知识库、生成马来语标题指令，并为成员分配权限。',
-              button('start', '启用标题文案', '', 'primary')) :
-            empty('当前没有已启用的智能体', '进入管理中心启用一个智能体。', button('go', '智能体管理', 'skills'))}</section>`;
+          panel.innerHTML = heading() + catalogCards() + (skills.length ?
+            empty('当前没有已启用的智能体', '进入管理中心重新启用已有智能体。', button('go', '智能体管理', 'skills')) : '');
           return;
         }
         let body;
@@ -171,7 +180,7 @@
         } else if (tab === 'skills') {
           const grants = await api(endpoint('grants/'));
           if (!valid()) return;
-          body = management(grants);
+          body = catalogCards() + management(grants);
         } else {
           body = composer();
         }
@@ -190,6 +199,7 @@
         ${c.source ? ' / ' + e(c.source) : ''}</li>`).join('');
       return `<section class="xl-card xl-preview"><div class="xl-between"><h2>指令预览</h2>
         ${badge('知识库 v' + result.kb_revision)}</div>
+        ${result.missing_fields?.length ? `<p class="xl-warning">待补充 · ${e(result.missing_fields.join('、'))}</p>` : ''}
         ${result.warnings.map(w => `<p class="xl-warning">${e(w)}</p>`).join('')}
         ${result.prompt ? `<pre tabindex="0">${e(result.prompt)}</pre>
           <div class="xl-actions">${button('copy', '复制指令', '', 'primary')}
@@ -197,13 +207,59 @@
         ${sources ? `<h3>本次引用</h3><ul>${sources}</ul>` : ''}</section>`;
     }
 
+    function catalogCards() {
+      if (!owner || !catalog.length) return '';
+      return `<section class="xl-card xl-catalog"><h2>可启用的专业智能体</h2>
+        <p>每个智能体都有独立的知识库和成员权限。启用后仅主账号可用。</p>
+        <div class="xl-roles">${catalog.map(role =>
+          `<article><h3>${e(role.name)}</h3><p>${e(role.summary)}</p>
+            ${button('start', '启用' + role.name, role.code, 'primary')}</article>`
+        ).join('')}</div></section>`;
+    }
+
+    function taskFields() {
+      const fields = skill().option_fields || [];
+      if (!fields.length) return '';
+      const controls = fields.map(field => {
+        const value = String(options[field.name] ?? field.initial ?? '');
+        const attrs = `name="${e(field.name)}" data-xl-option ${field.required ? 'required' : ''}`;
+        let control;
+        if (field.type === 'select') {
+          control = `<select ${attrs}>${field.choices.map(([key, title]) => option(key, title, value)).join('')}</select>`;
+        } else {
+          const limits = field.type === 'number' ?
+            `min="${e(field.min)}" max="${e(field.max)}" step="${e(field.step)}"` :
+            field.maxlength ? `maxlength="${e(field.maxlength)}"` : '';
+          control = `<input type="${e(field.type)}" ${attrs} ${limits} value="${e(value)}" placeholder="${e(field.placeholder)}">`;
+        }
+        const wide = ['constraints', 'references', 'scene', 'audience', 'goal'].includes(field.name);
+        return `<label class="${wide ? 'xl-wide' : ''}">${e(field.label)}${field.required ? ' *' : ''}${control}</label>`;
+      });
+      return `<div class="xl-fields">${controls.join('')}</div>`;
+    }
+
     function composer() {
+      const {name, task} = skill();
+      const config = {
+        product_title: ['商品卖点或原稿', '例如，帆布托特包有两个外袋，通勤时拿钥匙方便。'],
+        script: ['商品卖点或主题', '例如，用通勤路上找钥匙的场景展示帆布包外袋。'],
+        creator_reply: ['合作问题或脱敏来信 *', '例如，Nak'],
+        shot_prompts: ['带时间的分镜 *', '01 | 0-3 | 女主在玄关拿起帆布包\n02 | 3-15 | 镜头跟随她转身出门']
+      };
+      const [label, placeholder] = config[task] || ['任务材料', '填写本次任务需要的事实和限制。'];
+      const shots = task === 'shot_prompts';
+      const creator = task === 'creator_reply';
+      const note = shots ? '每行一镜，按「镜号 | 起止秒数 | 画面动作」填写，从 0 秒连续到总时长。留空重做镜号即处理全部镜头。' :
+        creator ? '请先移除姓名、地址和联系方式。只填本次已核实的合作条件，未知项留空。有效期按马来西亚日期判断。' : '';
       return `<div class="xl-grid"><form class="xl-card" id="xlCompose">
-        <div class="xl-between"><h2>${e(skill().name)}</h2>${badge('指令模式')}</div>
+        <div class="xl-between"><h2>${e(name)}</h2>${badge('指令模式')}</div>
         <label>商品与规格<select id="xlSku" name="sku">${productOptions(sku, '不关联商品，直接填写材料')}</select></label>
-        <label>任务材料<textarea name="input" rows="7" maxlength="2000"
-          placeholder="例如，帆布托特包有两个外袋。突出上班通勤时拿钥匙方便。">${e(input)}</textarea></label>
-        <p>仅组装可复制的提问，不调用模型。复制到外部工具前，请核对引用内容。</p>
+        <label>${label}<textarea name="input" rows="${shots ? 5 : 4}" maxlength="${shots ? 12000 : 2000}"
+          ${shots || creator ? 'required' : ''} placeholder="${e(placeholder)}">${e(input)}</textarea></label>
+        ${note ? `<p class="xl-note">${note}</p>` : ''}
+        ${taskFields()}
+        <p>仅组装可复制的提问，不调用模型。复制前请核对内容。</p>
+        <p id="xlProblem" role="alert" hidden></p>
         <div class="xl-actions"><button class="button primary" type="submit">${result ? '重新生成' : '生成指令'}</button>
         ${button('reset', '清空')}${editable() ? button('go', '管理知识', 'knowledge') : ''}</div>
       </form>${output()}</div>`;
@@ -218,13 +274,15 @@
       const stockCodes = new Map(available().map(p => [p.skuId, p.sku]));
       const cards = rows.map(r => {
         const scope = r.sku_id ? 'SKU · ' + (stockCodes.get(r.sku_id) || '已不可用') : '通用';
-        const state = trash ? '回收站' : r.published ? '已发布' : r.live_version ? '新草稿 · 旧版生效中' : '草稿';
+        const state = trash ? '回收站' : r.published ? (r.expired ? '已过期' : '已发布') :
+          r.live_version ? '新草稿 · 已有发布版' : '草稿';
+        const validity = r.valid_until ? (r.expired ? '已过期 · ' : '有效至 ') + r.valid_until : '';
         const actions = trash ? (publisher() ? button('restore', '恢复为草稿', r.id) : '') :
           button('edit', '编辑', r.id) + (publisher() ? (
             (!r.published ? button('publish', '发布', r.id) : '') +
             (r.live_version ? button('disable', '撤回', r.id) : '') + button('delete', '删除', r.id, 'danger')) : '');
         return `<article class="xl-entry"><div class="xl-between"><h3>${e(r.title)}</h3>${badge(state)}</div>
-          <p class="xl-body">${e(r.body)}</p><p>${e([r.tags, r.source, scope].filter(Boolean).join(' · '))}</p>
+          <p class="xl-body">${e(r.body)}</p><p>${e([r.tags, r.source, scope, validity].filter(Boolean).join(' · '))}</p>
           <div class="xl-actions">${actions}</div></article>`;
       }).join('');
       const item = edit || {};
@@ -243,6 +301,8 @@
           <label>标签<input name="tags" maxlength="240" value="${e(item.tags)}" placeholder="例如，帆布包、通勤"></label>
           <label>来源<input name="source" maxlength="240" value="${e(item.source)}" placeholder="例如，商品规格表"></label>
           <label>适用范围<select name="scope">${productOptions(item.sku_id || '', '本智能体通用')}</select></label>
+          <label>有效至（可选，马来西亚日期）<input type="date" name="valid_until" value="${e(item.valid_until)}"></label>
+          ${skill().task === 'creator_reply' ? '<p class="xl-note">请先移除联系方式。限时条件应填写截止日，过期后不会再被引用。</p>' : ''}
           <div class="xl-actions"><button class="button secondary" type="submit">保存草稿</button>
           ${publisher() ? '<button class="button primary" type="submit" value="publish">保存并发布</button>' : ''}
           ${edit ? button('cancel', '取消') : ''}</div></form>`}</div>`;
@@ -269,7 +329,7 @@
 
     function historyList(list) {
       const records = list.results.map(r => `<article class="xl-entry"><div class="xl-between">
-        <h3>${e(r.input || '所选商品的标题')}</h3>${r.adopted ? badge('已采用') : ''}</div>
+        <h3>${e(r.input || '所选商品 · ' + skill().name)}</h3>${r.adopted ? badge('已采用') : ''}</div>
         <p>${e(date(r.created_at))}</p><div class="xl-actions">
           ${button('review', '查看与重试', r.id)}${button('remove', '删除记录', r.id, 'danger')}</div></article>`).join('');
       return `<section class="xl-card"><h2>${e(skill().name)} · 我的记录</h2>
@@ -303,15 +363,26 @@
         if (form.id === 'xlCompose') {
           input = values.input.trim();
           sku = values.sku;
+          options = Object.fromEntries((skill().option_fields || [])
+            .map(({name}) => [name, values[name]]).filter(([, value]) => value !== ''));
           const chosen = available().find(p => p.skuId === sku);
           if (sku && !chosen) throw new Error('请选择仍在使用的 SKU');
           if (!sku && !input) throw new Error('请填写任务材料或选择商品');
           requestId ||= root.crypto.randomUUID();
           const data = await api('runs/', 'POST', {
-            request_id: requestId, skill: code, mode: 'prompt', task: skill().task, input,
+            request_id: requestId, skill: code, mode: 'prompt', task: skill().task, input, options,
             product_id: chosen?.apiProductId || null, sku_id: sku || null
           });
-          return () => { result = data; requestId = null; panel.innerHTML = heading() + composer(); };
+          return () => {
+            result = data;
+            input = data.input;
+            options = data.options || {};
+            requestId = null;
+            panel.innerHTML = heading() + composer();
+            if (root.matchMedia('(max-width: 1060px)').matches) {
+              panel.querySelector('.xl-preview').scrollIntoView({block: 'start'});
+            }
+          };
         }
         if (form.id === 'xlSearch') {
           return () => { query = values.query; page = 1; edit = null; load(); };
@@ -321,7 +392,7 @@
           if (scope && !available().some(p => p.skuId === scope)) throw new Error('请核对适用的 SKU');
           const publish = submitter?.value === 'publish';
           await api(edit ? 'items/' + edit.id + '/' : endpoint('items/'), edit ? 'PATCH' : 'POST',
-            {...fields, sku_id: scope || null, publish, ...(edit ? {version: edit.version} : {})});
+            {...fields, valid_until: fields.valid_until || null, sku_id: scope || null, publish, ...(edit ? {version: edit.version} : {})});
           return () => { resetList(); result = null; toast(publish ? '知识已发布' : '草稿已保存'); load(); };
         }
         if (form.id === 'xlCreate') {
@@ -341,8 +412,15 @@
       return perform(async () => {
         if (action === 'go') return () => navigate('xiaoling', id);
         if (action === 'start') {
-          await api('skills/', 'POST', {code: 'copywriting'});
-          return () => { code = 'copywriting'; load(); };
+          if (!owner || !catalog.some(role => role.code === id)) return;
+          const created = await api('skills/', 'POST', {code: id});
+          return () => {
+            resetTask();
+            code = created.code;
+            toast('已启用' + created.name + '，当前仅主账号可用');
+            if (tab === 'chat') load();
+            else navigate('xiaoling', 'chat');
+          };
         }
         if (action === 'toggle') {
           const enabled = !skill().enabled;
@@ -366,7 +444,8 @@
         if (action === 'review') {
           const data = await api('runs/' + id + '/');
           return () => {
-            sku = data.sku_id || ''; input = data.input; result = data; requestId = null;
+            sku = data.sku_id || ''; input = data.input; options = data.options || {};
+            result = data; requestId = null;
             navigate('xiaoling', 'chat');
           };
         }
@@ -406,8 +485,10 @@
     });
     panel.addEventListener('change', event => {
       if (event.target.id === 'xlSkill') {
+        const selectedSku = sku;
         resetTask();
         code = event.target.value;
+        if (tab === 'chat') sku = selectedSku;
         load();
       }
     });
@@ -415,6 +496,8 @@
       if (event.target.form?.id !== 'xlCompose') return;
       if (event.target.name === 'input') input = event.target.value;
       if (event.target.name === 'sku') sku = event.target.value;
+      if (event.target.hasAttribute('data-xl-option')) options[event.target.name] = event.target.value;
+      panel.querySelector('#xlProblem').hidden = true;
       requestId = null;
       if (result) {
         result = null;
