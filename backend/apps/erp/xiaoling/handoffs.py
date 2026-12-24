@@ -65,8 +65,10 @@ def context(source_id, target, member, *, lock=False):
 
 def selected_lines(data, answer, duration):
     if answer is None:
-        if not data["manual"] or data["shots"]:
+        if not data["manual"] or data["shots"] or data["excerpts"]:
             raise ValidationError("指令模式请只填写已确认、带原镜号和时码的分镜")
+        if data["target"] != "video-prompt":
+            return data["manual"], []
         rows = briefs.validate_shots(data["manual"], {"duration_seconds": duration}, selected=True)
         return data["manual"], [number for number, _, _ in rows]
     ids = set(data["shots"])
@@ -75,11 +77,18 @@ def selected_lines(data, answer, duration):
     rows = [row for row in answer["shots"] if row["number"] in ids]
     if len(rows) != len(ids):
         raise ValidationError("选中的镜号不存在")
+    if not set(data["excerpts"]).issubset({str(number) for number in ids}):
+        raise ValidationError("只能摘录已选中的镜头")
     lines = []
     for row in rows:
         start, end = (format(Decimal(str(row[key])), "f") for key in ("start", "end"))
-        text = " ".join(row["text"].splitlines()).strip()
-        lines.append(f"{row['number']:02d} | {start}-{end} | {text}")
+        original = " ".join(row["text"].splitlines()).strip()
+        text = data["excerpts"].get(str(row["number"]), original)
+        if text not in original:
+            raise ValidationError(f"第 {row['number']} 镜的摘录须为连续原文，请只删减开头或结尾")
+        if data["target"] == "video-prompt":
+            text = f"{row['number']:02d} | {start}-{end} | {text}"
+        lines.append(text)
     return "\n".join(lines), sorted(ids)
 
 

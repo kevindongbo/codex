@@ -97,6 +97,32 @@ body:has(#xlNav.active) #xlSide { display: block; }
 .xl-settings select { width: 100%; }
 .xl-settings .xl-fields label { align-content: end; }
 .xl-preview pre { word-break: break-word; }
+.xl-stack { display: grid; min-width: 0; gap: 18px; }
+.xl-change, #xlTrialResult pre {
+  white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.85; font-family: inherit;
+  margin: 12px 0; padding: 14px; background: #f5f8fa; border-radius: 8px; font-size: 14px;
+}
+.xl-change del { background: #fce7e5; color: #92382e; }
+.xl-change ins { background: #d4f5e7; color: #0c5d45; text-decoration: none; }
+.xl-revision { border-top: 1px solid var(--line); padding: 14px 0; }
+.xl-revision summary { color: var(--teal-dark); cursor: pointer; font-weight: 650; font-size: 14px; }
+.xl-bin, #xlTrialResult { margin-top: 18px; }
+.xl-transfer fieldset { min-width: 0; padding: 0; margin: 0; border: 0; }
+.xl-transfer .xl-check { display: flex; align-items: flex-start; line-height: 1.65; cursor: pointer; font-weight: 500; }
+.xl-transfer .xl-check > span { color: var(--ink); }
+.xl-transfer .xl-shot .xl-check { margin: 0; }
+.xl-shot:not(:has(:checked)) .xl-excerpt, .xl-transfer fieldset:disabled .xl-excerpt { display: none; }
+.xl-excerpt { margin: 8px 0 0 28px; font-size: 13px; }
+.xl-excerpt summary { cursor: pointer; color: var(--teal-dark); }
+#xlDesk .xl-excerpt textarea { min-height: 66px; }
+#xlDraft button[disabled] { opacity: .5; cursor: default; }
+#xlDesk .xl-check input { width: 17px; height: 17px; min-height: 0; margin: 2px 3px 0 0; flex: none; accent-color: var(--teal-dark); }
+.xl-shot { border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin-block: 12px; }
+.xl-shot strong { color: var(--teal-dark); display: block; margin-bottom: 3px; }
+.xl-shot:has(:checked), .xl-card .xl-origin { background: var(--teal-soft); border-color: var(--teal); }
+.xl-card .xl-origin { color: var(--teal-dark); padding: 8px 12px; border-radius: 8px; }
+#xlDesk [readonly] { background: #f5f8fa; }
+#xlDesk [hidden] { display: none; }
 @media (max-width: 480px) {
   .xl-settings .xl-stats div { padding: 11px; }
   .xl-settings .xl-fields label { font-size: 12px; }

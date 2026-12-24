@@ -76,6 +76,17 @@ class HandoffTests(TestCase):
         self.assertNotIn("未选中的开场", self.transport.call_args.args[1]["input"])
         self.assertEqual(self.transport.call_count, 2)
 
+    def test_only_an_exact_excerpt_of_a_selected_shot_can_be_forwarded(self):
+        self.preview(400, excerpts={"1": "未选中"})
+        self.preview(400, excerpts={"2": "额外的未核实内容"})
+        self.preview(400, excerpts={"2": ""})
+        proposal = self.preview(target="copywriting", excerpts={"2": "背上帆布包"})
+        self.assertEqual(proposal["payload"]["input"], "背上帆布包")
+        result = self.submit(self.accept(proposal))
+        self.assertNotIn("走出家门", str(result))
+        self.assertIn("背上帆布包", result["prompt"])
+        self.transport.assert_called_once()
+
     def test_preview_tampering_cancel_expiry_and_user_scope(self):
         self.preview(400, shots=[])
         self.preview(400, shots=[9])

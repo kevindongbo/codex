@@ -107,6 +107,7 @@ class Selection(StrictInput):
     shots = serializers.ListField(child=serializers.IntegerField(min_value=1, max_value=999),
                                   max_length=999, default=list)
     manual = serializers.CharField(max_length=12000, allow_blank=True, default="")
+    excerpts = serializers.DictField(child=serializers.CharField(max_length=12000), default=dict)
     include_product = serializers.BooleanField(default=False)
     include_constraints = serializers.BooleanField(default=False)
 

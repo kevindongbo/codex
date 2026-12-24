@@ -38,6 +38,16 @@ AIProviderConfig.objects.create(
 def fake_post(provider, body, timeout):
     if "模拟超时" in body["input"]:
         raise TimeoutError
+    if body["text"]["format"]["name"] == "script":
+        return 200, completed({"duration_seconds": 15, "sources": [], "continuity_notes": ["私有检查"],
+            "shots": [{"number": 1, "start": 0, "end": 3, "text": "留在原脚本的开场"},
+                      {"number": 2, "start": 3, "end": 15, "text": "背着帆布包走到车站"}]})
+    if body["text"]["format"]["name"] == "shot_prompts":
+        assert "留在原脚本的开场" not in body["input"] and "私有检查" not in body["input"]
+        assert "背着帆布包走到车站" in body["input"]
+        return 200, completed({"global_prompt": "Handheld at the bus stop", "sources": [],
+            "negative_prompt": "No captions", "reference_checklist": ["Bag"],
+            "shot_prompts": [{"number": 2, "start": 3, "end": 15, "text": "Walk to the bus stop"}]})
     return 200, completed({"drafts": ["Ke pejabat", "Beg santai", "Gaya harian"], "tags": ["#beg"], "sources": [1]})
 responses.post = fake_post
 client = APIClient()
@@ -276,6 +286,118 @@ try {
   assert.equal(await option('negative_mode').inputValue(), 'merged');
   assert.equal(await option('input').inputValue(), shots);
   assert.equal(await option('focus_shot').inputValue(), '2');
+  // Publish a tested draft, then roll forward from v1. No generation in the version editor.
+  await page.selectOption('#xlSkill', 'short-video');
+  await page.waitForSelector('#xlCompose [name=scene]');
+  await go('versions');
+  const editor = page.locator('#xlDraft textarea');
+  const first = await editor.inputValue();
+  await editor.fill(first + '\n开场先展示帆布包的正面。');
+  await page.click('#xlDraft [type=submit]');
+  await waitText('待试跑');
+  assert.equal(await page.locator('[data-xl=publish-version]').count(), 0);
+  assert.match(await page.innerText('.xl-change ins'), /开场先展示/);
+  await page.click('#xlTrial [type=submit]');
+  assert.match(await page.innerText('#xlTrialResult'), /开场先展示/);
+  await editor.fill('未保存的其他指令');
+  assert.equal(await page.locator('#xlTrial').isVisible(), false);
+  await editor.fill(first + '\n开场先展示帆布包的正面。');
+  await click('publish-version');
+  await waitText('已发布 v2');
+  await page.locator('.xl-revision summary').last().click();
+  await click('restore-version');
+  await waitText('待试跑');
+  assert.equal(await editor.inputValue(), first);
+  await page.click('#xlTrial [type=submit]');
+  await click('publish-version');
+  await waitText('已发布 v3');
+  assert.equal(await page.locator('.xl-revision').count(), 3);
+  await page.setViewportSize({width: 390, height: 844});
+  await checkWidth();
+  await page.setViewportSize({width: 1440, height: 930});
+  const enableModel = async () => {
+    await go('model');
+    await page.selectOption('#xlPricing [name=provider_id]', {index: 1});
+    for (const [name, value] of Object.entries({input_price: '2', cached_price: '0.5', output_price: '8', monthly_budget: '1'})) {
+      await page.fill('#xlPricing [name=' + name + ']', value);
+    }
+    await page.click('#xlPricing button[type=submit]');
+    await waitText('已绑定');
+    await go('chat');
+    await page.waitForSelector('#xlCompose [value=chat]');
+  };
+  await enableModel();
+  await page.selectOption('#xlSku', ids.sku);
+  await option('input').fill('帆布包');
+  await option('scene').fill('早高峰');
+  await option('constraints').fill('外袋数量不变');
+  await submit();
+  await click('open-transfer');
+  await page.fill('#xlTransfer textarea', '02 | 3-15 | 手填镜头');
+  await page.click('#xlTransfer [type=submit]');
+  await waitText('交接预览');
+  assert.match(await prompt(), /手填镜头/);
+  await click('cancel-transfer');
+  assert.equal(await page.inputValue('#xlSkill'), 'short-video');
+  await page.click('#xlCompose [value=chat]');
+  await click('send-chat');
+  await waitText('模型结果 · 已完成');
+  await click('open-transfer');
+  await page.selectOption('#xlTransfer [name=target]', 'copywriting');
+  await page.check('#xlTransfer [name=shots][value="2"]');
+  await page.locator('.xl-excerpt summary:visible').click();
+  await page.fill('#xlTransfer [name=excerpt-2]', '背着帆布包');
+  await page.click('#xlTransfer [type=submit]');
+  await waitText('交接预览');
+  assert.equal(await prompt(), '背着帆布包');
+  await click('cancel-transfer');
+  await click('open-transfer');
+  await page.check('#xlTransfer [name=shots][value="2"]');
+  await page.check('#xlTransfer [name=include_constraints]');
+  await page.click('#xlTransfer [type=submit]');
+  await waitText('交接预览');
+  assert.doesNotMatch(await page.innerText('.xl-preview'), /留在原脚本|私有检查|DEMO-A/);
+  await click('edit-transfer');
+  await page.check('#xlTransfer [name=include_product]');
+  await page.click('#xlTransfer [type=submit]');
+  await waitText('交接预览');
+  assert.match(await page.innerText('.xl-preview'), /DEMO-A/);
+  await page.setViewportSize({width: 390, height: 844});
+  await checkWidth();
+  await click('confirm-transfer');
+  await page.waitForSelector('.xl-origin');
+  assert.equal(await page.inputValue('#xlSkill'), 'video-prompt');
+  assert.equal(await option('input').inputValue(), '02 | 3-15 | 背着帆布包走到车站');
+  assert.equal(await option('constraints').inputValue(), '外袋数量不变');
+  assert.equal(await option('focus_shot').inputValue(), '2');
+  assert.equal(await option('sku').inputValue(), ids.sku);
+  assert.equal(await page.locator('.xl-preview pre').count(), 0);
+  await submit();
+  assert.match(await prompt(), /仅处理本次交接的镜头/);
+  assert.doesNotMatch(await prompt(), /留在原脚本|私有检查/);
+  await checkWidth();
+  await page.setViewportSize({width: 1440, height: 930});
+  await enableModel();
+  await go('history');
+  await click('review');
+  await page.waitForSelector('.xl-origin');
+  await page.click('#xlCompose [value=chat]');
+  await click('send-chat');
+  await waitText('模型结果 · 已完成');
+  assert.match(await prompt(), /Walk to the bus stop/);
+  await go('skills');
+  await page.waitForSelector('#xlCreate');
+  await page.selectOption('#xlSkill', 'short-video');
+  await waitText('已启用');
+  await click('recycle-agent');
+  await waitText('智能体回收站');
+  await click('restore-agent');
+  await waitText('已停用');
+  assert.equal(await page.inputValue('#xlSkill'), 'short-video');
+  await page.selectOption('#xlSkill', 'video-prompt');
+  await waitText('已启用');
+  await go('chat');
+  await page.waitForSelector('#xlCompose');
   await go('skills');
   await page.waitForSelector('#xlCreate');
   assert.equal(await page.locator('[data-xl=start]').count(), 0);
@@ -378,7 +500,7 @@ try {
   await waitText('已发布');
   await login(true);
   await page.waitForSelector('#xlCompose');
-  assert.equal(await page.locator('#xlSide [data-value=knowledge], #xlSide [data-value=skills], #xlSide [data-value=model]').count(), 0);
+  assert.equal(await page.locator('#xlSide [data-value=knowledge], #xlSide [data-value=versions], #xlSide [data-value=skills], #xlSide [data-value=model]').count(), 0);
   assert.equal(await page.inputValue('#xlCompose textarea'), '');
   assert.doesNotMatch(await page.innerText('#xlDesk'), /青叶七号|测试助手/);
   await go('history');
@@ -388,7 +510,7 @@ try {
   assert.doesNotMatch(await page.innerText('#xlDesk'), /进门|独立标记|早高峰|过期测试政策/);
   assert.doesNotMatch(await page.evaluate(() => JSON.stringify(localStorage)), /青叶七号|帆布包通勤/);
   assert.deepEqual(errors, []);
-  console.log('PASS model preview, daily quota, monthly budget, timeout, settlement, four skills, SKU, knowledge lifecycle, creator expiry, shot timing, replay, grants, session isolation and responsive layouts');
+  console.log('PASS version publishing and rollback, selected handoff, recycling, model preview, quotas, settlement, four skills, SKU, knowledge, grants, session isolation and responsive layouts');
 } catch (err) {
   console.error(errors, await page.locator('#toast').textContent({timeout: 500}).catch(() => ''));
   throw err;
