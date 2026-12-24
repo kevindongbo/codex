@@ -1,6 +1,6 @@
 # 东铂小灵开发交接
 
-**2026-12-24 阶段 2C 代码与模拟验收已完成。下一步建议从阶段 3A 的试点准备和知识批量导入预览开始。**
+**2026-12-24 阶段 3A 代码与模拟验收已完成。下一步从阶段 3B 的小范围试点演练开始。**
 
 开发分支为 `codex/xiaoling-phase1-20261224`。基线是 [规划合并提交 e5c7485](https://github.com/kevindongbo/codex/commit/e5c748512da5807d6aa6644df2f6a15d9010d05a)。参见[整体规划第 9 节](ERP_XIAOLING_INTEGRATION_PLAN_20261224.md#9-分阶段实施与验收)。本轮只在独立分支和测试数据库开发，未合并功能代码、未部署、未连接生产数据库。
 
@@ -17,13 +17,38 @@
 | [阶段 2C 指令版本 · 55e5a1e](https://github.com/kevindongbo/codex/commit/55e5a1eaf48b84f20566efea274db066f6a428ac) | 指令草稿、试跑、发布与历史回退，增加角色负责人和智能体回收站 |
 | [阶段 2C 交接接口 · f27e95f](https://github.com/kevindongbo/codex/commit/f27e95f1205332fa9d6665e41b097bdfb7ecc002) | 单向交接预览、原镜号时码和来源复核，拦截越权与过期交接 |
 | [阶段 2C 页面与联调 · 1969041](https://github.com/kevindongbo/codex/commit/1969041c6bfe5dd3ffb31e6e1f276d0b55d45c29) | 对比指令、摘录原文、选择分镜、确认交接、回收恢复和浏览器回归 |
+| [阶段 3A 导入与撤回 · 79661e4](https://github.com/kevindongbo/codex/commit/79661e470c7cd1016886b881b1fa1d5c5751b82a) | 文件解析、范围校验、重复与冲突检测、差异预览、确认草稿、发布和保护人工修改的批次撤回 |
+| [阶段 3A 批次报告 · 2f498ce](https://github.com/kevindongbo/codex/commit/2f498ce82b5486dd5938fbbe9e09bac346df8ee4) | 记录确认前后知识数量、跳过条目的位置和原因，不保存未选原文 |
+| [阶段 3A 页面与联调 · 810a88b](https://github.com/kevindongbo/codex/commit/810a88bca7b3bbfa6ebb98de01899cdf40a168a1) | 工作台多文件导入、筛选与勾选、差异标记、批次详情和浏览器回归 |
 
-## 下次从阶段 3A 继续
+## 下次从阶段 3B 继续
 
-1. 按项目规则先读记忆索引和 ERP 主题。查看远端 `codex/xiaoling-phase1-20261224` 的本文和整体规划第 2、3、7、8、9、10 节。对照 `git status -sb`、`git branch --show-current`、`git log -6 --oneline`，保留现场变动。新环境使用此开发分支的独立副本。当前主分支只有规划。
-2. 先按下文复测。沿用原 ERP 登录、组织、四个智能体、Skill 版本、独立知识库、成员授权、模型绑定、调用记录和交接校验。按用户选择沿用 ERP 后台配置，继续用模拟请求验证，不创建新密钥。实际付费调用、真实团队数据导入、合并和生产部署均未执行。
-3. **建议先做阶段 3A 试点准备。** 用脱敏样例在隔离库实现知识批量导入预览，按规划支持 TXT、Markdown、CSV 和 JSON。先写测试，再做按角色及来源拆分、差异预览、批次去重、确认后仅写入草稿与按批次撤回。重复导入不能恢复已删除条目，撤回不能覆盖后续人工改动。排除私人历史、临时附件和模型配置。
-4. **阶段 3B 再开展小范围试点。** 待确认试点用户、少量 SKU、资料范围和真实调用预算后，验证同一账号多设备更新、停用撤权、并发、备份恢复与实际模型质量。分别记录命中率、无依据陈述、采用、响应时间和费用。每次提交更新本文，记录已验证与待验证项。
+1. 按项目规则先读记忆索引和 ERP 主题，再读 GitHub 开发分支 `codex/xiaoling-phase1-20261224` 上的本文和整体规划第 2、3、7、8、9、10 节。对照 `git status -sb`、`git branch --show-current`、`git log -6 --oneline`，保留现场变动。新环境使用此分支的独立副本。主分支目前只合入了规划。
+2. 按下文复测。沿用 ERP 登录、组织、智能体、Skill 版本、独立知识库、授权、交接、模型绑定及费用控制。按用户决定沿用 ERP 后台配置，用模拟请求验证，不创建新密钥。
+3. **先做隔离试点演练。** 使用模拟成员、少量虚构 SKU 和脱敏资料，为四个角色各准备代表问题。用两个独立会话验证发布可见性、撤回后引用失效、停用与撤权。覆盖同时编辑、确认与撤回冲突、重复导入、批量导入前后的检索命中和备份恢复。记录命中、无依据陈述、采用、延迟和费用，分开标记模拟与实测结果。优先补 PostgreSQL 并发与大库耗时验证。
+4. **真实试点前**明确试点成员、SKU、经筛选的资料、目标环境及实际调用预算。真实资料、付费调用、合并与部署本轮都未执行。分批完成和验证后继续更新本文，保留可供下次接手的提交与操作路径。
+
+## 阶段 3A 操作与验收
+
+### 准备资料
+
+- 在团队版「小灵工作台 → 知识库 → 批量导入」选择目标智能体，每次只导入一个角色的资料。维护草稿及以上权限可导入、查看和确认，发布与撤回需发布权限、角色负责人或主账号。只有使用权限的成员不能查看批次。
+- 选择经过筛选的 UTF-8 文本，每批最多 8 个文件，单文件 256 KiB，合计 512 KiB，拆分后最多 200 条。不要带入私人历史、临时附件、模型配置、密钥和个人联系方式。达人运营库沿用常见联系方式脱敏规则，导入人仍需事先筛选正文及文件名。
+- TXT 按空行分段，Markdown（`.md`、`.markdown`）按标题和空行拆分，围栏内的空行与标题保留。长段落每 3,000 字拆分。CSV 用表头，每条记录对应一项，支持引号和跨行字段。JSON 可用单个对象或对象数组。
+- CSV、JSON 要有 `title`（标题）、`body`（正文、内容或 `content`）。可选 `key`（编号或 `id`）、`tags`（标签）、`sku`、`source`（来源）、`valid_until`（有效至或有效期，`YYYY-MM-DD`）。JSON 标签可用字符串数组。不要添加发布或配置字段。更新时建议保持文件名、编号和 SKU 不变。页面选了 SKU 时文件内的 SKU 必须与之相符，未指定范围且行内没有 SKU 时才作为本角色通用知识。
+
+```csv
+编号,标题,正文,标签
+A01,肩带展示,展示肩带与包身的连接位置,拍摄
+A02,内衬展示,镜头从袋口移向内衬,拍摄
+```
+
+### 从预览到撤回
+
+1. 点「拆分并预览」。按文件位置核对新增、变更、重复、已删除、冲突和无效项。展开变更查看标题、正文、标签、来源及有效期的前后差异。正文在同一知识库与 SKU 范围内按 Unicode 规范化和空白归一后精确去重，未做语义相似度推断。CSV 或 JSON 按编号定位，缺编号时用标题。TXT 或 Markdown 用标题、段落位置和分片定位。原文移到同文件其他位置时有冲突提示，人工改过的条目请回知识库单独处理。
+2. 默认只勾选新增项。变更项逐条选择，筛选不清除其他已选项，确认按钮显示总数。重复、已删除、冲突和无效项不可写入。缺少旧行不会删除已有条目，导入不会恢复已删除的知识。原文件改名或分段大幅调整时应重新核对来源。
+3. 预览 30 分钟内由原操作者确认，切换角色、账号或离开页面后需重新选文件。服务端重新核对原始请求、权限、版本、知识库和 SKU。确认只生成草稿，原发布版继续生效。确认失败时整批回退，同一份选择重试不会重复创建。原文件仅用于解析，预览存核验摘要与必要关联，不归档文件。已选内容作为知识修订保存，保留文件名和位置。批次报告记录确认时库内未删除条目数（含草稿）、新增与变更数、跳过项的文件序号、位置和原因，不存跳过项正文。
+4. 在「导入批次 → 查看批次」核对内容和适用范围，点「发布」确认可发布的草稿。过期、商品不可用或后续修改的条目跳过。需要返工可在知识库逐条修改。撤回前先查看逐项影响，再点「撤回批次」确认。新增项进回收站，改稿恢复此前草稿和发布状态。已被人工改写、停用、删除或被更新批次替代的条目受保护，本次跳过。有多批连续更新时从新到旧依次核对撤回。批次状态变化时点「更新状态」重新核对。
 
 ## 阶段 2C 操作与验收
 
@@ -87,7 +112,7 @@
 
 ## 代码与接口
 
-- 前端入口为 `index.html`、`app.js`、`xiaoling.js` 和 `xiaoling.css`，通过 `TeamGateway.request` 复用登录与组织。构建映射在 `scripts/build-site.mjs` 与 `docker-compose.yml`，团队站点需同步提供两个小灵静态文件和现有品牌图标。
+- 前端入口为 `index.html`、`app.js`、[xiaoling-imports.js](../xiaoling-imports.js)、`xiaoling.js` 和 `xiaoling.css`，通过 `TeamGateway.request` 复用登录与组织。构建映射在 `scripts/build-site.mjs` 与 `docker-compose.yml`，团队站点需同步提供三个小灵静态文件和现有品牌图标。
 - 后端为 `backend/apps/erp/xiaoling/`，在 `backend/config/settings.py` 和 `backend/apps/erp/urls.py` 注册。接口前缀为 `/api/xiaoling/`，见 [路由](../backend/apps/erp/xiaoling/urls.py) 和 [请求样例](../backend/apps/erp/xiaoling/tests.py)。
 - `skills/` 创建和列出智能体，`skills/<code>/grants/` 管理授权，`skills/<code>/items/` 管理知识。条目写入使用版本号，`runs/` 使用请求编号去重。历史仅当前成员可见。检索只查当前库的发布版本，优先匹配 SKU，最多取五条。
 - 新增 `tasks.py` 统一内置角色、任务名称、参数和表单定义。`briefs.py` 按任务检查与组合材料。`GET skills/` 的 `available` 只向主账号返回尚未创建的角色，`option_fields` 定义该角色的表单。主账号通过 `POST skills/` 提交内置 `code` 即可启用。
@@ -99,6 +124,8 @@
 - **指令版本。** [versions.py](../backend/apps/erp/xiaoling/versions.py) 和 [版本测试](../backend/apps/erp/xiaoling/test_versions.py)。`GET skills/<code>/versions/` 查询当前指令、共享草稿和发布历史。对同一路径 POST 保存 `instruction` 或以 `from_version` 载入旧版。`POST skills/<code>/versions/try/` 传 `input` 试跑，`POST skills/<code>/versions/discard/` 放弃草稿，`POST skills/<code>/publish/` 发布。写入均要求 `version` 与 `draft_revision` 一致，发布生成独立的 `SkillVersion`。负责人为 `manage`，原 `publish` 未扩大权限。
 - **智能体生命周期。** 主账号 `GET skills/<code>/impact/` 获取影响清单和确认值。用 `confirmation` 提交 `POST skills/<code>/recycle/`。回收站来自主账号 `GET skills/` 的 `archived`，取对应 `version` 提交 `POST skills/<code>/restore/`。
 - **分镜交接。** [handoffs.py](../backend/apps/erp/xiaoling/handoffs.py) 和 [交接测试](../backend/apps/erp/xiaoling/test_handoffs.py)。`POST handoffs/` 传 `source_id`、`target`、`shots`，可选 `excerpts`、`include_product`、`include_constraints`，指令模式使用 `manual`。预览取消用 `DELETE handoffs/<id>/`，确认将原样 `payload` 提交 `POST handoffs/<id>/confirm/`。目标生成和模型预览均带 `handoff_id`，绑定原文字、商品、目标任务与原时码。允许多次确认同一份有效预览，只记录一次确认，不调用模型。
+- **导入预览。** [解析文件](../backend/apps/erp/xiaoling/import_files.py)、[重复检测和差异](../backend/apps/erp/xiaoling/import_plan.py)、[批次服务](../backend/apps/erp/xiaoling/imports.py) 和 [测试](../backend/apps/erp/xiaoling/test_imports.py)。`GET skills/<code>/imports/?page=1` 分页返回本库已确认的批次。对同一路径 POST 传 `files`（含 `name`、`content` 的对象数组）和可选 `sku_id`。响应含 `id`、`expires_at`、`counts` 和 `rows`。预览用 `DELETE imports/<id>/` 取消。
+- **确认、发布与撤回。** `POST imports/<id>/confirm/` 重发原始文件与范围，附 `selected`（从 1 开始的行号数组，仅允许 `new` 和 `changed`）。`GET imports/<id>/` 返回确认时的 `report`、当前 `entries`、`counts` 及 `confirmation`。发布和撤回分别向 `POST imports/<id>/publish/`、`POST imports/<id>/withdraw/` 传最新 `confirmation`。状态冲突返回 409，重新核对后再操作。写操作复用智能体锁、知识修订和审计事件，导入本身不调用模型。
 
 ## 已验证与复测
 
@@ -110,19 +137,21 @@ python backend/manage.py makemigrations --check --dry-run
 python backend/manage.py test apps.erp.xiaoling --noinput
 python backend/manage.py test apps.erp --noinput
 node --check app.js
+node --check xiaoling-imports.js
 node --check xiaoling.js
 node scripts/build-site.mjs
 node --test tests/*.test.mjs
 node tests/xiaoling.browser.mjs
 ```
 
-- 在隔离环境用 Python 3.12、Django 5.2 和 Node 24 复测。Django 系统检查通过，无待生成迁移。ERP 135 项测试通过，含小灵 44 项。两项旧集成测试依赖加密配置，验证时仅在测试进程内临时生成，未持久化。
+- 在隔离环境用 Python 3.12、Django 5.2 和 Node 24 复测。Django 系统检查通过，无待生成迁移。ERP 151 项测试通过，含小灵 60 项。两项旧集成测试依赖加密配置，验证时仅在测试进程内临时生成，未持久化。
 - 前端 42 项通过。浏览器测试另需 Playwright 和 Chromium，可用 `XL_BROWSER` 指定本机 Edge 等兼容浏览器，用 `XL_PYTHON` 指定 Python。测试接入构建产物和 Django 内存数据库，以模拟登录身份和测试商品覆盖桌面和手机宽度。复制测试使用浏览器内的模拟剪贴板。错误时码预期 HTTP 400，零月预算和日配额用尽各预期一次 HTTP 429。
 - 已回归 T02、T03、T05、T09 的首期场景和旧标题记录，验证 T01、T11 的指令部分、T12 的缺佣金与过期样品、T13 的手填时码及单镜重做约束。四个库用相同关键词和不同测试标记确认隔离。跨账号、停用、角色单独授权、条目失效和历史重试均有测试。
 - 2B 覆盖 T08、T11、T14 的模型部分。模拟四个角色各自的入参和结构化结果、拒绝、限流、配额耗尽、认证失败、超时、异常格式、重复请求、撤权、条目撤回、商品改动和停用。验证预留占用、按原价核对、跨月重置、日配额按用户隔离与次日重置。浏览器另测预览取消和编辑、预算拦截后保留输入并清除旧结果、复制、历史、费用表单及桌面和手机布局。
 - 可复核的模拟算例为输入 100，其中缓存 40，输出 20。测试单价分别取 2、0.5 和 8 美元每百万 Token，结果为 0.000300000 美元。再核对一笔同用量的超时请求后共 0.000600000 美元。数值只供测试。
 - 阶段 2C 回归 T04、T11、T13、T15 和 T06 的交接隔离部分。覆盖共享草稿写入冲突、试跑失效、旧版重新发布、负责人授权、未完成请求中回收角色、停用恢复、摘录范围、过期及取消、原镜号及时码、双端权限、换商品和来源撤回、历史隐藏及返回时弃用过期结果。浏览器验证从 v1 发布 v2、回退为 v3、手动交接后取消、模型分镜摘录和重新选择、只交接第 2 镜、目标重新预览并生成、回收恢复及手机宽度。
-- **尚未验证**真实模型连通性、质量、服务商计费、生产登录、PostgreSQL 并发与压力、多台真实设备。一次性附件、批量导入和本地模型切换尚未开发。T06 当前只验证拒绝附带附件、跨角色隔离和明确选择的片段。试跑只组装指令，未验证模型质量。未真实导入原小灵资料，未创建密钥，未发起付费请求。
+- 3A 新增 16 项后端测试，覆盖四种文件、超长段落、围栏、文件损坏、越权、跨库和 SKU 隔离、重排与重复、已删除知识、预览过期、确认重试、报错整批回退、批次报告、逆序撤回、人工编辑保护、停用和过期。Edge 浏览器另测无效编码、预览取消、混合文件筛选与勾选、差异标记、批量发布、改稿撤回恢复原发布内容、人工修改跳过、回收站、切换账号和 390 像素宽度。
+- **尚未验证**真实模型连通性、质量、服务商计费、生产登录、PostgreSQL 并发与压力、多台真实设备。一次性附件、原文件私有归档和本地模型切换尚未开发。当前去重需读取本库修订记录，大库性能需在试点前评估。T06 当前只验证拒绝附带附件、跨角色隔离和明确选择的片段。试跑只组装指令，未验证模型质量。未真实导入原小灵资料，未创建密钥，未发起付费请求。
 
 ## 迁移和回退
 
@@ -134,8 +163,16 @@ node tests/xiaoling.browser.mjs
 | `0004_member_daily_limit` | 为每个绑定增加可空日配额 `daily_limit`，已有绑定默认为空，月预算仍有效 |
 | `0005_skill_versions` | 现有每项 Skill 按当前版本号和原文补一条发布记录，新增草稿、试跑时间、负责人权限和智能体回收站标记 |
 | `0006_handoff` | 新增交接关联、核验摘要和确认时间，不修改原 ERP 商品、采购和库存结构 |
+| `0007_knowledge_imports` | 新增 `ImportBatch` 和 `ImportEntry` 两表，保存批次、来源位置和修订关联，保留原知识结构 |
+| `0008_import_report` | 新增批次确认报告，已有批次报告默认为空，不推算历史数据 |
 
 1. **2C 已预演。** 隔离 SQLite 在 0004 创建带历史版本号的指令、知识、成员授权、月预算、日配额与旧记录。顺序为 0004 → 0005 → 0006 → 0005 → 0004 → 0006。每步核对原指令与版本、发布知识、旧记录、日配额和月预算。检查首版补录和负责人权限回退。2A 与 2B 已分别测试 0001 至 0004 的升级和反向迁移。
-2. **发布前**备份目标数据并验证恢复，查看 `python backend/manage.py migrate --plan`。对核准目标执行 `python backend/manage.py migrate xiaoling` 和 `python backend/manage.py showmigrations xiaoling`，确认六项均已应用，再发布对应服务和带 `20261224-2c` 缓存版本的静态资源。检查原指令、历史和授权，验证普通成员无法修改指令、主账号可见回收站，未绑定模型仍可生成指令。
-3. **优先功能回退。** 一项指令错误可通过重新发布历史版本修复。模块异常时先关闭入口和新调用，核对未结算请求，保留数据表。2C 前基线为 [阶段 2B 交接 52c5b69](https://github.com/kevindongbo/codex/commit/52c5b69a86ca4e0ee69db4ac965add55bf09a89f)。旧代码不认识 `manage`、回收站和交接来源失效规则，不能直接开放旧版工作台或历史入口。应先验证权限和历史隔离，不能只降级静态文件。
-4. **结构回退只在隔离副本演练。** 先导出并核实版本、草稿、授权、回收站及交接依赖，确认恢复可行。检查 `python backend/manage.py migrate xiaoling 0005 --plan` 后可在可丢弃副本执行 `python backend/manage.py migrate xiaoling 0005`，将删除交接核验记录。如需回到 2B，先检查 `python backend/manage.py migrate xiaoling 0004 --plan`，在同一副本执行 `python backend/manage.py migrate xiaoling 0004`，核对 `showmigrations xiaoling`。移除 0005 会丢失工作指令历史、草稿和回收站标记，保留当前正式指令和版本号，负责人权限降为知识发布，回收站中的角色仍停用。重新迁移不能还原被删除的数据。不要直接在有真实团队记录的库执行反向迁移。
+2. **3A 已预演。** 在隔离 SQLite 从 0006 升至 0007，创建批次、条目及关联的新版草稿。升至 0008 写入报告，再退至 0007，确认保留原批次、勾选和条目。继续退至 0006 后重新升级至 0007、0008。检查原指令、成员授权、发布指针、知识有效期、历史、配额及新版草稿，确认原批次不会因再次升级自动恢复。
+3. **上线前验证。** 备份目标数据并验证可恢复。先查看 `python backend/manage.py migrate --plan`。对核准的目标执行 `python backend/manage.py migrate xiaoling` 和 `python backend/manage.py showmigrations xiaoling`，确认八项全部应用。服务端和 `20261224-3a` 静态资源须同步，团队站点要带上新增脚本的只读映射。用测试资料核对预览、草稿不可检索、发布生效、撤回、权限及旧指令模式。
+4. **优先按批次回退。** 需要恢复旧知识时，在移除任何表之前先查看批次影响并按需撤回。模块异常可先关闭入口，保留数据和审计记录。上一版为 [阶段 2C 交接 171d33e](https://github.com/kevindongbo/codex/commit/171d33ea78b48241f69dddbd12b433d8519cb1d0)。回到旧代码前应暂停导入并核对在途写入，成对回退服务与静态资源。旧版不会展示导入记录。
+5. **结构回退演练。** 先在可丢弃的隔离副本备份并核实报告、条目、修订及发布状态。用 `python backend/manage.py migrate xiaoling 0007 --plan` 查看影响，再执行 `python backend/manage.py migrate xiaoling 0007`，仅移除批次报告字段。再检查 `python backend/manage.py migrate xiaoling 0006 --plan`，执行 `python backend/manage.py migrate xiaoling 0006` 后用 `python backend/manage.py showmigrations xiaoling` 验证。**退到 0006 会删除批次和撤回依据，已写入的知识修订及发布状态仍然存在。** 需要保留批次时从已验证备份恢复。重新执行迁移只能重建结构。
+
+### 早期版本回退记录
+
+1. **2C 功能回退。** 一项指令错误可通过重新发布历史版本修复。模块异常时先关闭入口和新调用，核对未结算请求，保留数据表。2C 前基线为 [阶段 2B 交接 52c5b69](https://github.com/kevindongbo/codex/commit/52c5b69a86ca4e0ee69db4ac965add55bf09a89f)。旧代码不认识 `manage`、回收站和交接来源失效规则，不能直接开放旧版工作台或历史入口。应先验证权限和历史隔离，不能只降级静态文件。
+2. **从 0006 继续回退的历史演练步骤。** 先导出并核实版本、草稿、授权、回收站及交接依赖，确认恢复可行。检查 `python backend/manage.py migrate xiaoling 0005 --plan` 后可在可丢弃副本执行 `python backend/manage.py migrate xiaoling 0005`，将删除交接核验记录。如需回到 2B，先检查 `python backend/manage.py migrate xiaoling 0004 --plan`，在同一副本执行 `python backend/manage.py migrate xiaoling 0004`，核对 `showmigrations xiaoling`。移除 0005 会丢失工作指令历史、草稿和回收站标记，保留当前正式指令和版本号，负责人权限降为知识发布，回收站中的角色仍停用。重新迁移不能还原被删除的数据。不要直接在有真实团队记录的库执行反向迁移。
