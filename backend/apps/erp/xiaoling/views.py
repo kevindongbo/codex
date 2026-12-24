@@ -9,8 +9,8 @@ from rest_framework.views import APIView
 
 from ..models import Membership
 from ..permissions import is_owner, request_organization
+from . import briefs, services, tasks
 from . import serializers as inputs
-from . import services
 from .models import Agent, KnowledgeBase, KnowledgeItem, Skill, SkillGrant, SkillRun
 
 LEVELS = {"use": 1, "edit": 2, "publish": 3, "owner": 4}
@@ -33,7 +33,7 @@ def describe(agent, level):
         "code": agent.code, "name": agent.name, "level": level, "enabled": agent.enabled,
         "version": agent.version, "skill_version": agent.skill.version,
         "kb_revision": agent.skill.library.revision,
-        "task": "product_title" if agent.code == "copywriting" else "custom",
+        "task": tasks.task_for(agent.code), "option_fields": tasks.option_fields(agent.code),
     }
 
 
@@ -42,6 +42,8 @@ def content(item):
     return {
         "id": item.pk, "version": item.version, "title": revision.title,
         "tags": revision.tags, "source": revision.source, "body": revision.body,
+        "valid_until": revision.valid_until,
+        "expired": bool(revision.valid_until and revision.valid_until < briefs.today()),
         "sku_id": revision.sku_id, "published": item.published_id == item.latest_id,
         "live_version": item.published.number if item.published_id else None,
         "deleted": item.deleted, "updated_at": item.updated_at,
@@ -91,8 +93,13 @@ class Skills(Workspace):
                 skill__agent__organization=self.org,
             ).values_list("skill_id", "level"))
             agents = agents.filter(enabled=True, skill__in=levels.keys())
+        existing = {agent.code for agent in agents}
+        available = [
+            {"code": code, "name": role.name, "summary": role.summary}
+            for code, role in tasks.BUILTINS.items() if code not in existing
+        ] if self.owner else []
         return Response({
-            "can_manage": self.owner,
+            "can_manage": self.owner, "available": available,
             "skills": [describe(a, "owner" if self.owner else levels[a.skill.pk]) for a in agents],
         })
 
@@ -101,9 +108,11 @@ class Skills(Workspace):
         self.require_owner()
         data = read(inputs.CreateSkill, request)
         instruction = data.pop("instruction")
-        if Agent.objects.filter(organization=self.org, code=data["code"]).exists():
+        agent, created = Agent.objects.get_or_create(
+            organization=self.org, code=data["code"], defaults={"name": data["name"]},
+        )
+        if not created:
             raise services.Conflict("该智能体标识已存在")
-        agent = Agent.objects.create(organization=self.org, **data)
         skill = Skill.objects.create(agent=agent, instruction=instruction)
         KnowledgeBase.objects.create(skill=skill)
         services.record(self.member, skill, "skill.create", agent)
@@ -190,6 +199,9 @@ def save_item(view, request, action, *, code=None, pk=None):
     publishing = action not in ("create", "edit") or data.get("publish")
     skill = view.access(code, "publish" if publishing else "edit", lock=True)
     item = get_object_or_404(skill.library.items, pk=pk) if pk is not None else None
+    if code == "creator-ops" and action in ("create", "edit"):
+        for key in ("title", "tags", "body", "source"):
+            data[key] = briefs.redact(data[key])
     if data.get("sku_id"):
         services.visible_sku(view.org, data["sku_id"])
     if action == "publish" and item.latest.sku_id:

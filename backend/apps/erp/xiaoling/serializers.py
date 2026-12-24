@@ -1,13 +1,7 @@
 from rest_framework import serializers
 
 from .models import SkillGrant
-
-
-class StrictInput(serializers.Serializer):
-    def to_internal_value(self, data):
-        if isinstance(data, dict) and set(data).difference(self.fields):
-            raise serializers.ValidationError({"detail": "包含不支持的字段，请刷新页面后重试"})
-        return super().to_internal_value(data)
+from .tasks import BUILTINS, StrictInput, validate_run
 
 
 class CreateSkill(StrictInput):
@@ -16,15 +10,11 @@ class CreateSkill(StrictInput):
     instruction = serializers.CharField(max_length=2000, required=False)
 
     def validate(self, data):
-        if data["code"] == "copywriting":
-            data["name"] = "标题文案"
-            data["instruction"] = (
-                "你负责马来西亚 TikTok 商品标题。根据已核实的商品信息，写三条角度不同的标题。"
-                "使用自然的马来西亚马来语，每条单独一行。不要虚构销量、功效、折扣或价格，"
-                "把缺少依据的信息单独列为待核实项。"
-            )
-        elif data["code"] in {"short-video", "creator-ops", "video-prompt"}:
-            raise serializers.ValidationError("该标识已为后续内置智能体保留")
+        role = BUILTINS.get(data["code"])
+        if role:
+            if "name" in data or "instruction" in data:
+                raise serializers.ValidationError("内置智能体请使用启用按钮，不能覆盖其工作指令")
+            data.update(name=role.name, instruction=role.instruction)
         elif not data.get("name") or not data.get("instruction"):
             raise serializers.ValidationError("请填写名称和工作指令")
         return data
@@ -49,6 +39,7 @@ class Content(StrictInput):
     source = serializers.CharField(max_length=240, allow_blank=True, default="")
     tags = serializers.CharField(max_length=240, allow_blank=True, default="")
     sku_id = serializers.UUIDField(allow_null=True, default=None)
+    valid_until = serializers.DateField(allow_null=True, required=False)
     publish = serializers.BooleanField(default=False)
 
 
@@ -72,7 +63,9 @@ class Query(StrictInput):
 class RunInput(Query):
     request_id = serializers.RegexField(r"^[a-zA-Z0-9_-]{1,80}$")
     skill = serializers.SlugField(max_length=60)
-    task = serializers.ChoiceField(choices=("product_title", "custom"))
+    task = serializers.SlugField(max_length=60)
+    options = serializers.DictField(required=False)
+    input = serializers.CharField(max_length=12000, allow_blank=True, default="")
     mode = serializers.ChoiceField(choices=("prompt",))
     market = serializers.ChoiceField(choices=("MY",), default="MY")
     language = serializers.ChoiceField(choices=("ms-MY",), default="ms-MY")
@@ -80,7 +73,6 @@ class RunInput(Query):
 
     def validate(self, data):
         data = super().validate(data)
-        expected = "product_title" if data["skill"] == "copywriting" else "custom"
-        if data["task"] != expected:
-            raise serializers.ValidationError("任务与智能体不匹配")
-        return data
+        if data["skill"] != "video-prompt" and len(data["input"]) > 2000:
+            raise serializers.ValidationError("任务材料最多 2000 字")
+        return validate_run(data)

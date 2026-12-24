@@ -181,3 +181,169 @@ class XiaolingTests(TestCase):
         self.assertFalse(AIInvocationLog.objects.exists())
         self.assertEqual(Agent.objects.count(), 1)
         invoke.assert_not_called()
+
+    def enable(self, code):
+        return self.send("skills/", {"code": code}, 201)
+
+    def test_owner_enables_builtins_separately_and_preserves_custom_roles(self):
+        default = self.send("skills/")
+        self.assertSetEqual({r["code"] for r in default["available"]}, {"short-video", "creator-ops", "video-prompt"})
+        self.assertNotIn("instruction", str(default))
+        self.as_user(self.person)
+        self.assertEqual(self.send("skills/")["available"], [])
+        self.send("skills/", {"code": "short-video"}, 403)
+        self.as_user(self.owner)
+        self.send("skills/", {"code": "short-video", "instruction": "替换"}, 400)
+        role = self.enable("short-video")
+        self.assertEqual(role["task"], "script")
+        self.assertIn("scene", {field["name"] for field in role["option_fields"]})
+        self.assertNotIn("instruction", role)
+        self.send("skills/", {"code": "short-video"}, 409)
+        self.send("skills/short-video/", {"enabled": False, "version": 1}, method="patch")
+        self.assertNotIn("short-video", [r["code"] for r in self.send("skills/")["available"]])
+        self.run_prompt(404, skill="short-video", task="script", options={"duration_seconds": 15, "scene": "街头"})
+        self.assertIn("三条角度不同", self.run_prompt()["prompt"])
+        self.send("skills/", {"code": "test", "name": "测试", "instruction": "自定义指令"}, 201)
+        self.assertIn("自定义指令", self.run_prompt(skill="test", task="custom")["prompt"])
+        self.assertEqual(KnowledgeBase.objects.count(), 3)
+
+    @patch("apps.erp.integrations.invoke_ai")
+    def test_four_professional_skills_only_see_their_own_published_evidence(self, invoke):
+        runs = [
+            ("copywriting", "product_title", "帆布包", {}),
+            ("short-video", "script", "帆布包", {"duration_seconds": 15, "scene": "家门口"}),
+            ("creator-ops", "creator_reply", "帆布包", {"stage": "invite"}),
+            ("video-prompt", "shot_prompts", "01 | 0–15 | 帆布包", {"duration_seconds": 15, "constraints": "黑色"}),
+        ]
+        ids = []
+        for i, (code, *_rest) in enumerate(runs):
+            if i:
+                self.enable(code)
+            self.library = f"skills/{code}/items/"
+            ids.append(self.add(f"独立标记{i}")["id"])
+        self.assertEqual(KnowledgeBase.objects.count(), 4)
+        for i, (code, task, text, options) in enumerate(runs):
+            result = self.run_prompt(skill=code, task=task, input=text, options=options)
+            self.assertEqual([hit["item_id"] for hit in result["citations"]], [ids[i]])
+            for j in range(4):
+                self.assertEqual(f"独立标记{j}" in result["prompt"], i == j)
+            self.assertFalse(result["model_called"])
+        self.grant("use")
+        self.as_user(self.person)
+        self.assertEqual([a["code"] for a in self.send("skills/")["skills"]], ["copywriting"])
+        self.run_prompt(404, skill="creator-ops", task="creator_reply", options={"stage": "reply"})
+        self.send("runs/?skill=short-video", status=404)
+        self.send("skills/video-prompt/items/", status=404)
+        self.assertFalse(AIInvocationLog.objects.exists())
+        invoke.assert_not_called()
+
+    def test_foreign_fields_invalid_options_and_mismatched_tasks_fail_closed(self):
+        self.enable("short-video")
+        video = {"skill": "short-video", "task": "script"}
+        self.run_prompt(400, skill="short-video", task="product_title")
+        self.run_prompt(400, task="script", options={"scene": "学校", "duration_seconds": 15})
+        self.run_prompt(400, options={"stage": "reply"})
+        for opts in ({}, {"duration_seconds": 0, "scene": "学校"}, {"duration_seconds": 15},
+                     {"duration_seconds": 15, "scene": "学校", "library_id": "other"},
+                     {"duration_seconds": 15, "scene": "学校", "voiceover": "invalid"}):
+            self.run_prompt(400, **video, options=opts)
+        self.assertEqual(SkillRun.objects.count(), 0)
+
+    def test_script_uses_scene_for_retrieval_and_history_replays_original_options(self):
+        self.enable("short-video")
+        self.library = "skills/short-video/items/"
+        self.add("鞋柜镜头", title="玄关拍摄")
+        args = dict(skill="short-video", task="script", request_id="video-one",
+                    options={"duration_seconds": 15, "scene": "玄关", "audience": "上班族", "constraints": "真实手持"})
+        result = self.run_prompt(**args)
+        for part in ("0–3秒", "3–12秒", "12–15秒", "9:16", "保留马来语口播", "无字幕", "上班族", "真实手持", "鞋柜镜头"):
+            self.assertIn(part, result["prompt"])
+        history = self.send("runs/" + result["id"] + "/")
+        self.assertEqual(history["options"]["duration_seconds"], 15)
+        self.assertEqual(self.run_prompt(200, **args)["id"], result["id"])
+        args["options"]["duration_seconds"] = 30
+        self.run_prompt(409, **args)
+        args["options"].update(voiceover="none", subtitles="ms-MY")
+        args.pop("request_id")
+        self.assertIn("无口播，马来语字幕", self.run_prompt(**args)["prompt"])
+
+    def test_shots_preserve_timing_and_allow_one_existing_shot_only(self):
+        self.enable("video-prompt")
+        script = "01 | 0–3.5秒 | 玄关开门\n02 | 3.5-15 | 同一人出门"
+        options = {"duration_seconds": 15, "constraints": "外袋保持两个", "focus_shot": 2,
+                   "tool": "测试工具", "script_version": "第四稿", "negative_mode": "merged"}
+        args = dict(skill="video-prompt", task="shot_prompts", options=options)
+        result = self.run_prompt(input=script, **args)
+        for part in (script, "仅重做第 2 镜", "其他已确认镜头", "第四稿", "外袋保持两个", "测试工具",
+                     "负面提示词并入约束段", "保留马来语口播", "无字幕"):
+            self.assertIn(part, result["prompt"])
+        self.assertIn("参考素材与用途", result["missing_fields"])
+        for invalid in ("", "帆布包", "0-16 走路", "0-2 门口\n3-15 开门", "0-5 开门\n4-15 走路",
+                        "0-0 走路\n0-15 开门", "01 | 0-3 | 站立\n01 | 3-15 | 开门"):
+            self.run_prompt(400, input=invalid, **args)
+        options["focus_shot"] = 3
+        self.run_prompt(400, input=script, **args)
+        options.update(focus_shot=1, references="图一锁定五金", voiceover="none")
+        response = self.run_prompt(input="0-0.5 站立\n0.5-15 开门", **args)
+        self.assertEqual(response["missing_fields"], [])
+        self.assertIn("无口播", response["prompt"])
+
+    def test_creator_nak_excludes_expired_policy_and_missing_commission(self):
+        self.enable("creator-ops")
+        self.library = "skills/creator-ops/items/"
+        self.add("已失效的样品礼盒", title="Nak", valid_until="2001-01-01")
+        args = dict(skill="creator-ops", task="creator_reply", input="Nak!",
+                    options={"stage": "reply", "sample_policy": "free", "sample_until": "2001-01-01"})
+        result = self.run_prompt(**args)
+        self.assertEqual(result["missing_fields"], ["佣金", "样品政策"])
+        self.assertIn("已过期", " ".join(result["warnings"]))
+        self.assertEqual(result["citations"], [])
+        for part in ("有意愿", "尚未确认", "Terima kasih", "佣金待核实", "样品政策待核实"):
+            self.assertIn(part, result["prompt"])
+        for part in ("免费样品", "样品礼盒", "%"):
+            self.assertNotIn(part, result["prompt"])
+        self.assertFalse(PurchaseOrder.objects.exists())
+        self.assertFalse(StockLedger.objects.exists())
+
+    def test_creator_stage_limits_and_common_contact_redaction(self):
+        self.enable("creator-ops")
+        args = dict(skill="creator-ops", task="creator_reply", input="Nak @demo 0123456789")
+        self.library = "skills/creator-ops/items/"
+        self.add("请联系 test@example.invalid", title="Nak", source="https://example.invalid")
+        for stage in ("screen", "invite", "reply", "sample", "post"):
+            result = self.run_prompt(**args, options={"stage": stage, "goal": "联系 @demo", "commission_percent": "13.5",
+                                                     "sample_policy": "free"})
+            self.assertEqual(result["missing_fields"], [])
+            self.assertIn("13.50%", result["prompt"])
+            self.assertIn("已核实样品政策", result["prompt"])
+            row = SkillRun.objects.get(pk=result["id"])
+            for token in ("@demo", "0123456789", "example.invalid"):
+                self.assertNotIn(token, str(result) + str(row.payload) + str(row.prompt))
+        for invalid in ({"stage": "send"}, {"stage": "invite", "commission_percent": 101},
+                        {"stage": "invite", "sample_until": "2026-02-31"}):
+            self.run_prompt(400, **args, options=invalid)
+
+    def test_expiry_blocks_old_prompt_replay_copy_search_and_adoption(self):
+        from datetime import timedelta
+        from . import briefs
+
+        self.enable("creator-ops")
+        self.library = "skills/creator-ops/items/"
+        today = briefs.today()
+        self.add("当日有效话术", valid_until=str(today))
+        args = dict(skill="creator-ops", task="creator_reply", options={"stage": "invite"})
+        entry = self.run_prompt(**args)
+        self.assertIn("当日有效话术", entry["prompt"])
+        terms = self.run_prompt(input="面霜", skill="creator-ops", task="creator_reply", request_id="offer-1",
+                                options={"stage": "invite", "commission_percent": 7, "commission_until": str(today)})
+        self.assertIn("7.00%", terms["prompt"])
+        self.assertEqual(terms["citations"], [])
+        with patch.object(briefs, "today", return_value=today + timedelta(days=1)):
+            for old in (entry, terms):
+                path = "runs/" + old["id"] + "/"
+                self.assertEqual(self.send(path)["prompt"], "")
+                self.send(path + "adopt/", {}, 409)
+            self.assertEqual(self.send("skills/creator-ops/search/", {"input": "帆布包"})["results"], [])
+            self.assertEqual(self.run_prompt(**args)["citations"], [])
+            self.assertNotIn("7.00%", self.run_prompt(input="面霜", skill="creator-ops", task="creator_reply",
+                                                      options=terms["options"])["prompt"])

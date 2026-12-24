@@ -64,6 +64,7 @@ class KnowledgeRevision(TimeStampedModel):
     source = models.CharField(max_length=240, blank=True)
     # A historical scope must never cascade into ERP or become global if a SKU is retired.
     sku_id = models.UUIDField(null=True)
+    valid_until = models.DateField(null=True, blank=True)
 
     class Meta:
         constraints = [
