@@ -52,6 +52,7 @@ _SHOT = re.compile(
 def validate_shots(text, options):
     previous = Decimal(0)
     ids = set()
+    timeline = []
     for line in filter(None, map(str.strip, text.splitlines())):
         number = len(ids) + 1
         match = _SHOT.fullmatch(line)
@@ -65,10 +66,12 @@ def validate_shots(text, options):
         if start != previous or end <= start:
             raise ValidationError(f"第 {number} 行时间有重叠或空档，请从 {previous} 秒开始并检查结束时间")
         previous = end
+        timeline.append((shot, start, end))
     if not ids or previous != options["duration_seconds"]:
         raise ValidationError("分镜需从 0 秒连续到所填总时长，请核对最后一镜")
     if "focus_shot" in options and options["focus_shot"] not in ids:
         raise ValidationError("指定的重做镜号不在分镜中")
+    return timeline
 
 
 def _video(options, shots):

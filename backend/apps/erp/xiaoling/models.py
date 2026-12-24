@@ -97,3 +97,37 @@ class SkillEvent(TimeStampedModel):
     action = models.CharField(max_length=40)
     object_id = models.UUIDField()
     version = models.PositiveIntegerField()
+
+
+class ModelBinding(TimeStampedModel):
+    skill = models.OneToOneField(Skill, on_delete=models.CASCADE, related_name="binding")
+    provider = models.ForeignKey("erp.AIProviderConfig", null=True, on_delete=models.SET_NULL)
+    model_name = models.CharField(max_length=160)
+    provider_updated_at = models.DateTimeField()
+    enabled = models.BooleanField(default=False)
+    version = models.PositiveIntegerField(default=1)
+    max_output_tokens = models.PositiveIntegerField()
+    timeout_seconds = models.PositiveIntegerField()
+    # USD per million tokens. A monthly ceiling is shared by all members of this Skill.
+    input_price = models.DecimalField(max_digits=10, decimal_places=6)
+    cached_price = models.DecimalField(max_digits=10, decimal_places=6)
+    output_price = models.DecimalField(max_digits=10, decimal_places=6)
+    monthly_budget = models.DecimalField(max_digits=10, decimal_places=2)
+
+
+class ModelCall(TimeStampedModel):
+    # Ledger survives deleting personal history and provider configuration.
+    run = models.OneToOneField(SkillRun, null=True, on_delete=models.SET_NULL, related_name="call")
+    skill = models.ForeignKey(Skill, on_delete=models.PROTECT, related_name="calls")
+    log = models.OneToOneField("erp.AIInvocationLog", on_delete=models.PROTECT)
+    month = models.DateField()
+    binding_version = models.PositiveIntegerField()
+    prices = models.JSONField()
+    cached_tokens = models.PositiveIntegerField(default=0)
+    held_nanos = models.PositiveBigIntegerField(default=0)
+    cost_nanos = models.PositiveBigIntegerField(default=0)
+    answer = models.JSONField(null=True)
+    reconciled_at = models.DateTimeField(null=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["skill", "month"], name="xl_usage_month")]

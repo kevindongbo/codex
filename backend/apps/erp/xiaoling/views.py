@@ -1,3 +1,5 @@
+import time
+
 from django.db import transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
@@ -9,9 +11,9 @@ from rest_framework.views import APIView
 
 from ..models import Membership
 from ..permissions import is_owner, request_organization
-from . import briefs, services, tasks
+from . import billing, briefs, responses, services, tasks
 from . import serializers as inputs
-from .models import Agent, KnowledgeBase, KnowledgeItem, Skill, SkillGrant, SkillRun
+from .models import Agent, KnowledgeBase, KnowledgeItem, ModelCall, Skill, SkillGrant, SkillRun
 
 LEVELS = {"use": 1, "edit": 2, "publish": 3, "owner": 4}
 
@@ -33,6 +35,7 @@ def describe(agent, level):
         "code": agent.code, "name": agent.name, "level": level, "enabled": agent.enabled,
         "version": agent.version, "skill_version": agent.skill.version,
         "kb_revision": agent.skill.library.revision,
+        "can_chat": agent.enabled and billing.available(getattr(agent.skill, "binding", None)),
         "task": tasks.task_for(agent.code), "option_fields": tasks.option_fields(agent.code),
     }
 
@@ -86,7 +89,7 @@ class Workspace(APIView):
 
 class Skills(Workspace):
     def get(self, request):
-        agents = Agent.objects.filter(organization=self.org).select_related("skill__library")
+        agents = Agent.objects.filter(organization=self.org).select_related("skill__library", "skill__binding__provider")
         levels = {}
         if not self.owner:
             levels = dict(self.member.skillgrant_set.filter(
@@ -237,32 +240,105 @@ class Search(Workspace):
         return Response({"results": [{**services.citation(hit), "body": hit.body} for hit in hits]})
 
 
+class ModelSettings(Workspace):
+    def get(self, request, code):
+        self.require_owner()
+        return Response(billing.report(self.access(code, include_disabled=True)))
+
+    @transaction.atomic
+    def put(self, request, code):
+        self.require_owner()
+        skill = self.access(code, lock=True, include_disabled=True)
+        billing.configure(skill, read(inputs.PriceInput, request), self.member)
+        return Response(billing.report(skill))
+
+
+class Reconcile(Workspace):
+    @transaction.atomic
+    def post(self, request, code):
+        self.require_owner()
+        skill = self.access(code, lock=True, include_disabled=True)
+        billing.reconcile(skill, self.member, read(inputs.ReconcileInput, request))
+        return Response(billing.report(skill))
+
+
+class Preview(Workspace):
+    @transaction.atomic
+    def post(self, request):
+        data = read(inputs.PreviewInput, request)
+        skill = self.access(data["skill"], lock=True)
+        if SkillRun.objects.filter(member=self.member, request_id=data["request_id"]).exists():
+            raise services.Conflict("该请求已有记录，请到个人历史查看")
+        return Response(billing.preview(skill, self.member, data)[2])
+
+
 class Runs(Workspace):
     def get(self, request):
         skill = self.access(request.query_params.get("skill", ""))
-        rows = skill.runs.filter(member=self.member, deleted=False)
+        rows = skill.runs.filter(member=self.member, deleted=False).select_related("call__log")
         return page(request, rows, lambda row: {
             "id": row.pk, "input": row.payload["input"][:100], "sku_id": row.payload["sku_id"],
+            "mode": row.payload["mode"], "request_id": row.request_id,
+            "usage": billing.usage_for(row.call) if row.payload["mode"] == "chat" else None,
+            "status": row.call.log.status if row.payload["mode"] == "chat" else "completed",
             "created_at": row.created_at, "adopted": row.adopted,
         })
 
-    @transaction.atomic
     def post(self, request):
-        data = read(inputs.RunInput, request)
-        skill = self.access(data["skill"], lock=True)
-        # Canonical representation keeps UUIDs JSON-safe and retries comparable.
-        payload = dict(inputs.RunInput(data).data)
-        existing = SkillRun.objects.filter(member=self.member, request_id=data["request_id"]).first()
-        if existing:
-            if existing.deleted or existing.payload != payload or existing.skill_id != skill.pk:
-                raise services.Conflict("请求编号已使用，请重新生成")
-            return Response(services.run_result(existing))
-        prompt, citations = services.prepare_prompt(skill, data)
-        run = skill.runs.create(
-            member=self.member, request_id=data["request_id"], payload=payload, prompt=prompt,
-            citations=citations, kb_revision=skill.library.revision, skill_version=skill.version,
-        )
-        return Response(services.run_result(run), status=201)
+        data = read(inputs.SubmitInput, request)
+        with transaction.atomic():
+            # Serialize the same member's request IDs, then the entire Skill's budget.
+            get_object_or_404(Membership.objects.select_for_update(), pk=self.member.pk, active=True)
+            skill = self.access(data["skill"], lock=True)
+            payload = dict(inputs.SubmitInput(data).data)
+            existing = SkillRun.objects.filter(member=self.member, request_id=data["request_id"]).first()
+            if existing:
+                if existing.deleted or existing.payload != payload or existing.skill_id != skill.pk:
+                    raise services.Conflict("请求编号已使用，请重新生成")
+                return Response(billing.result_for(existing))
+
+            if data["mode"] == "chat":
+                binding, body, info, period, held = billing.preview(skill, self.member, data)
+                if data["preview_id"] != info["preview_id"]:
+                    raise services.Conflict("材料或配置有变化，请重新预览")
+                prompt, citations = "", info["citations"]
+            else:
+                prompt, citations = services.prepare_prompt(skill, data)
+            run = skill.runs.create(
+                member=self.member, request_id=data["request_id"], payload=payload, prompt=prompt,
+                citations=citations, kb_revision=skill.library.revision, skill_version=skill.version,
+            )
+            if data["mode"] == "prompt":
+                return Response(services.run_result(run), status=201)
+            call = billing.reserve(run, binding, period, held)
+
+        # Commit the pending record before I/O. Never retry a request with unknown outcome.
+        start = time.monotonic()
+        outcome = responses.invoke(binding.provider, body, binding.timeout_seconds, data, len(citations))
+        latency = int((time.monotonic() - start) * 1000)
+        return self.finish(call.pk, data, outcome, latency)
+
+    @transaction.atomic
+    def finish(self, pk, data, outcome, latency):
+        agent = Agent.objects.select_for_update().get(code=data["skill"], organization=self.org)
+        call = ModelCall.objects.select_related("log", "run", "skill__binding__provider").get(pk=pk)
+        run = call.run
+        member = Membership.objects.filter(pk=self.member.pk, organization=self.org, active=True,
+                                           user__is_active=True).select_related("user").first()
+        allowed = bool(run and not run.deleted and agent.enabled and member and (
+            is_owner(member.user) or call.skill.grants.filter(member=member).exists()
+        ))
+        if call.log.status == "pending":
+            binding = getattr(call.skill, "binding", None)
+            if (not allowed or not billing.available(binding) or binding.version != call.binding_version
+                    or call.skill.version != run.skill_version
+                    or services.run_result(run)["status"] == "outdated"):
+                outcome = responses.Outcome("changed", outcome.usage, attempted=outcome.attempted)
+            billing.settle(call, outcome, latency)
+        # Returning an explicit response commits usage even if the caller lost access.
+        if not allowed:
+            return Response({"detail": "该记录不可用"}, status=404)
+        return Response(billing.result_for(run), status=201)
 
 
 class RunBase(Workspace):
@@ -276,11 +352,12 @@ class RunBase(Workspace):
 class Run(RunBase):
     @transaction.atomic
     def get(self, request, pk):
-        return Response(services.run_result(self.authorized(pk)))
+        return Response(billing.result_for(self.authorized(pk)))
 
     @transaction.atomic
     def delete(self, request, pk):
         run = self.authorized(pk)
+        ModelCall.objects.filter(run=run).update(answer=None)
         run.deleted = True
         run.prompt = ""
         run.payload = {}
@@ -293,8 +370,8 @@ class Adopt(RunBase):
     @transaction.atomic
     def post(self, request, pk):
         run = self.authorized(pk)
-        if services.run_result(run)["status"] == "outdated":
-            raise services.Conflict("引用已变化，请重新生成")
+        if billing.result_for(run)["status"] != "completed":
+            raise services.Conflict("仅可采用已完成且引用有效的结果")
         run.adopted = True
         run.save(update_fields=["adopted", "updated_at"])
-        return Response(services.run_result(run))
+        return Response(billing.result_for(run))

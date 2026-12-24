@@ -81,7 +81,7 @@ def citation(rev):
     return {"item_id": str(rev.item_id), "version": rev.number, "title": rev.title, "source": rev.source}
 
 
-def prepare_prompt(skill, data):
+def prompt_parts(skill, data):
     day = briefs.today()
     product, hits = search(skill, data, day)
     brief = briefs.build(data, day)
@@ -101,7 +101,12 @@ def prepare_prompt(skill, data):
             f"[{pos}] {rev.title}（修订 {rev.number}）\n{rev.body}"
             for pos, rev in enumerate(hits, 1)
         ))
-    return "\n\n".join(parts), [citation(rev) for rev in hits]
+    return parts, [citation(rev) for rev in hits]
+
+
+def prepare_prompt(skill, data):
+    parts, citations = prompt_parts(skill, data)
+    return "\n\n".join(parts), citations
 
 
 def change_item(library, item, action, data):
