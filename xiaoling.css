@@ -85,3 +85,19 @@ body:has(#xlNav.active) #xlSide { display: block; }
   .xl-member strong { flex-basis: 100%; }
   .xl-empty { padding: 28px 4px; }
 }
+.xl-settings .xl-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0; gap: 10px; }
+.xl-settings .xl-stats div { padding: 14px; border-radius: 10px; background: #f5f8fb; }
+.xl-settings .xl-stats div:first-child { color: var(--teal-dark); background: var(--teal-soft); }
+.xl-settings dt { font-size: 12px; }
+.xl-settings dd { margin: 6px 0 0; font-weight: 750; font-size: clamp(14px, 1.35vw, 19px); font-variant-numeric: tabular-nums; }
+.xl-settings .xl-warning { background: var(--amber-soft); color: #82500d; padding: 10px; border-radius: 8px; }
+.xl-settings details summary { cursor: pointer; color: var(--teal-dark); font-weight: 650; }
+.xl-settings details .button { margin-top: 12px; }
+.xl-settings label { min-width: 0; }
+.xl-settings select { width: 100%; }
+.xl-settings .xl-fields label { align-content: end; }
+.xl-preview pre { word-break: break-word; }
+@media (max-width: 480px) {
+  .xl-settings .xl-stats div { padding: 11px; }
+  .xl-settings .xl-fields label { font-size: 12px; }
+}

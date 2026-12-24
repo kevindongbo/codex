@@ -11,7 +11,9 @@
     const nav = document.getElementById('xlNav');
     const side = document.getElementById('xlSide');
     const panel = document.getElementById('xlDesk');
-    const tabs = {chat: '生成指令', knowledge: '知识库', history: '个人历史', skills: '智能体管理'};
+    const tabs = {chat: '内容生成', knowledge: '知识库', history: '个人历史', skills: '智能体管理', model: '模型与费用'};
+    const managing = () => tab === 'skills' || tab === 'model';
+    let proposal = null;
     const access = {none: '未授权', use: '使用', edit: '维护草稿', publish: '发布与撤回', owner: '主账号'};
     let account = '', active = false, tab = '', epoch = 0, busy = false;
     let skills = [], catalog = [], options = {}, owner = false, code = '', sku = '', input = '', result = null;
@@ -42,7 +44,7 @@
     function resetTask() {
       sku = input = '';
       options = {};
-      result = edit = requestId = null;
+      proposal = result = edit = requestId = null;
       resetList();
     }
 
@@ -79,10 +81,11 @@
         ++epoch;
         busy = false;
         panel.replaceChildren();
-        edit = result = null;
+        proposal = edit = result = null;
       }
       active = visible;
       if (entering) {
+        proposal = null;
         resetList();
         tab = nextTab;
       }
@@ -95,13 +98,13 @@
       owner = profile.can_manage;
       catalog = owner ? (profile.available || []) : [];
       nav.hidden = !owner && !skills.length;
-      if (!skill() || (!skill().enabled && tab !== 'skills')) {
+      if (!skill() || (!skill().enabled && !managing())) {
         const next = skills.find(s => s.enabled) || skills[0];
         if (code !== next?.code) resetTask();
         code = next?.code || '';
       }
-      if (old && (old.kb_revision !== skill()?.kb_revision || old.level !== skill()?.level)) {
-        result = null;
+      if (old && (old.kb_revision !== skill()?.kb_revision || old.level !== skill()?.level || old.can_chat !== skill()?.can_chat)) {
+        proposal = result = null;
         edit = null;
         requestId = null;
       }
@@ -109,9 +112,9 @@
     }
 
     function sidebar() {
-      const icons = {chat: '✎', knowledge: '▤', history: '◷', skills: '⚙'};
+      const icons = {chat: '✎', knowledge: '▤', history: '◷', skills: '⚙', model: '◫'};
       const links = Object.entries(tabs).filter(([key]) =>
-        key === 'skills' ? owner : skill()?.enabled && (key !== 'knowledge' || editable()));
+        key === 'model' ? owner && skills.length : key === 'skills' ? owner : skill()?.enabled && (key !== 'knowledge' || editable()));
       side.innerHTML = `<div class="sidebar-heading"><span>小灵工作台</span><small>TikTok · 马来西亚</small></div>
         <nav class="sidebar-nav" aria-label="小灵功能"><div class="sidebar-group"><p>工作区</p>
         ${links.map(([key, label]) => `<button type="button" data-xl="go" data-value="${key}"
@@ -120,7 +123,7 @@
     }
 
     function heading() {
-      const choices = skills.filter(s => s.enabled || tab === 'skills');
+      const choices = skills.filter(s => s.enabled || managing());
       const select = choices.map(s => option(s.code, s.name + (s.enabled ? '' : ' · 已停用'), code)).join('');
       return `<div class="xl-heading"><div><p class="eyebrow">小灵 AI 工作台 / TikTok MY</p>
         <h1>${skills.length ? tabs[tab] : '选择智能体'}</h1></div><div class="xl-actions">
@@ -136,7 +139,7 @@
         if (active) panel.innerHTML = empty('当前内容不可用', '请重新检查账号权限和资料状态。', button('refresh', '重新加载'));
       }
       const problem = panel.querySelector('#xlProblem');
-      if (problem && err.status === 400) {
+      if (problem && [400, 409, 429].includes(err.status)) {
         problem.textContent = err.message || '请检查任务材料与选项';
         problem.hidden = false;
         problem.scrollIntoView({block: 'nearest'});
@@ -160,9 +163,9 @@
           toast('当前账号尚未获授权');
           return navigate('products');
         }
-        if ((tab === 'knowledge' && !editable()) || (tab === 'skills' && !owner)) return navigate('xiaoling', 'chat');
+        if ((tab === 'knowledge' && !editable()) || (managing() && !owner)) return navigate('xiaoling', 'chat');
         sidebar();
-        if (!skills.length || (!skill()?.enabled && tab !== 'skills')) {
+        if (!skills.length || (!skill()?.enabled && !managing())) {
           panel.innerHTML = heading() + catalogCards() + (skills.length ?
             empty('当前没有已启用的智能体', '进入管理中心重新启用已有智能体。', button('go', '智能体管理', 'skills')) : '');
           return;
@@ -177,6 +180,10 @@
           const list = await api('runs/?skill=' + encodeURIComponent(code) + '&page=' + page);
           if (!valid()) return;
           body = historyList(list);
+        } else if (tab === 'model') {
+          const report = await api(endpoint('model/'));
+          if (!valid()) return;
+          body = modelSettings(report);
         } else if (tab === 'skills') {
           const grants = await api(endpoint('grants/'));
           if (!valid()) return;
@@ -192,17 +199,110 @@
       }
     }
 
+    const usd = amount => 'US$' + String(amount ?? '0').replace(/(\.\d{2,}?)0+$/, '$1');
+    const states = {pending: '调用中', uncertain: '待核对', failed: '未生成', success: '已完成',
+      completed: '已完成', outdated: '已失效'};
+    function costNote(u) {
+      const cost = u.cost_usd == null ? '预留 ' + usd(u.held_usd) : '估算 ' + usd(u.cost_usd);
+      const counts = u.input_tokens == null ? '用量待核对' :
+        `输入 ${u.input_tokens}（含缓存 ${u.cached_tokens}） · 输出 ${u.output_tokens}`;
+      const elapsed = u.latency_ms ? ' · ' + u.latency_ms + ' 毫秒' : '';
+      return e(`${u.model} · ${counts} · ${cost}${elapsed}${u.reconciled ? ' · 已核对' : ''}`);
+    }
+
+    function modelSettings(report) {
+      const config = report.binding || {};
+      const usage = report.usage;
+      const stats = [
+        ['剩余预算', usd(usage.remaining_usd)], ['已用估算', usd(usage.cost_usd)],
+        ['已预留', usd(usage.held_usd)], ['成功 / 总请求', usage.successes + ' / ' + usage.requests],
+        ['输入 Token', usage.input_tokens], ['其中已缓存', usage.cached_tokens], ['输出 Token', usage.output_tokens],
+        ['待核对 / 调用中', usage.pending],
+        ['平均耗时', usage.average_latency_ms == null ? '—' : usage.average_latency_ms + ' 毫秒'],
+        ['失败率', usage.failure_percent == null ? '—' : usage.failure_percent + '%']
+      ];
+      const providers = option('', '选择 ERP 已配置的 OpenAI 服务', config.provider_id) +
+        report.providers.map(p => option(p.id, p.name + ' · ' + p.model, config.provider_id)).join('');
+      const amount = (name, title, step, min, max, value = '') =>
+        `<label>${title}<input name="${name}" type="number" min="${min}" max="${max}" step="${step}"
+          required value="${e(config[name] ?? value)}"></label>`;
+      const items = report.unresolved.map(c => `<div class="xl-entry">
+        <strong>${e(c.model)} · ${e(usd(c.held_usd))}</strong><p>${e(date(c.at))} · ${e(c.reason || (c.can_reconcile ? '等待核对' : '调用中'))}</p>
+        ${c.can_reconcile ? `<details><summary>核对本次用量</summary>
+          <form data-reconcile="${e(c.id)}"><p>请按服务商的实际记录填写。确认未计费时三项填 0。结算后不可重复提交。</p>
+          <div class="xl-fields">${['input_tokens', 'cached_tokens', 'output_tokens'].map((key, i) =>
+            amount(key, ['输入总量', '其中缓存', '输出总量'][i], 1, 0, 100000000)).join('')}</div>
+          <button type="submit" class="button secondary">确认核对用量</button></form></details>` : ''}</div>`).join('');
+      return `<div class="xl-grid xl-settings"><form id="xlPricing" class="xl-card" data-version="${config.version || 0}">
+        <div class="xl-between"><h2>${e(skill().name)} · 模型设置</h2>${badge(report.available ? '已绑定' : '未启用')}</div>
+        <label>模型服务<select required name="provider_id">${providers}</select></label>
+        ${!report.providers.length ? '<p class="xl-warning">暂无符合条件的服务。请先在 ERP 模型配置中启用 OpenAI 官方服务。</p>' : ''}
+        ${config.enabled && !report.available ? '<p class="xl-warning">原服务已变更或不可用。请核对模型与单价，重新保存后才能使用。</p>' : ''}
+        <h3>单价与限额</h3><p>按每百万 Token 的美元单价填写。缓存无折扣时，填入与输入相同的单价。</p>
+        <div class="xl-fields">
+        ${amount('input_price', '输入单价', '0.000001', '0.000001', '9999.999999')}
+        ${amount('cached_price', '缓存输入单价', '0.000001', '0', '9999.999999')}
+        ${amount('output_price', '输出单价', '0.000001', '0.000001', '9999.999999')}
+        ${amount('monthly_budget', '月预算（美元）', '0.01', '0', '99999999.99', 0)}
+        ${amount('max_output_tokens', '单次输出上限', '1', '16', '16384', 2048)}
+        ${amount('timeout_seconds', '超时（秒）', '1', '1', '120', 25)}</div>
+        <label>每人每日请求上限（次）<input name="daily_limit" type="number" min="0" max="100000" step="1"
+          placeholder="留空只限制月预算" value="${e(config.daily_limit ?? '')}"></label>
+        <p>月预算由本智能体所有成员共用。每人次数在马来西亚时间零点重置，失败也计次。任一限额填 0 将拦截模型请求，仍可生成指令。</p>
+        <p id="xlProblem" role="alert" hidden></p>
+        <div class="xl-actions"><button class="button primary" type="submit" ${report.providers.length ? '' : 'disabled'}>保存并启用</button>
+          ${config.enabled ? button('pause-model', '停用模型', config.version) : ''}</div>
+        </form><section class="xl-card">
+        <div class="xl-between"><h2>团队用量</h2>${badge(usage.month + ' · 马来西亚')}</div>
+        <p>月预算 ${e(usd(config.monthly_budget))} · 仅统计本智能体</p>
+        <dl class="xl-stats">${stats.map(([name, value]) => `<div><dt>${name}</dt><dd>${e(value)}</dd></div>`).join('')}</dl>
+        ${Number(usage.over_usd) > 0 ? `<p class="xl-warning">当前超出预算 ${e(usd(usage.over_usd))}，已暂停新请求。</p>` : ''}
+        <p>按调用时填写的价格估算，实际扣款以服务商账单为准。调用前按输入规模与输出上限预留，返回用量后结算。平均耗时和失败率只统计已结算的请求。</p>
+        ${items ? `<h3>尚未结算的请求（含往月）</h3>${items}` : ''}
+        </section></div>`;
+    }
+
+    function answerText(answer) {
+      if (!answer) return '';
+      const titles = {drafts: '标题', tags: '标签', shots: '分镜', duration_seconds: '总时长（秒）',
+        continuity_notes: '连续性检查', intent: '意图', reply_ms: '马来语私信草稿', summary_zh: '中文说明',
+        next_steps: '跟进建议', global_prompt: '全局设定', shot_prompts: '逐镜提示词',
+        negative_prompt: '负面提示词', reference_checklist: '参考素材', answer: '回答'};
+      return Object.entries(titles).flatMap(([key, title]) => {
+        const value = answer[key];
+        if (!value || !value.length && Array.isArray(value)) return [];
+        const lines = Array.isArray(value) ? value.map(x => typeof x === 'string' ? x :
+          `第 ${x.number} 镜 · ${x.start}–${x.end} 秒\n${x.text}`) : [value];
+        return [title + '\n' + lines.join(key === 'tags' ? ' ' : '\n')];
+      }).join('\n\n');
+    }
+
     function output() {
-      if (!result) return `<section class="xl-card xl-preview"><h2>指令预览</h2>
+      if (proposal) {
+        const {info} = proposal;
+        return `<section class="xl-card xl-preview"><div class="xl-between"><h2>确认发送范围</h2>${badge(info.model)}</div>
+          <p>将向 OpenAI 发送下方工作指令与材料。包含本次任务、选中商品的允许字段和本库命中内容，不携带历史对话。</p>
+          <pre tabindex="0">${e(info.instructions + '\n\n' + info.input)}</pre>
+          ${info.daily_limit == null ? '' : `<p>今日剩余 ${e(info.daily_remaining)} / ${e(info.daily_limit)} 次，确认发送将使用 1 次。</p>`}
+          <p class="xl-warning">预计预留 ${e(usd(info.reserve_usd))} · 输出上限 ${info.max_output_tokens} Token。确认发送后可能产生费用。</p>
+          <div class="xl-actions">${button('send-chat', '确认发送并生成', '', 'primary')}${button('cancel-chat', '取消')}</div></section>`;
+      }
+      if (!result) return `<section class="xl-card xl-preview"><h2>结果预览</h2>
         ${empty('等待生成', '系统将从当前智能体的已发布知识中查找依据。')}</section>`;
-      const sources = result.citations.map((c, i) => `<li>${i + 1}. ${e(c.title)} · 修订 ${c.version}
-        ${c.source ? ' / ' + e(c.source) : ''}</li>`).join('');
-      return `<section class="xl-card xl-preview"><div class="xl-between"><h2>指令预览</h2>
-        ${badge('知识库 v' + result.kb_revision)}</div>
+      const chat = result.mode === 'chat';
+      const text = chat ? answerText(result.answer) : result.prompt;
+      const sources = result.citations.map((c, i) => {
+        if (chat && !result.answer?.sources.includes(i + 1)) return '';
+        return `<li>${i + 1}. ${e(c.title)} · 修订 ${c.version}${c.source ? ' / ' + e(c.source) : ''}</li>`;
+      }).join('');
+      return `<section class="xl-card xl-preview"><div class="xl-between"><h2>${chat ?
+        '模型结果 · ' + states[result.status] : '指令预览'}</h2>${badge('知识库 v' + result.kb_revision)}</div>
+        ${result.usage ? `<p>${costNote(result.usage)}</p>` : ''}
         ${result.missing_fields?.length ? `<p class="xl-warning">待补充 · ${e(result.missing_fields.join('、'))}</p>` : ''}
         ${result.warnings.map(w => `<p class="xl-warning">${e(w)}</p>`).join('')}
-        ${result.prompt ? `<pre tabindex="0">${e(result.prompt)}</pre>
-          <div class="xl-actions">${button('copy', '复制指令', '', 'primary')}
+        ${text ? `<pre tabindex="0">${e(text)}</pre><div class="xl-actions">
+          ${button('copy', chat ? '复制结果' : '复制指令', '', 'primary')}
+          ${result.answer?.reply_ms ? button('copy-reply', '只复制私信') : ''}
           ${result.adopted ? badge('已采用') : button('adopt', '标记采用')}</div>` : ''}
         ${sources ? `<h3>本次引用</h3><ul>${sources}</ul>` : ''}</section>`;
     }
@@ -252,15 +352,17 @@
       const note = shots ? '每行一镜，按「镜号 | 起止秒数 | 画面动作」填写，从 0 秒连续到总时长。留空重做镜号即处理全部镜头。' :
         creator ? '请先移除姓名、地址和联系方式。只填本次已核实的合作条件，未知项留空。有效期按马来西亚日期判断。' : '';
       return `<div class="xl-grid"><form class="xl-card" id="xlCompose">
-        <div class="xl-between"><h2>${e(name)}</h2>${badge('指令模式')}</div>
+        <div class="xl-between"><h2>${e(name)}</h2>${badge(skill().can_chat ? '可使用 ChatGPT' : '指令模式')}</div>
         <label>商品与规格<select id="xlSku" name="sku">${productOptions(sku, '不关联商品，直接填写材料')}</select></label>
         <label>${label}<textarea name="input" rows="${shots ? 5 : 4}" maxlength="${shots ? 12000 : 2000}"
           ${shots || creator ? 'required' : ''} placeholder="${e(placeholder)}">${e(input)}</textarea></label>
         ${note ? `<p class="xl-note">${note}</p>` : ''}
         ${taskFields()}
-        <p>仅组装可复制的提问，不调用模型。复制前请核对内容。</p>
+        <p>${skill().can_chat ? '生成指令不调用模型。使用 ChatGPT 前需先预览，确认后才发送。' :
+          '仅组装可复制的提问，不调用模型。复制前请核对内容。'}</p>
         <p id="xlProblem" role="alert" hidden></p>
-        <div class="xl-actions"><button class="button primary" type="submit">${result ? '重新生成' : '生成指令'}</button>
+        <div class="xl-actions"><button class="button ${skill().can_chat ? 'secondary' : 'primary'}" type="submit">生成指令</button>
+        ${skill().can_chat ? '<button class="button primary" type="submit" value="chat">预览模型请求</button>' : ''}
         ${button('reset', '清空')}${editable() ? button('go', '管理知识', 'knowledge') : ''}</div>
       </form>${output()}</div>`;
     }
@@ -330,7 +432,8 @@
     function historyList(list) {
       const records = list.results.map(r => `<article class="xl-entry"><div class="xl-between">
         <h3>${e(r.input || '所选商品 · ' + skill().name)}</h3>${r.adopted ? badge('已采用') : ''}</div>
-        <p>${e(date(r.created_at))}</p><div class="xl-actions">
+        <p>${e(date(r.created_at))} · ${r.mode === 'chat' ? states[r.status] : '指令模式'}</p>
+        ${r.usage ? `<p>${costNote(r.usage)}</p>` : ''}<div class="xl-actions">
           ${button('review', '查看与重试', r.id)}${button('remove', '删除记录', r.id, 'danger')}</div></article>`).join('');
       return `<section class="xl-card"><h2>${e(skill().name)} · 我的记录</h2>
         ${records || empty('还没有指令', '生成记录只对本人可见。', button('go', '去生成', 'chat'))}
@@ -360,6 +463,16 @@
     function submit(form, submitter) {
       const values = Object.fromEntries(new FormData(form));
       return perform(async () => {
+        if (form.id === 'xlPricing') {
+          if (values.daily_limit === '') values.daily_limit = null;
+          await api(endpoint('model/'), 'PUT', {...values, enabled: true, version: Number(form.dataset.version)});
+          return () => { toast('模型和预算已保存'); load(); };
+        }
+        if (form.dataset.reconcile) {
+          if (!root.confirm('确认已核实服务商记录？本次结算会更新费用，不能重复核对。')) return;
+          await api(endpoint('model/reconcile/'), 'POST', {...values, call_id: form.dataset.reconcile});
+          return () => { toast('已按原单价结算'); load(); };
+        }
         if (form.id === 'xlCompose') {
           input = values.input.trim();
           sku = values.sku;
@@ -368,15 +481,24 @@
           const chosen = available().find(p => p.skuId === sku);
           if (sku && !chosen) throw new Error('请选择仍在使用的 SKU');
           if (!sku && !input) throw new Error('请填写任务材料或选择商品');
-          requestId ||= root.crypto.randomUUID();
-          const data = await api('runs/', 'POST', {
-            request_id: requestId, skill: code, mode: 'prompt', task: skill().task, input, options,
+          const preview = submitter?.value === 'chat';
+          // An old answer must never look like the outcome of a blocked or pending request.
+          proposal = result = null;
+          panel.querySelector('#xlProblem').hidden = true;
+          panel.querySelector('.xl-preview').outerHTML = output();
+          const payload = {
+            request_id: preview ? root.crypto.randomUUID() : (requestId ||= root.crypto.randomUUID()),
+            skill: code, mode: preview ? 'chat' : 'prompt', task: skill().task, input, options,
             product_id: chosen?.apiProductId || null, sku_id: sku || null
-          });
+          };
+          const data = await api(preview ? 'runs/preview/' : 'runs/', 'POST', payload);
           return () => {
-            result = data;
-            input = data.input;
-            options = data.options || {};
+            proposal = preview ? {info: data, payload} : null;
+            result = preview ? null : data;
+            if (!preview) {
+              input = data.input;
+              options = data.options || {};
+            }
             requestId = null;
             panel.innerHTML = heading() + composer();
             if (root.matchMedia('(max-width: 1060px)').matches) {
@@ -428,14 +550,50 @@
           await api(endpoint(''), 'PATCH', {enabled, version: skill().version});
           return () => { resetTask(); load(); };
         }
-        if (action === 'copy' || action === 'adopt') {
+        if (action === 'pause-model') {
+          if (!root.confirm('暂停本智能体的模型调用？已生成的内容与用量记录仍会保留。')) return;
+          await api(endpoint('model/'), 'PUT', {version: Number(id), enabled: false});
+          return () => { toast('已停用模型，仍可生成指令'); load(); };
+        }
+        if (action === 'cancel-chat') {
+          return () => { proposal = null; panel.innerHTML = heading() + composer(); };
+        }
+        if (action === 'send-chat' && proposal) {
+          const payload = {...proposal.payload, preview_id: proposal.info.preview_id};
+          const control = panel.querySelector('[data-xl="send-chat"]');
+          control.textContent = '正在生成…';
+          let data;
+          try {
+            data = await api('runs/', 'POST', payload);
+          } catch (err) {
+            if (control.isConnected) {
+              control.textContent = '确认发送并生成';
+              if ([400, 409, 429].includes(err.status)) {
+                proposal = null;
+                panel.querySelector('.xl-preview').outerHTML = output();
+              }
+            }
+            throw err;
+          }
+          return () => {
+            proposal = null;
+            result = data;
+            requestId = null;
+            input = data.input;
+            options = data.options || {};
+            panel.innerHTML = heading() + composer();
+            panel.querySelector('.xl-preview').scrollIntoView({block: 'nearest'});
+          };
+        }
+        if (action === 'copy' || action === 'copy-reply' || action === 'adopt') {
           const runPath = 'runs/' + result.id + '/';
-          const checked = action === 'copy' ? await api(runPath) : await api(runPath + 'adopt/', 'POST', {});
+          const checked = action !== 'adopt' ? await api(runPath) : await api(runPath + 'adopt/', 'POST', {});
           return () => {
             result = checked;
-            if (action === 'copy' && checked.prompt) {
-              if (navigator.clipboard) navigator.clipboard.writeText(checked.prompt)
-                .then(() => toast('已复制指令'), () => toast('请在预览中手动复制'));
+            const text = action === 'copy-reply' ? checked.answer?.reply_ms : checked.prompt || answerText(checked.answer);
+            if (action !== 'adopt' && text) {
+              if (navigator.clipboard) navigator.clipboard.writeText(text)
+                .then(() => toast('已复制'), () => toast('请在预览中手动复制'));
               else toast('请在预览中手动复制');
             }
             panel.innerHTML = heading() + composer();
@@ -467,7 +625,7 @@
           if (action === 'next') ++page;
           if (action === 'prev') page = Math.max(1, page - 1);
           edit = action === 'edit' ? item : null;
-          if (action === 'refresh') result = null;
+          if (action === 'refresh') proposal = result = null;
           load().then(() => { if (edit) panel.querySelector('[name="title"]')?.focus(); });
         };
       });
@@ -484,6 +642,9 @@
       submit(event.target, event.submitter);
     });
     panel.addEventListener('change', event => {
+      if (event.target.form?.id === 'xlPricing' && event.target.name === 'provider_id') {
+        for (const key of ['input_price', 'cached_price', 'output_price']) event.target.form.elements[key].value = '';
+      }
       if (event.target.id === 'xlSkill') {
         const selectedSku = sku;
         resetTask();
@@ -499,10 +660,9 @@
       if (event.target.hasAttribute('data-xl-option')) options[event.target.name] = event.target.value;
       panel.querySelector('#xlProblem').hidden = true;
       requestId = null;
-      if (result) {
-        result = null;
+      if (result || proposal) {
+        proposal = result = null;
         panel.querySelector('.xl-preview').outerHTML = output();
-        panel.querySelector('#xlCompose button[type=submit]').textContent = '生成指令';
       }
     });
     document.addEventListener('visibilitychange', () => {

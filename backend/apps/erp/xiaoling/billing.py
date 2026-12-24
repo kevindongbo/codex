@@ -5,6 +5,7 @@ from datetime import datetime, time, timedelta
 from decimal import Decimal, ROUND_CEILING
 
 from django.db.models import Avg, Count, Q, Sum
+from django.http import Http404
 from django.utils import timezone
 from rest_framework.exceptions import APIException, ValidationError
 
@@ -117,16 +118,35 @@ def configure(skill, data, member):
     services.record(member, skill, "model.configure", binding)
 
 
+def material(skill, member, binding, data, day):
+    # Bind confirmation to the member, request, configuration and exact data sent.
+    body, citations = responses.prepare(skill, binding, data)
+    serialized = json.dumps(body, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    scope = [str(member.pk), str(skill.pk), data["request_id"], str(binding.pk), binding.version,
+             skill.version, skill.agent.version, skill.library.revision, str(day), citations,
+             str(data["sku_id"]), str(data["product_id"])]
+    digest = hashlib.sha256(json.dumps(scope, sort_keys=True).encode() + serialized).hexdigest()
+    return digest, body, citations, len(serialized)
+
+
+def still_current(skill, member, binding, data):
+    # Re-read the SKU and current knowledge, without charging or checking the quota twice.
+    try:
+        digest, *_ = material(skill, member, binding, data, briefs.today())
+    except (Http404, ValidationError):
+        return False
+    return digest == data["preview_id"]
+
+
 def preview(skill, member, data):
     binding = ModelBinding.objects.filter(skill=skill).select_related("provider").first()
     if not available(binding):
         raise services.Conflict("模型未启用或服务配置已变化，请主账号重新确认绑定")
-    body, citations = responses.prepare(skill, binding, data)
     day = briefs.today()
     period = day.replace(day=1)
-    serialized = json.dumps(body, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    digest, body, citations, length = material(skill, member, binding, data, day)
     # Conservative local estimate, not a tokenizer or a guarantee about provider billing.
-    ceiling = len(serialized) + 1024
+    ceiling = length + 1024
     held = nanos(rates(binding), (ceiling, 0, binding.max_output_tokens))
     used = skill.calls.filter(month=period).aggregate(
         spent=Sum("cost_nanos", default=0), held=Sum("held_nanos", default=0),
@@ -142,11 +162,6 @@ def preview(skill, member, data):
         remaining = binding.daily_limit - attempts
         if remaining <= 0:
             raise OutOfBudget("你在该智能体的今日次数已用完，马来西亚时间零点重置。仍可生成指令。")
-    # Bind confirmation to the member, request, configuration and exact data sent.
-    scope = [str(member.pk), str(skill.pk), data["request_id"], str(binding.pk), binding.version,
-             skill.version, skill.agent.version, skill.library.revision, str(day), citations,
-             str(data["sku_id"]), str(data["product_id"])]
-    digest = hashlib.sha256(json.dumps(scope, sort_keys=True).encode() + serialized).hexdigest()
     info = {"preview_id": digest, "model": binding.model_name, "instructions": body["instructions"],
             "input": body["input"], "citations": citations, "max_output_tokens": binding.max_output_tokens,
             "reserve_usd": money(held), "month": period.strftime("%Y-%m"),

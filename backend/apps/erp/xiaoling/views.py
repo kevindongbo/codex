@@ -331,8 +331,7 @@ class Runs(Workspace):
         if call.log.status == "pending":
             binding = getattr(call.skill, "binding", None)
             if (not allowed or not billing.available(binding) or binding.version != call.binding_version
-                    or call.skill.version != run.skill_version
-                    or services.run_result(run)["status"] == "outdated"):
+                    or not billing.still_current(call.skill, member, binding, data)):
                 outcome = responses.Outcome("changed", outcome.usage, attempted=outcome.attempted)
             billing.settle(call, outcome, latency)
         # Returning an explicit response commits usage even if the caller lost access.

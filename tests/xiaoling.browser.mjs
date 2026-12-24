@@ -28,6 +28,18 @@ org = ensure_internal_organization(owner)
 Membership.objects.create(user=member, organization=org, role="manager")
 product = Product.objects.create(organization=org, name="帆布包", status="active")
 sku = SKU.objects.create(organization=org, product=product, code="DEMO-A")
+from apps.erp.models import AIProviderConfig
+from apps.erp.xiaoling import responses
+from apps.erp.xiaoling.test_chat import completed
+AIProviderConfig.objects.create(
+    organization=org, name="模拟服务", model_name="demo-model",
+    api_base_url="https://api.openai.com/v1", api_key_encrypted="mock-only",
+)
+def fake_post(provider, body, timeout):
+    if "模拟超时" in body["input"]:
+        raise TimeoutError
+    return 200, completed({"drafts": ["Ke pejabat", "Beg santai", "Gaya harian"], "tags": ["#beg"], "sources": [1]})
+responses.post = fake_post
 client = APIClient()
 print(json.dumps(dict(org=org.pk, owner=owner.pk, member=member.pk, pid=product.pk, sku=sku.pk), default=str))
 for raw in sys.stdin:
@@ -56,6 +68,7 @@ page.on('pageerror', err => errors.push(err.message));
 page.on('dialog', dialog => dialog.accept());
 let member = false;
 let expectedBadTimeline = false;
+let budgetBlocked = false;
 try {
   const ids = await read();
   const origin = 'http://127.0.0.1:8198';
@@ -70,7 +83,8 @@ try {
       backend.stdin.write(JSON.stringify({member, method: req.method(), org: req.headers()['x-organization-id'],
         path: url.pathname + url.search, body: req.postData()}) + '\n');
       const result = await read();
-      const expectedFailure = expectedBadTimeline && url.pathname === '/api/xiaoling/runs/' && result.status === 400;
+      const expectedFailure = (expectedBadTimeline && url.pathname === '/api/xiaoling/runs/' && result.status === 400)
+        || (budgetBlocked && url.pathname === '/api/xiaoling/runs/preview/' && result.status === 429);
       if (result.status >= 400 && !expectedFailure) errors.push([url.pathname, result.status, result.body.slice(0, 160)]);
       return route.fulfill({...result, contentType: 'application/json'});
     }
@@ -271,9 +285,100 @@ try {
   await waitText('已启用');
   await go('knowledge');
   await waitText('已发布');
+  // Exercise the two-step model path with an in-memory service and no network.
+  await go('model');
+  const price = name => page.locator('#xlPricing [name=' + name + ']');
+  await price('provider_id').selectOption({index: 1});
+  await price('input_price').fill('2');
+  await price('cached_price').fill('0.5');
+  await price('output_price').fill('8');
+  await price('monthly_budget').fill('1.00');
+  await price('daily_limit').fill('2');
+  await page.click('#xlPricing button[type=submit]');
+  await waitText('已绑定');
+  await checkWidth();
+  await go('chat');
+  await option('input').fill('帆布包日常');
+  await page.selectOption('#xlSku', ids.sku);
+  const preview = () => page.click('#xlCompose button[value=chat]');
+  await preview();
+  await waitText('确认发送范围');
+  await waitText('今日剩余 2 / 2 次，确认发送将使用 1 次。');
+  assert.match(await prompt(), /DEMO-A/);
+  assert.match(await prompt(), /青叶七号/);
+  assert.doesNotMatch(await prompt(), /mock-only/);
+  await click('cancel-chat');
+  assert.equal(await option('input').inputValue(), '帆布包日常');
+  await preview();
+  await waitText('确认发送范围');
+  await option('input').fill('帆布包通勤新款');
+  assert.equal(await page.locator('[data-xl=send-chat]').count(), 0);
+  await preview();
+  await click('send-chat');
+  await waitText('模型结果 · 已完成');
+  assert.match(await prompt(), /Beg santai/);
+  assert.match(await page.innerText('.xl-preview'), /0\.0003/);
+  await click('copy');
+  await page.waitForFunction(() => window.copiedPrompt?.includes('Beg santai'));
+  await go('model');
+  await waitText('1 / 1');
+  await waitText('US$0.0003');
+  assert.equal(await price('daily_limit').inputValue(), '2');
+  await waitText('平均耗时');
+  await page.setViewportSize({width: 390, height: 844});
+  await checkWidth();
+  await page.setViewportSize({width: 1440, height: 930});
+  await price('monthly_budget').fill('0');
+  await page.click('#xlPricing button[type=submit]');
+  await page.waitForSelector('#xlPricing[data-version="2"]');
+  await go('chat');
+  budgetBlocked = true;
+  await preview();
+  await page.waitForSelector('#xlProblem:not([hidden])');
+  assert.match(await page.innerText('#xlProblem'), /预算不足/);
+  assert.equal(await page.locator('.xl-preview pre').count(), 0);
+  budgetBlocked = false;
+  await submit();
+  await waitText('指令预览');
+  assert.match(await prompt(), /马来西亚 TikTok/);
+  await go('model');
+  await price('monthly_budget').fill('1.00');
+  await page.click('#xlPricing button[type=submit]');
+  await page.waitForSelector('#xlPricing[data-version="3"]');
+  await go('chat');
+  await option('input').fill('模拟超时');
+  await preview();
+  await waitText('今日剩余 1 / 2 次，确认发送将使用 1 次。');
+  await click('send-chat');
+  await waitText('模型结果 · 待核对');
+  assert.equal(await option('input').inputValue(), '模拟超时');
+  await go('model');
+  await waitText('1 / 2');
+  await page.click('.xl-settings summary');
+  for (const [key, value] of Object.entries({input_tokens: 100, cached_tokens: 40, output_tokens: 20})) {
+    await page.fill('[data-reconcile] [name=' + key + ']', String(value));
+  }
+  await page.click('[data-reconcile] button');
+  await waitText('US$0.0006');
+  await waitText('50%');
+  assert.equal(await page.locator('[data-reconcile]').count(), 0);
+  await go('chat');
+  budgetBlocked = true;
+  await preview();
+  await page.waitForSelector('#xlProblem:not([hidden])');
+  assert.match(await page.innerText('#xlProblem'), /今日次数已用完/);
+  budgetBlocked = false;
+  await go('model');
+  await click('pause-model');
+  await waitText('未启用');
+  await go('chat');
+  await page.waitForSelector('#xlCompose');
+  assert.equal(await page.locator('#xlCompose [value=chat]').count(), 0);
+  await go('knowledge');
+  await waitText('已发布');
   await login(true);
   await page.waitForSelector('#xlCompose');
-  assert.equal(await page.locator('#xlSide [data-value=knowledge], #xlSide [data-value=skills]').count(), 0);
+  assert.equal(await page.locator('#xlSide [data-value=knowledge], #xlSide [data-value=skills], #xlSide [data-value=model]').count(), 0);
   assert.equal(await page.inputValue('#xlCompose textarea'), '');
   assert.doesNotMatch(await page.innerText('#xlDesk'), /青叶七号|测试助手/);
   await go('history');
@@ -283,7 +388,7 @@ try {
   assert.doesNotMatch(await page.innerText('#xlDesk'), /进门|独立标记|早高峰|过期测试政策/);
   assert.doesNotMatch(await page.evaluate(() => JSON.stringify(localStorage)), /青叶七号|帆布包通勤/);
   assert.deepEqual(errors, []);
-  console.log('PASS four skills, SKU, knowledge lifecycle, creator expiry, shot timing, replay, grants, session isolation and responsive layouts');
+  console.log('PASS model preview, daily quota, monthly budget, timeout, settlement, four skills, SKU, knowledge lifecycle, creator expiry, shot timing, replay, grants, session isolation and responsive layouts');
 } catch (err) {
   console.error(errors, await page.locator('#toast').textContent({timeout: 500}).catch(() => ''));
   throw err;

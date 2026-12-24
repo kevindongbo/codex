@@ -295,6 +295,34 @@ class ChatTests(TestCase):
         self.assertEqual(result["citations"], [])
         self.assertEqual(self.send(self.path)["usage"]["requests"], 1)
 
+    def test_recheck_product_and_full_library_before_accepting_the_result(self):
+        self.configure()
+        selected = {"sku_id": str(self.sku.pk), "product_id": str(self.product.pk)}
+
+        def change_sku(*args):
+            self.sku.attributes = {"颜色": "变更颜色"}
+            self.sku.save()
+            return 200, completed()
+
+        def disable_sku(*args):
+            self.sku.active = False
+            self.sku.save()
+            return 200, completed()
+
+        def publish(*args):
+            self.add("帆布包新规则")
+            return 200, completed()
+
+        for change in (publish, change_sku, disable_sku):
+            self.transport.side_effect = change
+            data = self.confirm(**selected)
+            result = self.send("runs/", data, 201)
+            self.assertEqual(result["status"], "outdated")
+            self.assertIsNone(result["answer"])
+            self.assertIsNone(self.send("runs/", data)["answer"])
+        self.assertEqual(self.send(self.path)["usage"]["cost_usd"], "0.000900000")
+        self.assertEqual(self.transport.call_count, 3)
+
     def test_four_models_use_only_their_own_knowledge_and_validate_timing(self):
         script = "01 | 0-3 | 帆布包\n02 | 3-15 | 出门"
         shots = [{"number": 1, "start": 0, "end": 3, "text": "镜头一"},
@@ -320,6 +348,8 @@ class ChatTests(TestCase):
             result = self.send("runs/", data, 201)
             self.assertEqual(result["status"], "completed", result)
             body = self.transport.call_args.args[1]
+            self.assertEqual("镜头的 number" in body["instructions"], task in ("script", "shot_prompts"))
+            self.assertEqual("三条不重复" in body["instructions"], task == "product_title")
             for j in range(4):
                 self.assertEqual(f"独立资料{j}" in body["input"], i == j)
         shots[0]["end"] = 7
