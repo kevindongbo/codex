@@ -28,6 +28,28 @@ class SwitchSkill(Expected):
     enabled = serializers.BooleanField()
 
 
+class Revision(Expected):
+    draft_revision = serializers.IntegerField(min_value=0)
+
+
+class Draft(Revision):
+    instruction = serializers.CharField(max_length=2000, required=False)
+    from_version = serializers.IntegerField(min_value=1, required=False)
+
+    def validate(self, data):
+        if ("instruction" in data) == ("from_version" in data):
+            raise serializers.ValidationError("请提供工作指令或历史版本号其中一项")
+        return data
+
+
+class Trial(Revision):
+    input = serializers.CharField(max_length=12000)
+
+
+class Recycle(StrictInput):
+    confirmation = serializers.RegexField(r"^[0-9a-f]{64}$")
+
+
 class Grant(Expected):
     member_id = serializers.UUIDField()
     level = serializers.ChoiceField(choices=[*SkillGrant.Level.values, "none"])

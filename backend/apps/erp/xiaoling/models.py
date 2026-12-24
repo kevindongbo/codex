@@ -8,6 +8,7 @@ class Agent(OrganizationScopedModel):
     code = models.SlugField(max_length=60)
     name = models.CharField(max_length=60)
     enabled = models.BooleanField(default=True)
+    archived = models.BooleanField(default=False)
     version = models.PositiveIntegerField(default=1)
 
     class Meta:
@@ -21,6 +22,26 @@ class Skill(TimeStampedModel):
     agent = models.OneToOneField(Agent, related_name="skill", on_delete=models.CASCADE)
     instruction = models.TextField()
     version = models.PositiveIntegerField(default=1)
+    draft_instruction = models.TextField(blank=True, default="")
+    draft_revision = models.PositiveIntegerField(default=0)
+    draft_origin = models.PositiveIntegerField(null=True)
+    draft_tested_at = models.DateTimeField(null=True)
+
+
+class SkillVersion(TimeStampedModel):
+    """Append-only published instructions. A rollback also creates a new row."""
+    skill = models.ForeignKey(Skill, on_delete=models.CASCADE, related_name="versions")
+    number = models.PositiveIntegerField()
+    instruction = models.TextField()
+    author = models.ForeignKey(Membership, null=True, on_delete=models.SET_NULL)
+    from_version = models.PositiveIntegerField(null=True)
+    tested_at = models.DateTimeField(null=True)
+
+    class Meta:
+        ordering = ("-number",)
+        constraints = [
+            models.UniqueConstraint(fields=("skill", "number"), name="xl_skill_number")
+        ]
 
 
 class SkillGrant(TimeStampedModel):
@@ -28,6 +49,7 @@ class SkillGrant(TimeStampedModel):
         USE = "use", "使用"
         EDIT = "edit", "维护草稿"
         PUBLISH = "publish", "发布与撤回"
+        MANAGE = "manage", "角色负责人"
 
     skill = models.ForeignKey(Skill, on_delete=models.CASCADE, related_name="grants")
     member = models.ForeignKey(Membership, on_delete=models.CASCADE)

@@ -4,18 +4,18 @@ from django.db import transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.utils.cache import patch_cache_control
-from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
+from rest_framework.exceptions import MethodNotAllowed, NotFound, PermissionDenied, ValidationError
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from ..models import Membership
 from ..permissions import is_owner, request_organization
-from . import billing, briefs, responses, services, tasks
+from . import billing, briefs, responses, services, tasks, versions
 from . import serializers as inputs
 from .models import Agent, KnowledgeBase, KnowledgeItem, ModelCall, Skill, SkillGrant, SkillRun
 
-LEVELS = {"use": 1, "edit": 2, "publish": 3, "owner": 4}
+LEVELS = {"use": 1, "edit": 2, "publish": 3, "manage": 4, "owner": 5}
 
 
 def read(schema, request):
@@ -73,7 +73,7 @@ class Workspace(APIView):
 
     def access(self, code, minimum="use", *, lock=False, include_disabled=False):
         # All writes, including revocation, lock the same parent before checking grants.
-        agents = Agent.objects.filter(organization=self.org)
+        agents = Agent.objects.filter(organization=self.org, archived=False)
         if lock:
             agents = agents.select_for_update()
         if not (include_disabled and self.owner):
@@ -103,7 +103,9 @@ class Skills(Workspace):
         ] if self.owner else []
         return Response({
             "can_manage": self.owner, "available": available,
-            "skills": [describe(a, "owner" if self.owner else levels[a.skill.pk]) for a in agents],
+            "skills": [describe(a, "owner" if self.owner else levels[a.skill.pk]) for a in agents if not a.archived],
+            "archived": [{"code": a.code, "name": a.name, "version": a.version}
+                         for a in agents if self.owner and a.archived],
         })
 
     @transaction.atomic
@@ -117,9 +119,44 @@ class Skills(Workspace):
         if not created:
             raise services.Conflict("该智能体标识已存在")
         skill = Skill.objects.create(agent=agent, instruction=instruction)
+        skill.versions.create(number=skill.version, instruction=instruction, author=self.member)
         KnowledgeBase.objects.create(skill=skill)
         services.record(self.member, skill, "skill.create", agent)
         return Response(describe(agent, "owner"), status=201)
+
+
+class Versions(Workspace):
+    def get(self, request, code, action=None):
+        if action:
+            raise MethodNotAllowed("GET")
+        return Response(versions.state(self.access(code, "manage")))
+
+    @transaction.atomic
+    def post(self, request, code, action="draft"):
+        skill = self.access(code, "manage", lock=True)
+        schema = {"draft": inputs.Draft, "try": inputs.Trial}.get(action, inputs.Revision)
+        return Response(versions.change(skill, self.member, read(schema, request), action))
+
+
+class Impact(Workspace):
+    def get(self, request, code):
+        self.require_owner()
+        return Response(versions.impact(self.access(code, include_disabled=True)))
+
+
+class Lifecycle(Workspace):
+    @transaction.atomic
+    def post(self, request, code, restore=False):
+        self.require_owner()
+        if restore:
+            agent = get_object_or_404(Agent.objects.select_for_update(), organization=self.org, code=code, archived=True)
+            if agent.version != read(inputs.Expected, request)["version"]:
+                raise services.Conflict()
+            versions.set_archived(agent, self.member, False)
+            return Response(describe(agent, "owner"))
+        skill = self.access(code, lock=True, include_disabled=True)
+        versions.archive(skill, self.member, read(inputs.Recycle, request)["confirmation"])
+        return Response({"archived": True})
 
 
 class Switch(Workspace):
@@ -325,7 +362,7 @@ class Runs(Workspace):
         run = call.run
         member = Membership.objects.filter(pk=self.member.pk, organization=self.org, active=True,
                                            user__is_active=True).select_related("user").first()
-        allowed = bool(run and not run.deleted and agent.enabled and member and (
+        allowed = bool(run and not run.deleted and agent.enabled and not agent.archived and member and (
             is_owner(member.user) or call.skill.grants.filter(member=member).exists()
         ))
         if call.log.status == "pending":
