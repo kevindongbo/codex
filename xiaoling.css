@@ -123,6 +123,35 @@ body:has(#xlNav.active) #xlSide { display: block; }
 .xl-card .xl-origin { color: var(--teal-dark); padding: 8px 12px; border-radius: 8px; }
 #xlDesk [readonly] { background: #f5f8fa; }
 #xlDesk [hidden] { display: none; }
+.xl-import .xl-formats { margin: 18px 0; }
+.xl-import summary {
+  cursor: pointer; color: var(--teal-dark); font-size: 13px; font-weight: 650; line-height: 1.65;
+}
+.xl-import pre {
+  padding: 12px; border-radius: 8px; background: #f4f8fa; font-size: 13px;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.xl-import #xlFileNames:empty { display: none; }
+#xlDesk .xl-import input[type=file] { width: 100%; border: 1px dashed #9cbdbd; background: #f8fcfb; }
+.xl-import input::file-selector-button {
+  border: 0; background: var(--teal-soft); color: var(--teal-dark); font-weight: 650;
+  padding: 8px 12px; margin-right: 10px; border-radius: 6px; cursor: pointer;
+}
+.xl-import .xl-check { display: flex; align-items: center; margin: 0; cursor: pointer; }
+.xl-import .xl-import-controls { margin: 16px 0; }
+#xlDesk .xl-import-controls select { width: auto; min-width: 142px; }
+.xl-import-report { margin: 0 0 16px; padding: 12px 14px; border-radius: 8px; background: #f4f8fa; }
+.xl-import-report p, .xl-import-report li { margin: 0; color: var(--ink); }
+.xl-import-report details { margin-top: 6px; max-height: 200px; overflow: auto; }
+#xlHiddenSelections { color: #7b5210; }
+.xl-import-rows { max-height: 55vh; overflow: auto; padding-right: 6px; }
+.xl-import details h3 { margin-top: 14px; }
+.xl-import .xl-entry p { margin: 6px 0 10px; }
+.xl-import .xl-entry .xl-actions { min-width: 0; }
+.xl-import :is([data-result=changed], [data-result=conflict]) .xl-badge { background: #fff0cf; color: #7b5210; }
+.xl-import [data-result=invalid] .xl-badge { background: #fce7e5; color: #92382e; }
+.xl-import :is([data-result=deleted], [data-result=duplicate]) .xl-badge { background: #edf1f5; color: #4c5f73; }
+#xlImportBatch .xl-entry { margin-top: 14px; }
 @media (max-width: 480px) {
   .xl-settings .xl-stats div { padding: 11px; }
   .xl-settings .xl-fields label { font-size: 12px; }

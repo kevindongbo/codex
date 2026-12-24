@@ -11,7 +11,7 @@
     const nav = document.getElementById('xlNav');
     const side = document.getElementById('xlSide');
     const panel = document.getElementById('xlDesk');
-    const tabs = {chat: '内容生成', knowledge: '知识库', history: '个人历史', versions: '指令版本', skills: '智能体管理', model: '模型与费用'};
+    const tabs = {chat: '内容生成', knowledge: '知识库', imports: '批量导入', history: '个人历史', versions: '指令版本', skills: '智能体管理', model: '模型与费用'};
     const managing = () => tab === 'skills' || tab === 'model';
     let proposal = null;
     const access = {none: '未授权', use: '使用', edit: '维护草稿', publish: '发布与撤回', manage: '角色负责人', owner: '主账号'};
@@ -36,6 +36,12 @@
     const option = (id, label, value) =>
       `<option value="${e(id)}" ${id === value ? 'selected' : ''}>${e(label)}</option>`;
 
+    const importer = root.createXiaolingImports?.({
+      api, endpoint, skill, publisher, e, button, badge, date, empty, pager, productOptions, compareText, panel, toast,
+      render: body => { panel.innerHTML = heading() + body; },
+      reload: () => { resetList(); load(); },
+    });
+
     function productOptions(value, placeholder) {
       const choices = available();
       const missing = value && !choices.some(p => p.skuId === value);
@@ -53,6 +59,7 @@
     }
 
     function resetList() {
+      importer?.clear();
       page = 1;
       query = '';
       trash = false;
@@ -84,6 +91,7 @@
       const entering = visible && (!active || nextTab !== tab);
       if (!visible && active) {
         ++epoch;
+        importer?.clear();
         busy = false;
         panel.replaceChildren();
         proposal = edit = result = transfer = revisions = null;
@@ -124,10 +132,10 @@
     }
 
     function sidebar() {
-      const icons = {chat: '✎', knowledge: '▤', history: '◷', versions: '≡', skills: '⚙', model: '◫'};
+      const icons = {chat: '✎', knowledge: '▤', imports: '⇩', history: '◷', versions: '≡', skills: '⚙', model: '◫'};
       const links = Object.entries(tabs).filter(([key]) =>
         key === 'versions' ? canVersion() :
-        key === 'model' ? owner && skills.length : key === 'skills' ? owner : skill()?.enabled && (key !== 'knowledge' || editable()));
+        key === 'model' ? owner && skills.length : key === 'skills' ? owner : skill()?.enabled && (!['knowledge', 'imports'].includes(key) || editable()));
       side.innerHTML = `<div class="sidebar-heading"><span>小灵工作台</span><small>TikTok · 马来西亚</small></div>
         <nav class="sidebar-nav" aria-label="小灵功能"><div class="sidebar-group"><p>工作区</p>
         ${links.map(([key, label]) => `<button type="button" data-xl="go" data-value="${key}"
@@ -176,7 +184,7 @@
           toast('当前账号尚未获授权');
           return navigate('products');
         }
-        if ((tab === 'knowledge' && !editable()) || (tab === 'versions' && !canVersion()) ||
+        if ((['knowledge', 'imports'].includes(tab) && !editable()) || (tab === 'versions' && !canVersion()) ||
             (managing() && !owner)) return navigate('xiaoling', 'chat');
         sidebar();
         if (!skills.length || (!skill()?.enabled && !managing())) {
@@ -190,6 +198,15 @@
           if (!valid()) return;
           rows = list.results;
           body = library(list);
+        } else if (tab === 'imports') {
+          if (!importer) {
+            panel.innerHTML = heading() + empty('导入组件加载失败', '请重新加载网页后再试。');
+            return;
+          }
+          importer.clear();
+          const list = await api(endpoint('imports/') + '?page=' + page);
+          if (!valid()) return;
+          body = importer.home(list);
         } else if (tab === 'history') {
           const list = await api('runs/?skill=' + encodeURIComponent(code) + '&page=' + page);
           if (!valid()) return;
@@ -552,7 +569,7 @@
       const item = edit || {};
       return `<div class="xl-grid xl-library"><section class="xl-card">
         <div class="xl-between"><h2>${e(skill().name)} · ${trash ? '回收站' : '知识库'}</h2>
-        ${button('trash', trash ? '返回知识库' : '回收站')}</div>
+        <div class="xl-actions">${button('go', '批量导入', 'imports')}${button('trash', trash ? '返回知识库' : '回收站')}</div></div>
         <form class="xl-actions xl-search" id="xlSearch"><input type="search" name="query" value="${e(query)}" aria-label="搜索知识" placeholder="标题、标签或正文" maxlength="120">
         <button class="button secondary" type="submit">搜索</button></form>
         ${cards || empty(trash ? '回收站为空' : '暂无匹配知识', query ? '请调整搜索词。' : '仅已发布的条目会进入指令。')}
@@ -612,7 +629,7 @@
       busy = true;
       panel.setAttribute('inert', '');
       try {
-        const after = await work();
+        const after = await work(valid);
         if (valid() && after) after();
       } catch (err) {
         if (valid()) failure(err);
@@ -625,6 +642,7 @@
     }
 
     function submit(form, submitter) {
+      if (tab === 'imports') return perform(valid => importer.submit(form, valid));
       const values = Object.fromEntries(new FormData(form));
       return perform(async () => {
         if (form.id === 'xlDraft') {
@@ -724,6 +742,7 @@
 
     function act(action, id) {
       return perform(async () => {
+        if (tab === 'imports' && action.startsWith('import-')) return importer.act(action, id);
         if (action === 'go') return () => navigate('xiaoling', id);
         if (action === 'open-transfer') {
           const source = await api('runs/' + result.id + '/');
@@ -894,6 +913,7 @@
       submit(event.target, event.submitter);
     });
     panel.addEventListener('change', event => {
+      if (tab === 'imports') importer?.change(event.target);
       if (event.target.form?.id === 'xlTransfer' && event.target.name === 'target') {
         const rules = panel.querySelector('#xlCarryRules');
         if (rules) rules.hidden = event.target.value !== 'video-prompt';
