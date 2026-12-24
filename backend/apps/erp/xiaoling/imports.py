@@ -36,6 +36,22 @@ def record(skill, actor, batch, action):
     skill.events.create(actor=actor, action="import." + action, object_id=batch.pk, version=skill.library.revision)
 
 
+def confirmation_report(library, rows, selected):
+    """Record the outcome, never skipped filenames, titles or bodies."""
+    before = library.items.filter(deleted=False).count()
+    created = sum(row["index"] in selected and row["status"] == "new" for row in rows)
+    skipped = []
+    for row in rows:
+        if row["index"] in selected:
+            continue
+        unchecked = row["status"] in ("new", "changed")
+        skipped.append({"file": row["file"], "location": row["location"],
+                        "status": "unchecked" if unchecked else row["status"],
+                        "reason": "未勾选" if unchecked else row["reason"]})
+    return {"total": len(rows), "before": before, "after": before + created, "created": created,
+            "updated": len(selected) - created, "skipped": skipped}
+
+
 def confirm(skill, actor, batch, data):
     if batch.actor_id != actor.pk:
         raise NotFound()
@@ -53,6 +69,7 @@ def confirm(skill, actor, batch, data):
     chosen = {r["index"]: r for r in rows if r["status"] in ("new", "changed")}
     if not set(data["selected"]).issubset(chosen):
         raise ValidationError("仅可选择本次预览中的新增项和变更项")
+    batch.report = confirmation_report(skill.library, rows, set(data["selected"]))
     entries = []
     for index in data["selected"]:
         row = chosen[index]
@@ -71,7 +88,7 @@ def confirm(skill, actor, batch, data):
     ImportEntry.objects.bulk_create(entries)
     batch.selected = data["selected"]
     batch.confirmed_at = timezone.now()
-    batch.save(update_fields=["confirmed_at", "selected", "updated_at"])
+    batch.save(update_fields=["confirmed_at", "selected", "report", "updated_at"])
     record(skill, actor, batch, "confirm")
 
 
@@ -121,7 +138,7 @@ def inspect(skill, batch):
     counts["publishable"] = sum(1 for r in rows if r["status"] == "draft" and not r["blocked"])
     check = digest([batch.pk, batch.withdrawn_at, skill.agent.version, skill.library.revision, rows, versions])
     return {"id": batch.pk, "confirmed_at": batch.confirmed_at, "withdrawn_at": batch.withdrawn_at,
-            "entries": rows, "counts": counts, "confirmation": check}, entries
+            "entries": rows, "counts": counts, "report": batch.report, "confirmation": check}, entries
 
 
 def revert(library, entry):

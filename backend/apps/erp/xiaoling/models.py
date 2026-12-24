@@ -101,6 +101,7 @@ class ImportBatch(TimeStampedModel):
     request_digest = models.CharField(max_length=64)
     preview_digest = models.CharField(max_length=64)
     selected = models.JSONField(default=list)
+    report = models.JSONField(default=dict)
     confirmed_at = models.DateTimeField(null=True)
     withdrawn_at = models.DateTimeField(null=True)
 

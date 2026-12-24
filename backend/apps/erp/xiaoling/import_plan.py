@@ -45,10 +45,11 @@ def prepare(skill, data):
     sku_ids = dict(scope)
     default_code = next((code for code, pk in sku_ids.items() if pk == default), "")
     redact = briefs.redact if skill.agent.code == "creator-ops" else lambda text: text
+    file_numbers = {f["name"]: number for number, f in enumerate(data["files"], 1)}
     rows = []
     for index, (filename, location, key, fields) in enumerate(parts, 1):
         name = redact(filename)
-        row = {"index": index, "filename": name, "location": location, "status": "invalid"}
+        row = {"index": index, "file": file_numbers[filename], "filename": name, "location": location, "status": "invalid"}
         rows.append(row)
         if not key:
             row["reason"] = fields

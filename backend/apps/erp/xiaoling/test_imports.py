@@ -90,6 +90,24 @@ class ImportTests(TestCase):
         self.confirm(plan)
         self.assertEqual(KnowledgeItem.objects.count(), 3)
 
+    def test_confirmed_report_is_stable_and_omits_unselected_material(self):
+        self.add("已有知识")
+        plan = self.preview(catalog(record("A", "原说明"), record("B", "不应留存的正文"),
+                                    record("C", "原说明")), upload("错误.csv", "标题,正文\n空行,"))
+        first = self.confirm(plan, [1])
+        report = first["report"]
+        self.assertEqual((report["total"], report["created"], report["updated"]), (4, 1, 0))
+        self.assertEqual((report["before"], report["after"]), (1, 2))
+        self.assertEqual([row["status"] for row in report["skipped"]], ["unchecked", "duplicate", "invalid"])
+        self.assertEqual([row["file"] for row in report["skipped"]], [1, 1, 2])
+        self.assertNotIn("不应留存", str(first))
+        self.assertNotIn("错误.csv", str(first))
+        next_batch = self.confirm(self.preview(catalog(record("A", "改动说明"))), [1])
+        self.assertEqual(next_batch["report"], dict(total=1, before=2, after=2, created=0, updated=1, skipped=[]))
+        self.action(next_batch, "withdraw")
+        self.action(self.detail(first), "withdraw")
+        self.assertEqual(self.detail(first)["report"], report)
+
     def test_type_size_path_and_role_validation(self):
         for files in ([], [upload("../private.txt", "a")], [upload("a.exe", "a")],
                       [upload("a.md", "甲" * 90000)], [upload("a.txt", "a\0b")],
