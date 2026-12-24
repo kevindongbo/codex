@@ -98,6 +98,7 @@ class PriceInput(StrictInput):
     enabled = serializers.BooleanField()
     provider_id = serializers.UUIDField(required=False)
     monthly_budget = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=0, required=False)
+    daily_limit = serializers.IntegerField(min_value=0, max_value=100000, allow_null=True, required=False)
     input_price = serializers.DecimalField(max_digits=10, decimal_places=6, min_value=0, required=False)
     cached_price = serializers.DecimalField(max_digits=10, decimal_places=6, min_value=0, required=False)
     output_price = serializers.DecimalField(max_digits=10, decimal_places=6, min_value=0, required=False)
@@ -107,7 +108,7 @@ class PriceInput(StrictInput):
     def validate(self, data):
         if not data["enabled"] and set(data) == {"version", "enabled"}:
             return data
-        if set(data) != set(self.fields):
+        if set(self.fields) - set(data) - {"daily_limit"}:
             raise serializers.ValidationError("请补全模型、预算、单价、输出上限及超时")
         if not data["input_price"] or not data["output_price"] or data["cached_price"] > data["input_price"]:
             raise serializers.ValidationError("输入与输出单价应大于零，缓存单价不能高于输入单价")

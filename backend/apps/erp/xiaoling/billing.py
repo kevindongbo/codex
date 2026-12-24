@@ -1,10 +1,10 @@
 """Monthly, per-Skill USD estimates. Reserve and settle while holding the parent Agent lock."""
 import hashlib
 import json
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 from decimal import Decimal, ROUND_CEILING
 
-from django.db.models import Count, Q, Sum
+from django.db.models import Avg, Count, Q, Sum
 from django.utils import timezone
 from rest_framework.exceptions import APIException, ValidationError
 
@@ -52,12 +52,18 @@ def month():
 def summary(skill, binding, period):
     total = skill.calls.filter(month=period).aggregate(
         requests=Count("pk"), successes=Count("pk", filter=Q(log__status="success")),
+        failures=Count("pk", filter=Q(log__status="failed")),
+        latency=Avg("log__latency_ms", filter=Q(log__status__in=("success", "failed"))),
         pending=Count("pk", filter=Q(held_nanos__gt=0)),
         input_tokens=Sum("log__input_tokens", default=0), cached_tokens=Sum("cached_tokens", default=0),
         output_tokens=Sum("log__output_tokens", default=0),
         cost=Sum("cost_nanos", default=0), held=Sum("held_nanos", default=0),
     )
     spent, held = total.pop("cost"), total.pop("held")
+    settled = total["successes"] + total["failures"]
+    latency = total.pop("latency")
+    total["average_latency_ms"] = round(latency) if latency is not None else None
+    total["failure_percent"] = round(total["failures"] * 100 / settled, 2) if settled else None
     budget = int(binding.monthly_budget * NANO) if binding else 0
     return {**total, "month": period.strftime("%Y-%m"), "cost_usd": money(spent), "held_usd": money(held),
             "remaining_usd": money(max(0, budget - spent - held)), "over_usd": money(max(0, spent + held - budget))}
@@ -79,11 +85,13 @@ def report(skill):
         "binding": None if not binding else {
             "provider_id": binding.provider_id, "model": binding.model_name, "enabled": binding.enabled,
             "version": binding.version, "monthly_budget": str(binding.monthly_budget), **rates(binding),
+            "daily_limit": binding.daily_limit,
             "max_output_tokens": binding.max_output_tokens, "timeout_seconds": binding.timeout_seconds,
         },
         "available": available(binding), "usage": summary(skill, binding, month()),
         "unresolved": [{"id": c.pk, "at": c.created_at, "model": c.log.model_name, "held_usd": money(c.held_nanos),
-                        "can_reconcile": can_reconcile(c), "error_code": c.log.error_code} for c in unresolved],
+                        "can_reconcile": can_reconcile(c), "error_code": c.log.error_code,
+                        "reason": responses.MESSAGES.get(c.log.error_code, "")} for c in unresolved],
     }
 
 
@@ -114,22 +122,35 @@ def preview(skill, member, data):
     if not available(binding):
         raise services.Conflict("模型未启用或服务配置已变化，请主账号重新确认绑定")
     body, citations = responses.prepare(skill, binding, data)
-    period = month()
+    day = briefs.today()
+    period = day.replace(day=1)
     serialized = json.dumps(body, sort_keys=True, ensure_ascii=False).encode("utf-8")
     # Conservative local estimate, not a tokenizer or a guarantee about provider billing.
     ceiling = len(serialized) + 1024
     held = nanos(rates(binding), (ceiling, 0, binding.max_output_tokens))
-    usage = summary(skill, binding, period)
-    if held > int(Decimal(usage["remaining_usd"]) * NANO):
+    used = skill.calls.filter(month=period).aggregate(
+        spent=Sum("cost_nanos", default=0), held=Sum("held_nanos", default=0),
+    )
+    if held + used["spent"] + used["held"] > int(binding.monthly_budget * NANO):
         raise OutOfBudget()
+    remaining = None
+    if binding.daily_limit is not None:
+        start = datetime.combine(day, time.min, tzinfo=briefs.MY)
+        # Include in-flight, failed and deleted runs. Replaying a request never reaches this check.
+        attempts = skill.calls.filter(month=period, log__requested_by_id=member.user_id,
+                                      created_at__gte=start, created_at__lt=start + timedelta(days=1)).count()
+        remaining = binding.daily_limit - attempts
+        if remaining <= 0:
+            raise OutOfBudget("你在该智能体的今日次数已用完，马来西亚时间零点重置。仍可生成指令。")
     # Bind confirmation to the member, request, configuration and exact data sent.
     scope = [str(member.pk), str(skill.pk), data["request_id"], str(binding.pk), binding.version,
-             skill.version, skill.agent.version, skill.library.revision, str(period), citations,
+             skill.version, skill.agent.version, skill.library.revision, str(day), citations,
              str(data["sku_id"]), str(data["product_id"])]
     digest = hashlib.sha256(json.dumps(scope, sort_keys=True).encode() + serialized).hexdigest()
     info = {"preview_id": digest, "model": binding.model_name, "instructions": body["instructions"],
             "input": body["input"], "citations": citations, "max_output_tokens": binding.max_output_tokens,
-            "reserve_usd": money(held), "month": usage["month"]}
+            "reserve_usd": money(held), "month": period.strftime("%Y-%m"),
+            "daily_limit": binding.daily_limit, "daily_remaining": remaining}
     return binding, body, info, period, held
 
 

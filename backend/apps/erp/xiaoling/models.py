@@ -113,6 +113,8 @@ class ModelBinding(TimeStampedModel):
     cached_price = models.DecimalField(max_digits=10, decimal_places=6)
     output_price = models.DecimalField(max_digits=10, decimal_places=6)
     monthly_budget = models.DecimalField(max_digits=10, decimal_places=2)
+    # Per member, per Malaysian calendar day. Null leaves only the shared budget.
+    daily_limit = models.PositiveIntegerField(null=True)
 
 
 class ModelCall(TimeStampedModel):

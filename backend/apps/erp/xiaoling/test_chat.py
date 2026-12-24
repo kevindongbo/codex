@@ -8,7 +8,7 @@ from django.test import TestCase
 from django.utils import timezone
 
 from ..models import AIInvocationLog, AIProviderConfig, Organization, PurchaseOrder, StockLedger
-from . import tests as base
+from . import briefs, tests as base
 from .models import SkillRun
 
 
@@ -162,6 +162,46 @@ class ChatTests(TestCase):
         self.configure(version=1, monthly_budget="0")
         self.send("runs/preview/", self.request_data(), 429)
         self.assertFalse(self.run_prompt()["model_called"])
+
+    def test_quota_is_per_user_rechecked_on_send_and_resets_in_malaysia(self):
+        self.configure(status=400, daily_limit=-1)
+        self.configure(daily_limit=1)
+        self.assertEqual(self.send(self.path)["binding"]["daily_limit"], 1)
+        approved = self.confirm()
+        second = self.confirm()
+        row = self.send("runs/", approved, 201)
+        self.assertEqual(self.send("runs/", approved)["id"], row["id"])
+        self.send("runs/", second, 429)
+        self.send("runs/" + row["id"] + "/", status=204, method="delete")
+        self.send("runs/preview/", self.request_data(), 429)
+        self.assertFalse(self.run_prompt()["model_called"])
+        self.grant("use")
+        self.as_user(self.person)
+        preview = self.send("runs/preview/", self.request_data())
+        self.assertEqual((preview["daily_remaining"], preview["daily_limit"]), (1, 1))
+        self.send("runs/", self.confirm(), 201)
+        self.send("runs/preview/", self.request_data(), 429)
+        self.as_user(self.owner)
+        with patch.object(briefs, "today", return_value=briefs.today() + timedelta(days=1)):
+            self.assertEqual(self.send("runs/preview/", self.request_data())["daily_remaining"], 1)
+            self.send("runs/", second, 409)
+        self.assertEqual(self.transport.call_count, 2)
+        self.configure(version=1, daily_limit=None)
+        self.assertIsNone(self.send("runs/preview/", self.request_data())["daily_remaining"])
+
+    def test_statistics_exclude_unresolved_requests_from_failure_rate(self):
+        self.configure()
+        self.assertIsNone(self.send(self.path)["usage"]["failure_percent"])
+        self.send("runs/", self.confirm(), 201)
+        self.transport.return_value = (429, {})
+        self.send("runs/", self.confirm(), 201)
+        self.transport.side_effect = TimeoutError
+        self.send("runs/", self.confirm(), 201)
+        AIInvocationLog.objects.filter(status="success").update(latency_ms=300)
+        AIInvocationLog.objects.filter(status="failed").update(latency_ms=600)
+        usage = self.send(self.path)["usage"]
+        self.assertEqual((usage["requests"], usage["pending"], usage["failures"]), (3, 1, 1))
+        self.assertEqual((usage["failure_percent"], usage["average_latency_ms"]), (50, 450))
 
     def test_timeout_retains_hold_and_owner_reconciles_once(self):
         self.configure()
