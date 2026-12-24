@@ -11,9 +11,9 @@ from rest_framework.views import APIView
 
 from ..models import Membership
 from ..permissions import is_owner, request_organization
-from . import billing, briefs, handoffs, responses, services, tasks, versions
+from . import billing, briefs, handoffs, import_files, imports, responses, services, tasks, versions
 from . import serializers as inputs
-from .models import Agent, KnowledgeBase, KnowledgeItem, ModelCall, Skill, SkillGrant, SkillRun
+from .models import Agent, ImportBatch, KnowledgeBase, KnowledgeItem, ModelCall, Skill, SkillGrant, SkillRun
 
 LEVELS = {"use": 1, "edit": 2, "publish": 3, "manage": 4, "owner": 5}
 
@@ -207,6 +207,61 @@ class Grants(Workspace):
         skill.events.create(actor=self.member, action="grant." + data["level"],
                             object_id=member.pk, version=skill.agent.version)
         return Response({"version": skill.agent.version})
+
+
+class Imports(Workspace):
+    def get(self, request, code):
+        skill = self.access(code, "edit")
+        batches = skill.library.imports.filter(confirmed_at__isnull=False).prefetch_related("entries")
+        return page(request, batches, imports.summary)
+
+    @transaction.atomic
+    def post(self, request, code):
+        data = read(import_files.Selection, request)
+        skill = self.access(code, "edit", lock=True)
+        return Response(imports.preview(skill, self.member, data), status=201)
+
+
+class BatchBase(Workspace):
+    def authorized(self, pk, level="edit", *, preview=False):
+        batch = get_object_or_404(
+            ImportBatch.objects.select_related("library__skill__agent"),
+            pk=pk, library__skill__agent__organization=self.org,
+        )
+        skill = self.access(batch.library.skill.agent.code, level, lock=True)
+        rows = skill.library.imports.all()
+        rows = rows.filter(actor=self.member) if preview else rows.filter(confirmed_at__isnull=False)
+        return skill, get_object_or_404(rows, pk=pk)
+
+
+class Batch(BatchBase):
+    @transaction.atomic
+    def get(self, request, pk):
+        skill, batch = self.authorized(pk)
+        return Response(imports.inspect(skill, batch)[0])
+
+    @transaction.atomic
+    def delete(self, request, pk):
+        _, batch = self.authorized(pk, preview=True)
+        if batch.confirmed_at:
+            raise services.Conflict("已确认的批次请通过批次撤回处理")
+        batch.delete()
+        return Response(status=204)
+
+
+class BatchAction(BatchBase):
+    @transaction.atomic
+    def post(self, request, pk, action):
+        if action == "confirm":
+            skill, batch = self.authorized(pk, preview=True)
+            imports.confirm(skill, self.member, batch, read(import_files.Confirm, request))
+        elif action in ("publish", "withdraw"):
+            skill, batch = self.authorized(pk, "publish")
+            operation = read(import_files.Operation, request)
+            imports.operate(skill, self.member, batch, operation["confirmation"], action)
+        else:
+            raise NotFound()
+        return Response(imports.inspect(skill, batch)[0])
 
 
 class Items(Workspace):

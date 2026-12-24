@@ -94,6 +94,40 @@ class KnowledgeRevision(TimeStampedModel):
         ]
 
 
+class ImportBatch(TimeStampedModel):
+    """The preview binds a member and a snapshot without retaining the source files."""
+    library = models.ForeignKey(KnowledgeBase, on_delete=models.CASCADE, related_name="imports")
+    actor = models.ForeignKey(Membership, null=True, on_delete=models.SET_NULL)
+    request_digest = models.CharField(max_length=64)
+    preview_digest = models.CharField(max_length=64)
+    selected = models.JSONField(default=list)
+    confirmed_at = models.DateTimeField(null=True)
+    withdrawn_at = models.DateTimeField(null=True)
+
+    class Meta:
+        ordering = ("-confirmed_at", "-pk")
+        indexes = [models.Index(fields=("library", "confirmed_at"), name="xl_import_history")]
+
+
+class ImportEntry(TimeStampedModel):
+    batch = models.ForeignKey(ImportBatch, on_delete=models.CASCADE, related_name="entries")
+    position = models.PositiveIntegerField()
+    filename = models.CharField(max_length=120)
+    location = models.CharField(max_length=80)
+    source_key = models.CharField(max_length=64, db_index=True)
+    revision = models.OneToOneField(KnowledgeRevision, on_delete=models.PROTECT, related_name="import_entry")
+    previous_latest = models.ForeignKey(KnowledgeRevision, null=True, on_delete=models.PROTECT, related_name="+")
+    previous_published = models.ForeignKey(KnowledgeRevision, null=True, on_delete=models.PROTECT, related_name="+")
+    applied_version = models.PositiveIntegerField()
+    reverted = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ("position",)
+        constraints = [
+            models.UniqueConstraint(fields=("batch", "position"), name="xl_import_position")
+        ]
+
+
 class SkillRun(TimeStampedModel):
     skill = models.ForeignKey(Skill, on_delete=models.CASCADE, related_name="runs")
     member = models.ForeignKey(Membership, on_delete=models.CASCADE)
