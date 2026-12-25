@@ -38,13 +38,15 @@ test("loads the gated Xiaoling entry and serves all assets in the worker and tea
   const html = await (await fetchPath("/")).text();
   const compose = await readFile(new URL("../docker-compose.yml", import.meta.url), "utf8");
   assert.match(html, /id="xlNav" hidden/);
-  assert.ok(html.indexOf('src="xiaoling-imports.js?') < html.indexOf('src="xiaoling.js?'));
+  assert.ok(html.indexOf('src="xiaoling-imports.js?') < html.indexOf('src="xiaoling-pilot.js?'));
+  assert.ok(html.indexOf('src="xiaoling-pilot.js?') < html.indexOf('src="xiaoling.js?'));
   assert.ok(html.indexOf('src="xiaoling.js?') < html.indexOf('src="app.js?'));
   for (const [file, type] of [
     ["xiaoling-imports.js", "text/javascript"],
+    ["xiaoling-pilot.js", "text/javascript"],
     ["xiaoling.js", "text/javascript"], ["xiaoling.css", "text/css"], ["assets/dongbo-erp-mark.png", "image/png"]
   ]) {
-    const response = await fetchPath("/" + file + "?v=20261226-3b");
+    const response = await fetchPath("/" + file + "?v=20261226-3c");
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("content-type").split(";")[0], type);
     assert.ok(compose.includes("./" + file + ":/srv/www/" + file + ":ro"));
@@ -56,9 +58,10 @@ test("versions browser assets so production never mixes new markup with cached s
   assert.match(html, /styles\.css\?v=20260723-competitor-monitoring-1/);
   assert.match(html, /team\.js\?v=20260723-purchase-create-1/);
   assert.match(html, /app\.js\?v=20261224-xiaoling-1/);
-  assert.match(html, /xiaoling-imports\.js\?v=20261226-3b/);
-  assert.match(html, /xiaoling\.js\?v=20261226-3b/);
-  assert.match(html, /xiaoling\.css\?v=20261226-3b/);
+  assert.match(html, /xiaoling-imports\.js\?v=20261226-3c/);
+  assert.match(html, /xiaoling-pilot\.js\?v=20261226-3c/);
+  assert.match(html, /xiaoling\.js\?v=20261226-3c/);
+  assert.match(html, /xiaoling\.css\?v=20261226-3c/);
   assert.match(html, /for="productImageFile">从电脑选择<\/label>/);
   assert.match(html, /id="productImageStatus" aria-live="polite"/);
 });

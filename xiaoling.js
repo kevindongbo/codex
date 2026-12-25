@@ -43,6 +43,10 @@
       reload: () => { resetList(); load(); },
     });
 
+    const pilot = root.createXiaolingPilot?.({
+      api, endpoint, skill, panel, e, badge, usd: amount => usd(amount), productOptions, available, access,
+    });
+
     function productOptions(value, placeholder) {
       const choices = available();
       const missing = value && !choices.some(p => p.skuId === value);
@@ -51,6 +55,7 @@
     }
 
     function resetTask() {
+      pilot?.clear();
       revisions = transfer = null;
       incoming = '';
       sku = input = '';
@@ -226,9 +231,8 @@
           revisions = state;
           body = revisionPage();
         } else if (tab === 'pilot') {
-          const report = await api('pilot/');
+          body = pilot ? await pilot.loadPage() : empty('试点评估未加载', '请刷新页面后重试。');
           if (!valid()) return;
-          body = pilotPage(report);
         } else if (tab === 'model') {
           const report = await api(endpoint('model/'));
           if (!valid()) return;
@@ -518,38 +522,6 @@
         </form></details>`;
     }
 
-    function pilotCards(report) {
-      const metric = (title, value) => `<div><dt>${title}</dt><dd>${e(String(value))}</dd></div>`;
-      const ratio = (n, d) => d ? Math.round(n * 100 / d) + '%（' + n + '/' + d + '）' : '暂无';
-      return report.results.map(role => {
-        const {prompt, chat} = role;
-        return `<section class="xl-card"><h2>${e(role.name)}</h2>
-          <h3>模型回答 · ${chat.reviewed} 次评估</h3>
-          <dl class="xl-metrics">
-            ${metric('检索到资料', chat.retrieved)}${metric('正确命中率', ratio(chat.hits, chat.reviewed))}
-            ${metric('回答正确率', ratio(chat.correct, chat.reviewed))}${metric('无依据陈述', chat.unsupported_claims + ' 处')}
-            ${metric('已采用', chat.adopted)}${metric('平均调用费用', chat.avg_cost_usd == null ? '暂无' : usd(chat.avg_cost_usd))}
-            ${metric('平均调用耗时', chat.avg_latency_ms == null ? '暂无' : chat.avg_latency_ms + ' ms')}
-          </dl>
-          <h3>指令模式 · ${prompt.reviewed} 次评估</h3>
-          <dl class="xl-metrics">${metric('检索到资料', prompt.retrieved)}${metric('正确命中率', ratio(prompt.hits, prompt.reviewed))}
-            ${metric('已采用', prompt.adopted)}</dl></section>`;
-      }).join('');
-    }
-
-    function pilotPage(report) {
-      return `<section class="xl-card xl-pilot">
-        <h2>团队评估汇总</h2>
-        <p>只统计成员在结果页主动保存的评估。每条记录计一次，删除个人记录会移除评分。平均费用和耗时只计算已评分的模型回答。</p>
-        ${skill()?.enabled ? `<form id="xlProbe"><h3>试查知识 · ${e(skill().name)}</h3>
-          <p>只查当前智能体的已发布知识，不调用模型，不写入个人历史。</p>
-          <div class="xl-probe-fields"><label>适用范围<select name="scope">${productOptions('', '只查通用知识')}</select></label>
-          <label>测试问题<input name="query" maxlength="2000" required placeholder="例如，帆布包的肩带怎么展示？"></label>
-          <button type="submit" class="button primary">查看命中</button></div>
-          <p id="xlProblem" role="alert" hidden></p><div id="xlProbeResult" aria-live="polite"></div>
-        </form>` : ''}</section><div class="xl-grid xl-pilot-cards">${pilotCards(report)}</div>`;
-    }
-
     function catalogCards() {
       if (!owner || !catalog.length) return '';
       return `<section class="xl-card xl-catalog"><h2>可启用的专业智能体</h2>
@@ -710,6 +682,7 @@
     }
 
     function submit(form, submitter) {
+      if (tab === 'pilot') return perform(() => pilot.submit(form, submitter));
       if (tab === 'imports') return perform(valid => importer.submit(form, valid));
       const values = Object.fromEntries(new FormData(form));
       return perform(async () => {
@@ -724,21 +697,6 @@
             result = saved;
             panel.querySelector('.xl-preview').outerHTML = output();
             toast('已保存试点评估');
-          };
-        }
-        if (form.id === 'xlProbe') {
-          const chosen = available().find(p => p.skuId === values.scope);
-          if (values.scope && !chosen) throw new Error('请重新选择有效商品');
-          panel.querySelector('#xlProbeResult').replaceChildren();
-          panel.querySelector('#xlProblem').hidden = true;
-          const matches = await api(endpoint('search/'), 'POST', {
-            input: values.query, product_id: chosen?.apiProductId || null, sku_id: chosen?.skuId || null,
-          });
-          return () => {
-            panel.querySelector('#xlProbeResult').innerHTML = matches.results.map(hit =>
-              `<article class="xl-entry"><h3>${e(hit.title)} · 修订 ${hit.version}</h3>
-                <p class="xl-body">${e(hit.body)}</p><p>${e(hit.source)}</p></article>`).join('') ||
-              '<p>没有命中当前范围的已发布知识。</p>';
           };
         }
         if (form.id === 'xlDraft') {
@@ -840,6 +798,14 @@
       return perform(async () => {
         if (tab === 'imports' && action.startsWith('import-')) return importer.act(action, id);
         if (action === 'go') return () => navigate('xiaoling', id);
+        if (action === 'reload-assessment' && result) {
+          const latest = await api('runs/' + result.id + '/');
+          return () => {
+            result = latest;
+            panel.querySelector('.xl-preview').outerHTML = output();
+            panel.querySelector('.xl-assessment')?.setAttribute('open', '');
+          };
+        }
         if (action === 'open-transfer') {
           const source = await api('runs/' + result.id + '/');
           if (source.status !== 'completed' || source.skill_version !== skill().skill_version) {
@@ -1009,7 +975,7 @@
       submit(event.target, event.submitter);
     });
     panel.addEventListener('change', event => {
-      if (event.target.form?.id === 'xlProbe') panel.querySelector('#xlProbeResult').replaceChildren();
+      if (tab === 'pilot') pilot?.changed(event.target);
       if (tab === 'imports') importer?.change(event.target);
       if (event.target.form?.id === 'xlTransfer' && event.target.name === 'target') {
         const rules = panel.querySelector('#xlCarryRules');
@@ -1027,7 +993,8 @@
       }
     });
     panel.addEventListener('input', event => {
-      if (event.target.form?.id === 'xlProbe') panel.querySelector('#xlProbeResult').replaceChildren();
+      if (tab === 'pilot') pilot?.changed(event.target);
+      if (event.target.form?.id === 'xlAssessment') event.target.form.dataset.dirty = 'true';
       if (['xlEditor', 'xlPricing', 'xlImport'].includes(event.target.form?.id)) dirty = true;
       if (event.target.form?.id === 'xlDraft') {
         dirty = event.target.value !== (revisions.draft?.instruction ?? revisions.instruction);
@@ -1106,19 +1073,26 @@
           }
           return load(profile);
         }
-        if (tab === 'pilot' && owner) {
-          const report = await api('pilot/');
+        if (tab === 'pilot' && owner && pilot) {
+          await pilot.refresh(valid);
           if (!valid()) return;
-          const cards = panel.querySelector('.xl-pilot-cards');
-          if (cards) cards.innerHTML = pilotCards(report);
         }
         if (historyChanged && tab === 'chat' && result && !transfer) {
           const checked = await api('runs/' + result.id + '/');
           if (!valid()) return;
           if (checked.status !== result.status || checked.adopted !== result.adopted ||
               checked.assessment?.version !== result.assessment?.version) {
-            result = checked;
-            panel.querySelector('.xl-preview').outerHTML = output();
+            const editing = panel.querySelector('#xlAssessment[data-dirty]');
+            if (editing && checked.status === 'completed') {
+              if (checked.assessment?.version !== result.assessment?.version && !editing.querySelector('[role=alert]')) {
+                editing.querySelector('[type=submit]').disabled = true;
+                editing.insertAdjacentHTML('beforeend', '<p role="alert">评分已在其他设备更新。请先记下修改，再读取最新评分。</p>' +
+                  button('reload-assessment', '读取最新评分'));
+              }
+            } else {
+              result = checked;
+              panel.querySelector('.xl-preview').outerHTML = output();
+            }
           }
         }
         activity = profile.activity;

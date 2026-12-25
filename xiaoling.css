@@ -133,9 +133,31 @@ body:has(#xlNav.active) #xlSide { display: block; }
 .xl-metrics dd { font-size: 15px; font-weight: 650; color: var(--ink); margin: 6px 0 0; }
 .xl-probe-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto; align-items: end; gap: 12px; }
 .xl-probe-fields label { min-width: 0; margin: 0; }
+.xl-pilot .xl-actions { align-items: end; }
+.xl-pilot .xl-actions label { min-width: 0; margin: 0; }
+.xl-preflight { background: #f6fafb; border-radius: 10px; border: 1px solid var(--line); padding: 14px 16px; margin: 18px 0; }
+.xl-preflight summary { cursor: pointer; color: var(--teal-dark); font-weight: 650; font-size: 15px; }
+.xl-preflight fieldset { min-width: 0; padding: 8px 12px; margin: 0; border: 1px solid var(--line); background: white; border-radius: 8px; }
+.xl-preflight legend { font-size: 13px; padding: 0 6px; color: var(--muted); }
+.xl-options { max-height: 180px; overflow: auto; }
+.xl-options .xl-check:not([hidden]) { display: flex; align-items: flex-start; cursor: pointer; margin: 8px 0; line-height: 1.6; }
+.xl-options .xl-check[hidden] { display: none; }
+.xl-preflight .xl-actions, .xl-diagnosis { margin-top: 14px; }
+.xl-diagnosis { padding: 16px; border-radius: 8px; background: white; }
+.xl-diagnosis ul { list-style: none; padding: 0; }
+.xl-diagnosis li { margin: 6px 0; }
+.xl-diagnosis strong { display: inline-block; min-width: 150px; margin-right: 12px; }
+.xl-diagnosis [data-state=ready] strong { color: var(--teal-dark); }
+.xl-diagnosis [data-state=review] strong { color: #82500d; }
+.xl-diagnosis [data-state=blocked] strong { color: #a83231; }
+.xl-diagnosis .xl-badge, #xlProbeResult .xl-badge { display: inline-block; margin: 6px 0; }
+.xl-diagnosis p, .xl-card .xl-comparison { margin: 10px 0 0; }
+.xl-comparison { padding-top: 12px; border-top: 1px solid var(--line); }
 #xlProbeResult:not(:empty) { margin-top: 18px; }
 @media (max-width: 900px) {
   .xl-probe-fields, .xl-pilot-cards { grid-template-columns: minmax(0, 1fr); }
+  .xl-diagnosis strong { display: block; margin-right: 0; }
+  .xl-diagnosis li + li { padding-top: 8px; border-top: 1px solid var(--line); }
 }
 .xl-import .xl-formats { margin: 18px 0; }
 .xl-import summary {

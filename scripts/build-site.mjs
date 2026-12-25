@@ -12,6 +12,7 @@ const sources = {
   "/app.js": { file: "app.js", type: "text/javascript; charset=utf-8" },
   "/team.js": { file: "team.js", type: "text/javascript; charset=utf-8" },
   "/xiaoling-imports.js": { file: "xiaoling-imports.js", type: "text/javascript; charset=utf-8" },
+  "/xiaoling-pilot.js": { file: "xiaoling-pilot.js", type: "text/javascript; charset=utf-8" },
   "/xiaoling.js": { file: "xiaoling.js", type: "text/javascript; charset=utf-8" },
   "/xiaoling.css": { file: "xiaoling.css", type: "text/css; charset=utf-8" },
   "/runtime-config.js": { file: "runtime-config.js", type: "text/javascript; charset=utf-8" },
