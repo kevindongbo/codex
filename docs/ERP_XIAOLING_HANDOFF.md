@@ -1,6 +1,6 @@
 # 东铂小灵开发交接
 
-**2026-12-26 阶段 3B 代码与隔离演练已完成。下一步建议从阶段 3C 小范围试点准备与验收继续。**
+**2026-12-26 阶段 3C 代码和隔离业务演练完成。真实团队尚未开试，ERP 全量回归及上线前检查仍有待处理项。下一步从阶段 3D 继续。**
 
 开发分支为 `codex/xiaoling-phase1-20261224`。基线是 [规划合并提交 e5c7485](https://github.com/kevindongbo/codex/commit/e5c748512da5807d6aa6644df2f6a15d9010d05a)。参见[整体规划第 9 节](ERP_XIAOLING_INTEGRATION_PLAN_20261224.md#9-分阶段实施与验收)。本轮只在独立分支和测试数据库开发，未合并功能代码、未部署、未连接生产数据库。
 
@@ -23,13 +23,38 @@
 | [阶段 3B 评分与授权 · afa7cf0](https://github.com/kevindongbo/codex/commit/afa7cf04789c154fe9281e1b095b86e9b5796ff0) | 本人评估、团队汇总、商品和账号复核、行锁并发测试 |
 | [阶段 3B 工作台与同步 · a3508c4](https://github.com/kevindongbo/codex/commit/a3508c4578b98cf768999b61e600bb5011a2fe0b) | 多端变动检查、冲突提示、试查知识、评分面板和双会话浏览器验收 |
 | [阶段 3B 备份演练 · ed1aee3](https://github.com/kevindongbo/codex/commit/ed1aee35c76828877542ea5cded0f644b2b64894) | 隔离 PostgreSQL、四角色样例、检索和查重耗时、归档恢复与迁移回退 |
+| [阶段 3C 检索与预检 · be72444](https://github.com/kevindongbo/codex/commit/be7244492b700d93c47ddbfd72098bc90867a9d7) | 中马双语关键词、命中解释、授权与额度预检、按日期比较、业务任务和并发回归 |
+| [阶段 3C 试点评估界面 · f062b2f](https://github.com/kevindongbo/codex/commit/f062b2fa18b6c0b811994ee02ef84e9dea1960b3) | 主账号试点检查、日期对比、知识试查、同账号跨端评分冲突提示和桌面与手机验收 |
 
-## 下次从阶段 3C 继续
+## 下次从阶段 3D 继续
 
-1. 按项目规则先读记忆索引和 ERP 主题。读取 GitHub 开发分支 `codex/xiaoling-phase1-20261224` 上的本文及整体规划第 2、3、7、8、9、10 节。对照 `git status -sb`、`git branch --show-current` 和 `git log -6 --oneline`，新环境使用此分支的独立副本。主分支目前只合入了规划。
-2. 3B 已完成隔离演练。建议将阶段 3 的下一步称为 **3C 小范围试点准备与验收**。先按下文复测，再整理每个角色的代表性问题、期望命中的知识与反例。扩大脱敏样本，重点查相近商品、过期规则、缺乏依据时的行为及同一账号多设备冲突。现有试点评估是自愿评分的累计汇总。如果要按试点批次或日期对比，先补分组和样本范围说明。
-3. 沿用 ERP 登录、组织、四个智能体、独立知识库、Skill 版本、批次、权限、交接及费用控制。按用户选择沿用 ERP 后台配置，默认使用模拟请求，不创建新密钥。真实团队试点需明确环境、成员、SKU、批准的资料和调用预算。未确定时可继续隔离验证，不擅自向成员开放、使用真实业务数据、发起付费请求或上线。
-4. 真实试点时用两台实际设备、正式的测试账号和审批范围内的资料，分别记录命中质量、事实错误、采用、调用时间与费用。遇到越权、失效资料被新请求引用或意外业务写入，暂停扩大范围。阶段 4 扩展仍按整体规划另行安排。
+1. 按项目规则先读记忆索引和 ERP 主题。读取 GitHub 开发分支 `codex/xiaoling-phase1-20261224` 上的本文、[团队试点验收单](ERP_XIAOLING_PILOT_3C.md)及整体规划第 2、3、7、8、9、10 节。对照 `git status -sb`、`git branch --show-current` 和 `git log -6 --oneline`，新环境使用此分支的独立副本。主分支目前只合入了规划。
+2. 建议将下一步称为 **3D 上线前问题复测与受控试点**。优先处理下文 T10 的 PostgreSQL 采购与退货回归。候选修改仅在临时副本验证，若获准更改原业务代码，单独提交，复测全量 ERP、并发及库存一致性。核对拟用测试站点的 HTTPS、安全响应头、登录与静态资源。不要将隔离环境的结果写成目标站点已通过。
+3. 延续 ERP 登录、组织、四个独立角色与知识库、版本、批次、权限、交接及费用控制。沿用 ERP 后台配置，默认模拟请求，不创建新密钥。真实试点需确认环境、成员及权限、SKU、批准资料、复核人和调用预算。范围未明确时只继续隔离验证，不向成员开放、不导入真实资料、不付费调用或部署。
+4. 经批准后先用指令模式跑新问题，用真实设备复核同账号改分、不同账号撤权和知识更新，再单独验证获准的模型范围。记录各角色样本数、命中与事实错误、采用、费用和耗时。越权、失效资料进入新请求、意外业务写入或扣费时停止扩面。阶段 4 另行安排。
+
+## 阶段 3C 操作与验收
+
+[团队试点验收单](ERP_XIAOLING_PILOT_3C.md)包含人员和范围记录、四个角色的模拟资料、32 道检索检查、四条成员任务、双端复测步骤和退出条件。填写后的实际试点数据只在内部保存。
+
+### 主账号预检
+
+1. 进入「小灵工作台 → 试点评估」，切换智能体，展开「试点范围与上线前检查」。选择 1–20 位成员、0–20 个 SKU 和生成方式。无 SKU 时只查通用知识。按需筛选成员或商品，核对勾选范围。
+2. 检查当前组织的有效成员及授权、商品状态、已发布且未过期的通用和专属知识。模型模式另核对 ERP 绑定、剩余预算是否达到单次最低预留、当前月未结算笔数和已用完日配额的人数。最低预留按空请求体估算，实际请求可能需要更多，确认前以单次预览及后端复核为准。
+3. 「暂缓试点」优先处理阻断原因。「需复核」提示只有通用知识或本月存在未结算的预留。「检查通过」仅说明所选配置未发现阻断，不能证明服务连通或内容准确。检查不写授权、个人记录或用量，不请求模型。授权、商品或预算变更后重新检查。
+4. **选择范围只用于本次检查。** 仍按智能体授权，不产生 SKU 白名单，也不会按所选成员筛选团队汇总。若团队只能看特定商品，先用仅含核准资料的隔离环境。
+
+### 检索与业务任务
+
+- 试查、指令和模拟模型共用同一检索逻辑。筛选当前库、本规格或通用、已发布且仍生效的知识，再按标题精确匹配、问题覆盖、命中位置、SKU 和任务上下文等排序。试查显示标题、标签、正文或规格命中以及通用或专属范围。指定问题时不会只因 SKU 相同就引用全部专属资料。仅选择商品且问题为空时仍可浏览相关规格知识。
+- 对中文相邻双字、英文和马来语词做规范化，用有限词表处理 sampel、komisen、strap 等表达。仅凭纯数字或较长问题在正文中偶然重合的一个中文双字，通常不会选入。无命中时提示仅依据本次材料，把缺失事实列为待核实。场景、目标、拍摄限制等选项可独立贡献匹配，只有问题的试查和带选项的生成结果可能不同。尚未做语义检索。
+- [固定题组和业务流程](../backend/apps/erp/xiaoling/test_acceptance.py)使用四库、相近 SKU、通用知识、待核实草稿、过期和无关资料。每个角色八题，要求候选条目编号与期望列表完全一致，包括正确返回空列表。以同一测试文件单跑 `OperationalTests.test_retrieval_matrix`，3B 的 `53339ae` 为 10/32，3C 为 32/32。该题组用于开发与回归，不能外推到实际提问，也不能当作模型回答正确率。
+- 另以模拟成员执行马来语标题、15 秒玄关脚本、达人询问样品和只重做第 2 镜。走模型预览、模拟响应、引用校验、评分、采用和主账号汇总，检查同名其他 SKU 的资料和内部字段没有混入。未批准的佣金与免费寄样承诺被拒绝。模拟评分只测统计流程，不代表真人评价。
+
+### 日期与双端
+
+- 主账号可比较按马来西亚日期划分的两个相邻等长时段。起止日都计入，按首次评分时间归属，改分留在原时段。上期无样本时不填成 0%。「全部日期」回到累计口径。小样本内含组织内同角色所有自愿评分，不能当作指定成员的独立样本。
+- 主账号查看数据时，后台刷新保留日期和试查内容。同一成员两端改分，检测到远端版本改变后保留本地未提交输入，停用旧提交按钮并提供「读取最新评分」。服务端仍按版本拒绝冲突写入。撤权、记录失效或删除时按现有权限规则清除内容。
 
 ## 阶段 3B 操作与验收
 
@@ -130,9 +155,9 @@ A02,内衬展示,镜头从袋口移向内衬,拍摄
 
 ## 代码与接口
 
-- 前端入口为 `index.html`、`app.js`、[xiaoling-imports.js](../xiaoling-imports.js)、`xiaoling.js` 和 `xiaoling.css`，通过 `TeamGateway.request` 复用登录与组织。构建映射在 `scripts/build-site.mjs` 与 `docker-compose.yml`，团队站点需同步提供三个小灵静态文件和现有品牌图标。
+- 前端入口为 `index.html`、`app.js`、[xiaoling-imports.js](../xiaoling-imports.js)、[xiaoling-pilot.js](../xiaoling-pilot.js)、`xiaoling.js` 和 `xiaoling.css`，通过 `TeamGateway.request` 复用登录与组织。构建映射在 `scripts/build-site.mjs` 与 `docker-compose.yml`，团队站点需同步提供四个小灵静态文件和现有品牌图标。
 - 后端为 `backend/apps/erp/xiaoling/`，在 `backend/config/settings.py` 和 `backend/apps/erp/urls.py` 注册。接口前缀为 `/api/xiaoling/`，见 [路由](../backend/apps/erp/xiaoling/urls.py) 和 [请求样例](../backend/apps/erp/xiaoling/tests.py)。
-- `skills/` 创建和列出智能体，`skills/<code>/grants/` 管理授权，`skills/<code>/items/` 管理知识。条目写入使用版本号，`runs/` 使用请求编号去重。历史仅当前成员可见。检索只查当前库的发布版本，优先匹配 SKU，最多取五条。
+- `skills/` 创建和列出智能体，`skills/<code>/grants/` 管理授权，`skills/<code>/items/` 管理知识。条目写入使用版本号，`runs/` 使用请求编号去重。历史仅当前成员可见。检索只查当前库生效的发布版本，在通用和指定规格范围内按相关性排序，最多取五条。
 - 新增 `tasks.py` 统一内置角色、任务名称、参数和表单定义。`briefs.py` 按任务检查与组合材料。`GET skills/` 的 `available` 只向主账号返回尚未创建的角色，`option_fields` 定义该角色的表单。主账号通过 `POST skills/` 提交内置 `code` 即可启用。
 - `POST runs/` 保留 `skill`、`task`、`input`、`mode=prompt` 和 `request_id`。新增 `options` 对象按角色校验，不允许跨角色传参。个人历史详情会还原原选项，返回 `missing_fields`、`warnings` 和 `citations`。知识修订的 `valid_until` 取 `YYYY-MM-DD` 或 `null`，旧客户端编辑时省略该字段会保留原到期日。
 - **模型和统计。** `GET/PUT skills/<code>/model/` 仅主账号可用，返回或更新绑定、可选服务、当月团队汇总和待核对列表。写入须带当前 `version`，初次为 0。只提交版本和 `enabled=false` 可暂停模型。`POST skills/<code>/model/reconcile/` 按 `call_id`、`input_tokens`、`cached_tokens`、`output_tokens` 核对用量。
@@ -145,6 +170,8 @@ A02,内衬展示,镜头从袋口移向内衬,拍摄
 - **导入预览。** [解析文件](../backend/apps/erp/xiaoling/import_files.py)、[重复检测和差异](../backend/apps/erp/xiaoling/import_plan.py)、[批次服务](../backend/apps/erp/xiaoling/imports.py) 和 [测试](../backend/apps/erp/xiaoling/test_imports.py)。`GET skills/<code>/imports/?page=1` 分页返回本库已确认的批次。对同一路径 POST 传 `files`（含 `name`、`content` 的对象数组）和可选 `sku_id`。响应含 `id`、`expires_at`、`counts` 和 `rows`。预览用 `DELETE imports/<id>/` 取消。
 - **确认、发布与撤回。** `POST imports/<id>/confirm/` 重发原始文件与范围，附 `selected`（从 1 开始的行号数组，仅允许 `new` 和 `changed`）。`GET imports/<id>/` 返回确认时的 `report`、当前 `entries`、`counts` 及 `confirmation`。发布和撤回分别向 `POST imports/<id>/publish/`、`POST imports/<id>/withdraw/` 传最新 `confirmation`。状态冲突返回 409，重新核对后再操作。写操作复用智能体锁、知识修订和审计事件，导入本身不调用模型。
 - **个人评分与试点汇总。** [pilot.py](../backend/apps/erp/xiaoling/pilot.py) 与 [权限和评分测试](../backend/apps/erp/xiaoling/test_pilot.py)。`PUT runs/<id>/assessment/` 只允许本人对有效完成结果提交 `version` 和 `hit`，首次版本为 0。模型回答还要传 `correct` 和 `unsupported_claims`（0 至 999 的整数）。更新返回新版本，旧版本或失效结果返回 409。主账号 `GET pilot/` 按组织内未回收角色汇总，成员调用返回 403。试查沿用 `POST skills/<code>/search/`，指定 SKU 时还要带商品 ID。
+- **试点准备。** [preflight.py](../backend/apps/erp/xiaoling/preflight.py) 与 [预检测试](../backend/apps/erp/xiaoling/test_preflight.py)。仅主账号可调用 `POST skills/<code>/pilot-check/`，传 `members`（成员关系 UUID 数组）、`sku_ids` 和 `mode`（`prompt` 或 `chat`）。返回 `state`（`ready`、`review`、`blocked`）、`checks`、`coverage`、日期与版本。未知、跨组织、重复或停用对象返回 400，不自动扩大范围。
+- **日期与命中说明。** `GET pilot/?start=YYYY-MM-DD&end=YYYY-MM-DD` 返回 `results`、`previous`、`window` 和 `today`。缺少一端、倒序、未来日期、重复参数等返回 400。省略参数保留累计结果。`POST skills/<code>/search/` 在原结果中增加 `match.field` 和 `match.scope`，不改变运行记录的引用格式。
 - **多端更新。** `GET skills/` 增加马来西亚日期、本人记录更新时间、模型版本以及有权限时的指令草稿版本。轮询不传个人对话正文，不把小灵写入商品与库存同步流程。只在「试点评估」页同时更新统计。切换账号或角色会忽略上一会话的异步返回，评分、知识编辑和批次操作仍在服务端复核权限和版本。
 
 ## 已验证与复测
@@ -158,13 +185,14 @@ python backend/manage.py test apps.erp.xiaoling --noinput
 python backend/manage.py test apps.erp --noinput
 node --check app.js
 node --check xiaoling-imports.js
+node --check xiaoling-pilot.js
 node --check xiaoling.js
 node scripts/build-site.mjs
 node --test tests/*.test.mjs
 node tests/xiaoling.browser.mjs
 ```
 
-- 在隔离环境用 Python 3.12、Django 5.2 和 Node 24 复测。Django 系统检查通过，无待生成迁移。SQLite 下 ERP 共 162 项，158 项通过，4 项行锁测试按数据库能力跳过。PostgreSQL 16.2 下小灵 71 项全部通过，含这 4 项并发测试。两项旧集成测试依赖加密配置，验证时仅在测试进程内临时生成，未持久化。
+- 在隔离环境用 Python 3.12、Django 5.2 和 Node 24 复测。Django 系统检查通过，无待生成迁移。SQLite 下 ERP 共 174 项，169 项通过，5 项行锁测试按数据库能力跳过。PostgreSQL 16.2 下小灵 83 项全部通过，含这 5 项并发测试。两项旧集成测试依赖加密配置，验证时仅在测试进程内临时生成，未持久化。
 - 前端 42 项通过。浏览器测试另需 Playwright 和 Chromium，可用 `XL_BROWSER` 指定本机 Edge 等兼容浏览器，用 `XL_PYTHON` 指定 Python。测试接入构建产物和 Django 内存数据库，以模拟登录身份和测试商品覆盖桌面和手机宽度。复制测试使用浏览器内的模拟剪贴板。错误时码预期 HTTP 400，零月预算和日配额用尽各预期一次 HTTP 429。
 - 已回归 T02、T03、T05、T09 的首期场景和旧标题记录，验证 T01、T11 的指令部分、T12 的缺佣金与过期样品、T13 的手填时码及单镜重做约束。四个库用相同关键词和不同测试标记确认隔离。跨账号、停用、角色单独授权、条目失效和历史重试均有测试。
 - 2B 覆盖 T08、T11、T14 的模型部分。模拟四个角色各自的入参和结构化结果、拒绝、限流、配额耗尽、认证失败、超时、异常格式、重复请求、撤权、条目撤回、商品改动和停用。验证预留占用、按原价核对、跨月重置、日配额按用户隔离与次日重置。浏览器另测预览取消和编辑、预算拦截后保留输入并清除旧结果、复制、历史、费用表单及桌面和手机布局。
@@ -172,15 +200,18 @@ node tests/xiaoling.browser.mjs
 - 阶段 2C 回归 T04、T11、T13、T15 和 T06 的交接隔离部分。覆盖共享草稿写入冲突、试跑失效、旧版重新发布、负责人授权、未完成请求中回收角色、停用恢复、摘录范围、过期及取消、原镜号及时码、双端权限、换商品和来源撤回、历史隐藏及返回时弃用过期结果。浏览器验证从 v1 发布 v2、回退为 v3、手动交接后取消、模型分镜摘录和重新选择、只交接第 2 镜、目标重新预览并生成、回收恢复及手机宽度。
 - 3A 新增 16 项后端测试，覆盖四种文件、超长段落、围栏、文件损坏、越权、跨库和 SKU 隔离、重排与重复、已删除知识、预览过期、确认重试、报错整批回退、批次报告、逆序撤回、人工编辑保护、停用和过期。Edge 浏览器另测无效编码、预览取消、混合文件筛选与勾选、差异标记、批量发布、改稿撤回恢复原发布内容、人工修改跳过、回收站、切换账号和 390 像素宽度。
 - 3B 前端回归含两个独立 Edge 浏览器上下文、两个模拟账号、跨会话发布与撤回、未保存草稿冲突提示、撤权清屏、个人评分、汇总跟随更新、SKU 试查以及手机宽度。前端 42 项测试和浏览器脚本均通过。
-- **ERP 整体回归。** 全量 PostgreSQL 另有 4 项采购与退货测试报错，故 ERP 全量回归仍有未通过项。在阶段 3A 的 c57543f 独立副本上复跑原 API 和服务测试，复现相同 4 项错误。原因是采购编辑、退货收货和拒绝退货涉及可空外连接，PostgreSQL 拒绝对可空侧使用 FOR UPDATE。涉及 [ERP services.py](../backend/apps/erp/services.py) 的 edit_purchase、receive_return、reject_return。本轮未修改这些业务路径，建议作为独立问题处理，在上线前复测。
+- **3C 隔离验收。** 后端本次新增 12 项测试，含 32 个检索子场景。浏览器使用三个独立 Edge 上下文模拟主账号和同一成员的两台设备，检查主账号只读预检、停用模型、按日对比与恢复累计、筛选范围和试查输入保留、命中位置、未保存改分保护及 390 像素布局。未在真实设备或真实账号上验收。
+- **ERP 整体回归（T10 未通过）。** 本分支 PostgreSQL 16.2 全量 174 项中 170 项通过，采购和退货仍有 4 项报错。3A 的 `c57543f` 和 3B 的 `53339ae` 均能复现。PostgreSQL 拒绝对可空外连接一侧执行 `FOR UPDATE`。原 [ERP services.py](../backend/apps/erp/services.py) 未改，当前分支不能标记为全量通过。
+- **独立复测线索。** 临时副本仅改三处查询。`edit_purchase` 使用 `select_for_update(of=("self", "organization", "supplier", "warehouse"))`，`receive_return` 和 `reject_return` 使用 `select_for_update(of=("self", "organization", "warehouse"))`。保留 `select_related`，避开可空的 `purchaser` 和 `original_order`。该副本的 174 项通过，不代表已提交修复。合入此类改动前应复核关联行锁的业务要求与并发语义。
+- **上线前检查。** 临时 PostgreSQL 迁移后无待应用项，隔离测试客户端 `GET /api/health/` 返回 HTTP 200，服务与数据库均为 `ok`。另用关闭调试、测试域名、HTTPS 重定向和安全 Cookie 的隔离配置运行 `python backend/manage.py check --deploy --fail-level WARNING`，仍报告 `security.W004`，Django 未设置 `SECURE_HSTS_SECONDS`。未调整服务器策略。上线前需核查目标域名的 HTTPS 覆盖和代理层实际响应头，记录处理结果并复测。未向生产地址发请求。
 - **尚未验证**真实模型连通性、质量、服务商计费、生产登录、真实多设备与持续高并发压力。一次性附件、原文件私有归档和本地模型切换尚未开发。去重需读取本库修订记录，千条演练不可外推到更大规模。T06 当前只验证拒绝附带附件、跨角色隔离和明确选择的片段。试跑只组装指令，未验证模型质量。未真实导入原小灵资料，未创建密钥，未发起付费请求。
 
 ### PostgreSQL 并发、备份与恢复复测
 
 - 从仓库根目录执行 `python tests/xiaoling_postgres.py`。需要本机 PostgreSQL 16 的服务端与客户端工具在 PATH 中，包含 `initdb`、`postgres`、`pg_ctl`、`createdb`、`pg_dump`、`pg_restore`。要求有时区文件、支持本地套接字、可写的短临时目录和 Django 测试依赖。使用允许启动本地 PostgreSQL 的普通账户，不带生产配置。脚本建立全新的临时集群，关闭网络监听，不读取现有数据库。退出后清理临时集群及演练归档。
-- [并发测试](../backend/apps/erp/xiaoling/test_concurrency.py) 使用独立数据库连接和两个工作线程。SQLite 没有等价的行锁，在 SQLite 跳过这四项，须另跑 PostgreSQL。四项分别验证多人改稿、重复确认及相反批次动作、相同请求并发计费和在途撤权。
-- [隔离数据和恢复脚本](../tests/xiaoling_postgres.py) 在 PostgreSQL 16.2 上通过。使用两个模拟账号、两个 SKU 和四个专业角色。入库前无命中，发布后四组指定 SKU 只返回对应资料，另一 SKU 无串用。通用资料 4/4 命中期望项，4/4 无关问题返回空。这组小样本仅用于复测检索，不能推算线上准确率。未调用外部模型，未新增采购单或库存流水。
-- 文案库含 1,003 条生效知识时，通过 Django 测试客户端各测五次。本次本地检索中位数为 48.5 ms，200 条重复导入预览中位数为 142.4 ms。测量包括接口与本地数据库操作，不包括外部网络、浏览器和模型耗时。不能据此推算线上容量。
+- [并发测试](../backend/apps/erp/xiaoling/test_concurrency.py) 使用独立数据库连接和两个工作线程。SQLite 没有等价的行锁，在 SQLite 跳过这五项，须另跑 PostgreSQL。五项分别验证多人改稿、重复确认及相反批次动作、相同请求并发计费、同账号两端评分和在途撤权。
+- [隔离数据和恢复脚本](../tests/xiaoling_postgres.py) 在 PostgreSQL 16.2 上通过。使用两个模拟账号、两个 SKU 和四个专业角色。检查无知识、仅有通用知识、专属知识可用和模型停用四种预检结果。入库前无命中，发布后四组指定 SKU 只返回对应资料，另一 SKU 无串用。通用资料 4/4 命中期望项，4/4 无关问题返回空。这组小样本仅用于复测检索，不能推算线上准确率。未调用外部模型，未新增采购单或库存流水。
+- 文案库含 1,003 条生效知识时，通过 Django 测试客户端各测五次。本次本地检索中位数为 52.0 ms，200 条重复导入预览中位数为 177.8 ms。测量包括接口与本地数据库操作，不包括外部网络、浏览器和模型耗时。不能据此推算线上容量。
 - 演练用 `pg_dump -Fc` 创建临时备份，`pg_restore --exit-on-error --single-transaction` 恢复到另一空库。按主键排序逐行比对小灵表及成员、商品、SKU、采购单、库存流水、调用日志共 21 张表。再验证恢复后的权限、本人记录、四库按批次撤回和旧引用失效。最后在恢复库演练移除和重建 0009。此脚本只用于模拟演练。
 
 ## 迁移和回退
@@ -200,7 +231,8 @@ node tests/xiaoling.browser.mjs
 1. **2C 已预演。** 隔离 SQLite 在 0004 创建带历史版本号的指令、知识、成员授权、月预算、日配额与旧记录。顺序为 0004 → 0005 → 0006 → 0005 → 0004 → 0006。每步核对原指令与版本、发布知识、旧记录、日配额和月预算。检查首版补录和负责人权限回退。2A 与 2B 已分别测试 0001 至 0004 的升级和反向迁移。
 2. **3A 已预演。** 在隔离 SQLite 从 0006 升至 0007，创建批次、条目及关联的新版草稿。升至 0008 写入报告，再退至 0007，确认保留原批次、勾选和条目。继续退至 0006 后重新升级至 0007、0008。检查原指令、成员授权、发布指针、知识有效期、历史、配额及新版草稿，确认原批次不会因再次升级自动恢复。
 3. **3B 已预演。** 在恢复后的隔离库执行 `python backend/manage.py migrate xiaoling 0008`，确认评分表移除，再用 `python backend/manage.py migrate xiaoling` 升级。评分为空，其余比对表的记录保持一致。需要回退时先保存并核对备份，检查 `python backend/manage.py migrate xiaoling 0008 --plan`。该反向迁移会丢失所有评分，恢复数据须用已验证的备份。
-4. **上线前验证。** 先备份并确认可恢复。查看 `python backend/manage.py migrate --plan`，对核准环境执行 `python backend/manage.py migrate xiaoling` 和 `python backend/manage.py showmigrations xiaoling`，确认九项全部应用。配套发布服务和 `20261226-3b` 静态文件。受控账号复核权限、发布、撤回、跨端更新和试查。需要暂停功能时优先保留评分表并成对回退服务和页面至 [阶段 3A 交接 c57543f](https://github.com/kevindongbo/codex/commit/c57543fdfe7cef38ceb489983018977ade75e07c)。
+4. **3C 无新增迁移。** 当前小灵末端仍为 `0009_run_assessment`。3B 与 3C 之间升级或回退代码都不需要改变表结构。发布前先确认备份可恢复，查看 `python backend/manage.py migrate --plan`，在获准环境用 `python backend/manage.py showmigrations xiaoling` 核实九项迁移。旧环境有待应用项时按批准计划执行 `python backend/manage.py migrate xiaoling` 并复核。
+5. **3C 发布与回退。** 处理上线前问题后，先更新兼容旧页面的后端，再发布 `20261226-3c` 静态文件，确认新增 `xiaoling-pilot.js` 在工作台脚本前加载。受控账号核对权限、发布、撤回、跨端评分和试查。切换前暂停新请求，核对在途用量，旧预览需重新生成。回退时保留 0009 和评分，成对回退服务、构建映射和页面至 [阶段 3B 交接 53339ae](https://github.com/kevindongbo/codex/commit/53339ae883aba215bb7363a7952a79dceecedd3e)。如需进一步回到 [阶段 3A 交接 c57543f](https://github.com/kevindongbo/codex/commit/c57543fdfe7cef38ceb489983018977ade75e07c)，优先保留评分表。
 
 ### 继续回退阶段 3A 时
 
