@@ -82,36 +82,39 @@ let budgetBlocked = false;
 try {
   const ids = await read();
   const origin = 'http://127.0.0.1:8198';
-  await page.route('**/*', async route => {
-    const req = route.request();
-    const url = new URL(req.url());
-    if (url.origin !== origin) {
-      errors.push('Unexpected external request');
-      return route.abort();
-    }
-    if (url.pathname.startsWith('/api/xiaoling/')) {
-      backend.stdin.write(JSON.stringify({member, method: req.method(), org: req.headers()['x-organization-id'],
-        path: url.pathname + url.search, body: req.postData()}) + '\n');
-      const result = await read();
-      const expectedFailure = (expectedBadTimeline && url.pathname === '/api/xiaoling/runs/' && result.status === 400)
-        || (budgetBlocked && url.pathname === '/api/xiaoling/runs/preview/' && result.status === 429);
-      if (result.status >= 400 && !expectedFailure) errors.push([url.pathname, result.status, result.body.slice(0, 160)]);
-      return route.fulfill({...result, contentType: 'application/json'});
-    }
-    const asset = await worker.fetch(new Request(req.url()));
-    return route.fulfill({status: asset.status, body: Buffer.from(await asset.arrayBuffer()),
-      contentType: asset.headers.get('content-type')});
-  });
-  await page.addInitScript(() => {
-    window.DONGBO_CONFIG = {mode: 'team', apiBase: '/api'};
-    // Assert the copy action without touching the machine's clipboard.
-    Object.defineProperty(navigator, 'clipboard', {
-      value: {writeText: async text => { window.copiedPrompt = text; }}
+  const preparePage = async target => {
+    await target.route('**/*', async route => {
+      const req = route.request();
+      const url = new URL(req.url());
+      if (url.origin !== origin) {
+        errors.push('Unexpected external request');
+        return route.abort();
+      }
+      if (url.pathname.startsWith('/api/xiaoling/')) {
+        backend.stdin.write(JSON.stringify({member: target === page ? member : true, method: req.method(), org: req.headers()['x-organization-id'],
+          path: url.pathname + url.search, body: req.postData()}) + '\n');
+        const result = await read();
+        const expectedFailure = (expectedBadTimeline && url.pathname === '/api/xiaoling/runs/' && result.status === 400)
+          || (budgetBlocked && url.pathname === '/api/xiaoling/runs/preview/' && result.status === 429);
+        if (result.status >= 400 && !expectedFailure) errors.push([url.pathname, result.status, result.body.slice(0, 160)]);
+        return route.fulfill({...result, contentType: 'application/json'});
+      }
+      const asset = await worker.fetch(new Request(req.url()));
+      return route.fulfill({status: asset.status, body: Buffer.from(await asset.arrayBuffer()),
+        contentType: asset.headers.get('content-type')});
     });
-  });
-  const login = async asMember => {
-    member = asMember;
-    await page.evaluate(({ids, asMember}) => {
+    await target.addInitScript(() => {
+      window.DONGBO_CONFIG = {mode: 'team', apiBase: '/api'};
+      // Assert the copy action without touching the machine's clipboard.
+      Object.defineProperty(navigator, 'clipboard', {
+        value: {writeText: async text => { window.copiedPrompt = text; }}
+      });
+    });
+  };
+  await preparePage(page);
+  const login = async (asMember, target = page) => {
+    if (target === page) member = asMember;
+    await target.evaluate(({ids, asMember}) => {
       closeModal('sessionModal');
       teamGateway.organizationId = ids.org;
       teamGateway.user = {id: asMember ? ids.member : ids.owner, username: 'demo', is_owner: !asMember};
@@ -440,6 +443,12 @@ try {
   await waitText('模型结果 · 已完成');
   assert.match(await prompt(), /Beg santai/);
   assert.match(await page.innerText('.xl-preview'), /0\.0003/);
+  await page.click('.xl-assessment summary');
+  await page.selectOption('#xlAssessment [name=hit]', 'yes');
+  await page.selectOption('#xlAssessment [name=correct]', 'no');
+  await page.fill('#xlAssessment [name=unsupported]', '1');
+  await page.click('#xlAssessment button');
+  await waitText('查看或修改试点评估');
   await click('copy');
   await page.waitForFunction(() => window.copiedPrompt?.includes('Beg santai'));
   await go('model');
@@ -606,6 +615,104 @@ try {
   assert.equal(await page.locator('.xl-catalog, #xlDesk [data-value=skills]').count(), 0);
   assert.doesNotMatch(await page.innerText('#xlDesk'), /进门|独立标记|早高峰|过期测试政策/);
   assert.doesNotMatch(await page.evaluate(() => JSON.stringify(localStorage)), /青叶七号|帆布包通勤/);
+  assert.equal(await page.locator('#xlSide [data-value=pilot]').count(), 0);
+
+  // Two independent cookie jars and DOMs, sharing only the in-memory test database.
+  await login(false);
+  await page.waitForSelector('#xlSkill');
+  await page.selectOption('#xlSkill', 'copywriting');
+  await go('knowledge');
+  const enterRule = async text => {
+    await page.fill('#xlEditor [name=title]', '同步验收');
+    await page.fill('#xlEditor [name=body]', text);
+    await page.click('#xlEditor [value=publish]');
+    await waitText(text);
+  };
+  await enterRule('雨天通勤只用湖蓝色');
+  const other = await browser.newPage({viewport: {width: 1360, height: 920}, serviceWorkers: 'block'});
+  other.setDefaultTimeout(5500);
+  other.on('pageerror', err => errors.push(err.message));
+  await preparePage(other);
+  await other.goto(origin);
+  await login(true, other);
+  await other.click('#xlNav');
+  const syncOther = async () => {
+    const sync = other.waitForResponse(r => r.url().endsWith('/xiaoling/skills/'));
+    await other.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await sync;
+  };
+  const question = '雨天通勤同步验收个人问题';
+  await other.fill('#xlCompose textarea', question);
+  await other.click('#xlCompose [type=submit]');
+  await other.waitForSelector('.xl-preview pre');
+  assert.match(await other.innerText('.xl-preview pre'), /湖蓝色/);
+  await other.click('.xl-assessment summary');
+  await other.selectOption('#xlAssessment [name=hit]', 'yes');
+  await other.click('#xlAssessment button');
+  await other.getByText('查看或修改试点评估').waitFor();
+  await go('pilot');
+  await waitText('团队评估汇总');
+  assert.match(await page.innerText('.xl-pilot-cards'), /模型回答 · 1 次评估/);
+  assert.match(await page.innerText('.xl-pilot-cards'), /指令模式 · 1 次评估/);
+  assert.doesNotMatch(await page.innerText('#xlDesk'), /个人问题/);
+  await page.fill('#xlProbe [name=query]', '雨天通勤');
+  await page.click('#xlProbe [type=submit]');
+  await waitText('雨天通勤只用湖蓝色');
+  await other.click('.xl-assessment summary');
+  assert.equal(await other.inputValue('#xlAssessment [name=hit]'), 'yes');
+  await other.selectOption('#xlAssessment [name=hit]', 'no');
+  await other.click('#xlAssessment button');
+  await other.waitForSelector('.xl-assessment:not([open])');
+  const refreshPilot = page.waitForResponse(r => r.url().endsWith('/xiaoling/pilot/'));
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await refreshPilot;
+  await page.locator('.xl-pilot-cards .xl-card').first().locator('dl').last().getByText('0%（0/1）').waitFor();
+  assert.equal(await page.inputValue('#xlProbe [name=query]'), '雨天通勤');
+  await page.setViewportSize({width: 390, height: 844});
+  await checkWidth();
+  await page.setViewportSize({width: 1440, height: 930});
+  await go('knowledge');
+  const rule = target => target.locator('.xl-entry').filter({hasText: '同步验收'});
+  await rule(page).locator('[data-xl=disable]').click();
+  await rule(page).getByText('草稿', {exact: true}).waitFor();
+  await syncOther();
+  await other.waitForSelector('.xl-preview pre', {state: 'detached'});
+  assert.equal(await other.inputValue('#xlCompose textarea'), question);
+  await rule(page).locator('[data-xl=edit]').click();
+  await page.waitForSelector('#xlEditor [data-xl=cancel]');
+  await enterRule('雨天通勤只用浅绿色');
+  await syncOther();
+  await other.click('#xlCompose [type=submit]');
+  await other.waitForSelector('.xl-preview pre');
+  assert.match(await other.innerText('.xl-preview pre'), /浅绿色/);
+  assert.doesNotMatch(await other.innerText('.xl-preview pre'), /湖蓝色/);
+
+  const grant = async level => {
+    await go('skills');
+    await page.selectOption('.xl-member select', level);
+    const v = Number(await page.getAttribute('.xl-member', 'data-version'));
+    await page.click('.xl-member button');
+    await page.waitForSelector('.xl-member[data-version="' + (v + 1) + '"]');
+    await syncOther();
+  };
+  await grant('edit');
+  await other.click('#xlSide [data-value=knowledge]');
+  await rule(other).locator('[data-xl=edit]').click();
+  await other.waitForSelector('#xlEditor [data-xl=cancel]');
+  await other.fill('#xlEditor [name=body]', '保留本地未保存修改');
+  await go('knowledge');
+  await rule(page).locator('[data-xl=edit]').click();
+  await page.waitForSelector('#xlEditor [data-xl=cancel]');
+  await enterRule('雨天通勤只用新色');
+  await syncOther();
+  await other.waitForSelector('#xlStale');
+  assert.equal(await other.inputValue('#xlEditor [name=body]'), '保留本地未保存修改');
+  await grant('none');
+  await other.waitForSelector('#xlNav', {state: 'hidden'});
+  assert.equal(await other.locator('#xlEditor, #xlStale, #xlCompose').count(), 0);
+  assert.doesNotMatch(await other.innerText('#xlDesk'), /浅绿色|个人问题|未保存修改/);
+  await other.close();
+  console.log('PASS two isolated browser sessions, publish, withdraw, protect unsaved edit, revoke, pilot scores and read-only retrieval');
   assert.deepEqual(errors, []);
   console.log('PASS staged imports, diff, batch publish and protected undo, version rollback, handoff, recycling, model preview, quotas, settlement, four skills, SKU, grants, session isolation and responsive layouts');
 } catch (err) {

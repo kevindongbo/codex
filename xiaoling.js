@@ -11,12 +11,13 @@
     const nav = document.getElementById('xlNav');
     const side = document.getElementById('xlSide');
     const panel = document.getElementById('xlDesk');
-    const tabs = {chat: '内容生成', knowledge: '知识库', imports: '批量导入', history: '个人历史', versions: '指令版本', skills: '智能体管理', model: '模型与费用'};
-    const managing = () => tab === 'skills' || tab === 'model';
+    const tabs = {chat: '内容生成', knowledge: '知识库', imports: '批量导入', history: '个人历史', versions: '指令版本', skills: '智能体管理', model: '模型与费用', pilot: '试点评估'};
+    const managing = () => tab === 'skills' || tab === 'model' || tab === 'pilot';
     let proposal = null;
     const access = {none: '未授权', use: '使用', edit: '维护草稿', publish: '发布与撤回', manage: '角色负责人', owner: '主账号'};
     let revisions = null, transfer = null, incoming = '', archived = [];
     let account = '', active = false, tab = '', epoch = 0, busy = false;
+    let day, activity, checking = false, loading = false, dirty = false;
     let skills = [], catalog = [], options = {}, owner = false, code = '', sku = '', input = '', result = null;
     let rows = [], page = 1, trash = false, query = '', edit = null, requestId = null;
     const skill = () => skills.find(s => s.code === code);
@@ -72,6 +73,7 @@
       const changed = account !== next;
       if (changed) {
         ++epoch;
+        loading = dirty = false;
         account = next;
         active = false;
         owner = busy = false;
@@ -91,6 +93,7 @@
       const entering = visible && (!active || nextTab !== tab);
       if (!visible && active) {
         ++epoch;
+        loading = dirty = false;
         importer?.clear();
         busy = false;
         panel.replaceChildren();
@@ -109,6 +112,8 @@
 
     function updateProfile(profile) {
       const old = skill();
+      day = profile.day;
+      activity = profile.activity;
       skills = profile.skills;
       owner = profile.can_manage;
       catalog = owner ? (profile.available || []) : [];
@@ -132,10 +137,10 @@
     }
 
     function sidebar() {
-      const icons = {chat: '✎', knowledge: '▤', imports: '⇩', history: '◷', versions: '≡', skills: '⚙', model: '◫'};
+      const icons = {chat: '✎', knowledge: '▤', imports: '⇩', history: '◷', versions: '≡', skills: '⚙', model: '◫', pilot: '◎'};
       const links = Object.entries(tabs).filter(([key]) =>
         key === 'versions' ? canVersion() :
-        key === 'model' ? owner && skills.length : key === 'skills' ? owner : skill()?.enabled && (!['knowledge', 'imports'].includes(key) || editable()));
+        ['model', 'pilot'].includes(key) ? owner && skills.length : key === 'skills' ? owner : skill()?.enabled && (!['knowledge', 'imports'].includes(key) || editable()));
       side.innerHTML = `<div class="sidebar-heading"><span>小灵工作台</span><small>TikTok · 马来西亚</small></div>
         <nav class="sidebar-nav" aria-label="小灵功能"><div class="sidebar-group"><p>工作区</p>
         ${links.map(([key, label]) => `<button type="button" data-xl="go" data-value="${key}"
@@ -169,18 +174,22 @@
       toast(err.message || '操作失败，请重试');
     }
 
-    async function load() {
+    async function load(snapshot) {
       const version = ++epoch;
+      loading = true;
+      dirty = false;
       const valid = () => version === epoch && account && current() === account;
       busy = false;
       panel.removeAttribute('inert');
       if (active) panel.innerHTML = empty('加载中', '正在核对智能体权限与资料版本…');
       try {
-        const profile = await api('skills/');
+        const profile = snapshot || await api('skills/');
         if (!valid()) return;
         updateProfile(profile);
         if (!active) return;
         if (nav.hidden) {
+          resetTask();
+          side.replaceChildren();
           toast('当前账号尚未获授权');
           return navigate('products');
         }
@@ -216,6 +225,10 @@
           if (!valid()) return;
           revisions = state;
           body = revisionPage();
+        } else if (tab === 'pilot') {
+          const report = await api('pilot/');
+          if (!valid()) return;
+          body = pilotPage(report);
         } else if (tab === 'model') {
           const report = await api(endpoint('model/'));
           if (!valid()) return;
@@ -232,6 +245,8 @@
         if (!valid()) return;
         if (active) panel.innerHTML = empty('暂时无法加载小灵', '请检查团队连接后重试。', button('refresh', '重试'));
         if (active || err.status === 401) failure(err);
+      } finally {
+        if (valid()) loading = false;
       }
     }
 
@@ -480,7 +495,59 @@
           ${code === 'short-video' && result.status === 'completed' && result.skill_version === skill().skill_version &&
             destinations().length ? button('open-transfer', '交接脚本') : ''}
           ${result.adopted ? badge('已采用') : button('adopt', '标记采用')}</div>` : ''}
-        ${sources ? `<h3>本次引用</h3><ul>${sources}</ul>` : ''}</section>`;
+        ${sources ? `<h3>本次引用</h3><ul>${sources}</ul>` : ''}
+        ${text && result.status === 'completed' ? assessment(chat) : ''}</section>`;
+    }
+
+    function assessment(chat) {
+      const mark = result.assessment;
+      const choices = (yes, no, value) => option('', '请选择', '') +
+        option('yes', yes, value === true ? 'yes' : null) + option('no', no, value === false ? 'no' : null);
+      const found = result.citations.length;
+      return `<details class="xl-assessment"><summary>${mark ? '查看或修改试点评估' : '参与试点评估'}</summary>
+        <p>评估只计入团队汇总，主账号无法查看他人的材料和回答。</p>
+        ${found ? `<h3>检索到的候选资料</h3><ul>${result.citations.map(c =>
+          `<li>${e(c.title)} · 修订 ${e(c.version)}</li>`).join('')}</ul>` : '<p>未检索到资料，计为未命中。</p>'}
+        <form id="xlAssessment">
+          ${found ? `<label>候选资料是否命中问题<select required name="hit">${choices('正确命中', '未命中', mark?.hit)}</select></label>` : ''}
+          ${chat ? `<label>回答内容是否正确<select required name="correct">${choices('正确', '有误', mark?.correct)}</select></label>
+            <label>无依据的陈述有几处<input name="unsupported" type="number" min="0" max="999" step="1"
+              required placeholder="逐条核对后填写，未发现填 0" value="${mark?.unsupported_claims ?? ''}"></label>` :
+            '<p>指令模式只评估检索结果。</p>'}
+          <button class="button secondary" type="submit">保存评估</button>
+        </form></details>`;
+    }
+
+    function pilotCards(report) {
+      const metric = (title, value) => `<div><dt>${title}</dt><dd>${e(String(value))}</dd></div>`;
+      const ratio = (n, d) => d ? Math.round(n * 100 / d) + '%（' + n + '/' + d + '）' : '暂无';
+      return report.results.map(role => {
+        const {prompt, chat} = role;
+        return `<section class="xl-card"><h2>${e(role.name)}</h2>
+          <h3>模型回答 · ${chat.reviewed} 次评估</h3>
+          <dl class="xl-metrics">
+            ${metric('检索到资料', chat.retrieved)}${metric('正确命中率', ratio(chat.hits, chat.reviewed))}
+            ${metric('回答正确率', ratio(chat.correct, chat.reviewed))}${metric('无依据陈述', chat.unsupported_claims + ' 处')}
+            ${metric('已采用', chat.adopted)}${metric('平均调用费用', chat.avg_cost_usd == null ? '暂无' : usd(chat.avg_cost_usd))}
+            ${metric('平均调用耗时', chat.avg_latency_ms == null ? '暂无' : chat.avg_latency_ms + ' ms')}
+          </dl>
+          <h3>指令模式 · ${prompt.reviewed} 次评估</h3>
+          <dl class="xl-metrics">${metric('检索到资料', prompt.retrieved)}${metric('正确命中率', ratio(prompt.hits, prompt.reviewed))}
+            ${metric('已采用', prompt.adopted)}</dl></section>`;
+      }).join('');
+    }
+
+    function pilotPage(report) {
+      return `<section class="xl-card xl-pilot">
+        <h2>团队评估汇总</h2>
+        <p>只统计成员在结果页主动保存的评估。每条记录计一次，删除个人记录会移除评分。平均费用和耗时只计算已评分的模型回答。</p>
+        ${skill()?.enabled ? `<form id="xlProbe"><h3>试查知识 · ${e(skill().name)}</h3>
+          <p>只查当前智能体的已发布知识，不调用模型，不写入个人历史。</p>
+          <div class="xl-probe-fields"><label>适用范围<select name="scope">${productOptions('', '只查通用知识')}</select></label>
+          <label>测试问题<input name="query" maxlength="2000" required placeholder="例如，帆布包的肩带怎么展示？"></label>
+          <button type="submit" class="button primary">查看命中</button></div>
+          <p id="xlProblem" role="alert" hidden></p><div id="xlProbeResult" aria-live="polite"></div>
+        </form>` : ''}</section><div class="xl-grid xl-pilot-cards">${pilotCards(report)}</div>`;
     }
 
     function catalogCards() {
@@ -624,7 +691,8 @@
     // Every async result belongs to a specific session, tab and selected skill.
     async function perform(work) {
       if (!account || current() !== account || busy || !active) return;
-      const version = epoch;
+      const version = ++epoch;
+      loading = false;
       const valid = () => version === epoch && account && current() === account;
       busy = true;
       panel.setAttribute('inert', '');
@@ -645,6 +713,34 @@
       if (tab === 'imports') return perform(valid => importer.submit(form, valid));
       const values = Object.fromEntries(new FormData(form));
       return perform(async () => {
+        if (form.id === 'xlAssessment' && result) {
+          const scores = {version: result.assessment?.version || 0, hit: values.hit === 'yes'};
+          if (result.mode === 'chat') {
+            scores.correct = values.correct === 'yes';
+            scores.unsupported_claims = Number(values.unsupported);
+          }
+          const saved = await api('runs/' + result.id + '/assessment/', 'PUT', scores);
+          return () => {
+            result = saved;
+            panel.querySelector('.xl-preview').outerHTML = output();
+            toast('已保存试点评估');
+          };
+        }
+        if (form.id === 'xlProbe') {
+          const chosen = available().find(p => p.skuId === values.scope);
+          if (values.scope && !chosen) throw new Error('请重新选择有效商品');
+          panel.querySelector('#xlProbeResult').replaceChildren();
+          panel.querySelector('#xlProblem').hidden = true;
+          const matches = await api(endpoint('search/'), 'POST', {
+            input: values.query, product_id: chosen?.apiProductId || null, sku_id: chosen?.skuId || null,
+          });
+          return () => {
+            panel.querySelector('#xlProbeResult').innerHTML = matches.results.map(hit =>
+              `<article class="xl-entry"><h3>${e(hit.title)} · 修订 ${hit.version}</h3>
+                <p class="xl-body">${e(hit.body)}</p><p>${e(hit.source)}</p></article>`).join('') ||
+              '<p>没有命中当前范围的已发布知识。</p>';
+          };
+        }
         if (form.id === 'xlDraft') {
           const next = await api(endpoint('versions/'), 'POST', {...revisionKey(), instruction: values.instruction});
           return () => showRevision(next, '草稿已保存，团队仍使用当前发布版');
@@ -913,6 +1009,7 @@
       submit(event.target, event.submitter);
     });
     panel.addEventListener('change', event => {
+      if (event.target.form?.id === 'xlProbe') panel.querySelector('#xlProbeResult').replaceChildren();
       if (tab === 'imports') importer?.change(event.target);
       if (event.target.form?.id === 'xlTransfer' && event.target.name === 'target') {
         const rules = panel.querySelector('#xlCarryRules');
@@ -930,8 +1027,10 @@
       }
     });
     panel.addEventListener('input', event => {
+      if (event.target.form?.id === 'xlProbe') panel.querySelector('#xlProbeResult').replaceChildren();
+      if (['xlEditor', 'xlPricing', 'xlImport'].includes(event.target.form?.id)) dirty = true;
       if (event.target.form?.id === 'xlDraft') {
-        const dirty = event.target.value !== (revisions.draft?.instruction ?? revisions.instruction);
+        dirty = event.target.value !== (revisions.draft?.instruction ?? revisions.instruction);
         event.target.form.querySelector('button[type=submit]').disabled = !dirty;
         const actions = panel.querySelector('#xlTrial');
         if (actions) actions.hidden = dirty;
@@ -950,10 +1049,101 @@
         panel.querySelector('.xl-preview').outerHTML = output();
       }
     });
-    document.addEventListener('visibilitychange', () => {
-      if (document.hidden || !account || busy) return;
-      if (!active || tab === 'chat' || tab === 'history') load();
-    });
+    // Only compare role and revision metadata. Do not push personal records into ERP sync.
+    async function checkForChanges() {
+      if (document.hidden || !account || checking || busy || loading || account !== current()) return;
+      const version = epoch;
+      const valid = () => version === epoch && account === current() && !busy && !loading;
+      checking = true;
+      try {
+        const profile = await api('skills/');
+        if (!valid()) return;
+        const find = role => profile.skills.find(s => s.code === role);
+        const next = find(code);
+        const changed = (a, b) => ['level', 'enabled', 'version', 'kb_revision', 'skill_version', 'can_chat',
+          'model_version', 'draft_revision'].some(key => a?.[key] !== b?.[key]);
+        const accessChanged = owner !== profile.can_manage || skill()?.level !== next?.level ||
+          skill()?.enabled !== next?.enabled;
+        const activeChanged = day !== profile.day || changed(skill(), next);
+        const sourceChanged = (incoming || transfer) &&
+          (day !== profile.day || skills.some(s => changed(s, find(s.code))));
+        const catalogChanged = JSON.stringify(catalog) !== JSON.stringify(profile.available || []) ||
+          JSON.stringify(archived) !== JSON.stringify(profile.archived || []) ||
+          JSON.stringify(skills.map(s => s.code)) !== JSON.stringify(profile.skills.map(s => s.code));
+        const historyChanged = activity !== profile.activity;
+        if (!active) {
+          if (accessChanged || activeChanged || catalogChanged) updateProfile(profile);
+          return;
+        }
+        if (accessChanged || sourceChanged) {
+          resetTask();
+          return load(profile);
+        }
+        const editing = dirty && panel.querySelector('#xlEditor, #xlDraft, #xlPricing, #xlImport');
+        if ((activeChanged || catalogChanged) && editing) {
+          // Keep local edits. Each write still carries the original expected version.
+          if (!panel.querySelector('#xlStale')) {
+            const notice = document.createElement('p');
+            notice.id = 'xlStale';
+            notice.setAttribute('role', 'alert');
+            notice.textContent = '其他设备已更新资料。已保留当前输入，请先复制未保存的修改，再刷新核对。';
+            panel.querySelector('.xl-heading')?.after(notice);
+            if (tab === 'knowledge') panel.querySelector('.xl-library > section')?.setAttribute('hidden', '');
+          }
+          return;
+        }
+        if (activeChanged || catalogChanged || (historyChanged && tab === 'history')) {
+          if (tab === 'chat') {
+            const form = panel.querySelector('#xlCompose');
+            if (form && !incoming) {
+              const data = new FormData(form);
+              input = data.get('input') || '';
+              sku = data.get('sku') || '';
+              options = Object.fromEntries((skill()?.option_fields || []).filter(f => data.has(f.name))
+                .map(f => [f.name, data.get(f.name)]));
+            }
+            if (activeChanged) result = proposal = null;
+          }
+          return load(profile);
+        }
+        if (tab === 'pilot' && owner) {
+          const report = await api('pilot/');
+          if (!valid()) return;
+          const cards = panel.querySelector('.xl-pilot-cards');
+          if (cards) cards.innerHTML = pilotCards(report);
+        }
+        if (historyChanged && tab === 'chat' && result && !transfer) {
+          const checked = await api('runs/' + result.id + '/');
+          if (!valid()) return;
+          if (checked.status !== result.status || checked.adopted !== result.adopted ||
+              checked.assessment?.version !== result.assessment?.version) {
+            result = checked;
+            panel.querySelector('.xl-preview').outerHTML = output();
+          }
+        }
+        activity = profile.activity;
+      } catch (err) {
+        if (!valid()) return;
+        if (err.status === 401) return onSessionError(err);
+        if (err.status === 403 || err.status === 404) {
+          resetTask();
+          if (err.status === 403) {
+            nav.hidden = true;
+            skills = catalog = archived = [];
+            owner = false;
+            side.replaceChildren();
+            refreshRows();
+          }
+          if (active) panel.innerHTML = empty('当前内容不可用', '请重新核对账号、权限或记录状态。', button('refresh', '刷新'));
+        } else if (active) toast('暂时无法同步小灵资料，请检查连接');
+      } finally {
+        checking = false;
+      }
+    }
+
+    root.setInterval(checkForChanges, 15000);
+    root.addEventListener('focus', checkForChanges);
+    document.addEventListener('visibilitychange', checkForChanges);
 
     return {
       sync,
