@@ -11,7 +11,7 @@ from rest_framework.views import APIView
 
 from ..models import Membership
 from ..permissions import is_owner, request_organization
-from . import billing, briefs, handoffs, import_files, imports, pilot, responses, services, tasks, versions
+from . import billing, briefs, handoffs, import_files, imports, pilot, preflight, responses, services, tasks, versions
 from . import serializers as inputs
 from .models import Agent, ImportBatch, KnowledgeBase, KnowledgeItem, ModelCall, Skill, SkillGrant, SkillRun
 
@@ -337,8 +337,9 @@ class Search(Workspace):
     @transaction.atomic
     def post(self, request, code):
         skill = self.access(code, "edit", lock=True)
-        _, hits = services.search(skill, read(inputs.Query, request))
-        return Response({"results": [{**services.citation(hit), "body": hit.body} for hit in hits]})
+        _, matches = services.search_matches(skill, read(inputs.Query, request))
+        return Response({"results": [{**services.citation(hit), "body": hit.body, "match": reason}
+                                     for hit, reason in matches]})
 
 
 class ModelSettings(Workspace):
@@ -508,11 +509,19 @@ class Assessment(RunBase):
         return Response(pilot.assess(self.authorized(pk), read(pilot.Score, request)))
 
 
+class PilotCheck(Workspace):
+    @transaction.atomic
+    def post(self, request, code):
+        self.require_owner()
+        skill = self.access(code, lock=True)
+        return Response(preflight.check(skill, read(preflight.Selection, request)))
+
+
 class PilotReport(Workspace):
     def get(self, request):
         self.require_owner()
         agents = Agent.objects.filter(organization=self.org, archived=False)
-        return Response({"results": pilot.report(agents)})
+        return Response(pilot.dated_report(agents, request.query_params))
 
 
 class Adopt(RunBase):

@@ -3,7 +3,7 @@ import json
 import re
 import unicodedata
 
-from django.db.models import Q
+from django.db.models import F, Q
 from django.shortcuts import get_object_or_404
 from rest_framework.exceptions import APIException, ValidationError
 
@@ -32,12 +32,26 @@ def visible_sku(org, sku_id, product_id=None):
     return get_object_or_404(available, pk=sku_id)
 
 
+# Controlled vocabulary only. No business conditions, rates or product facts are inferred.
+EQUIVALENTS = {
+    "komisen": "佣金", "commission": "佣金", "sampel": "样品", "sample": "样品",
+    "saiz": "尺码", "size": "尺码", "warna": "颜色", "colour": "颜色", "color": "颜色",
+    "zip": "拉链", "zipper": "拉链", "strap": "肩带", "subtitle": "字幕", "subtitles": "字幕",
+}
+STOP_WORDS = {"ada", "apa", "berapa", "dan", "yang", "untuk", "ini", "the", "an", "is", "of", "and", "for",
+              "请问", "帮我", "是否", "怎么", "如何", "可以", "什么", "这个"}
+
+
+def normalized(text):
+    return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+
 def terms(text):
-    text = unicodedata.normalize("NFKC", text).casefold()
-    found = set(re.findall(r"[a-z0-9]{2,}", text))
+    text = normalized(text)
+    found = {word for word in re.findall(r"[a-z0-9]{2,}", text) if not word.isdigit()}
     for group in re.findall(r"[\u3400-\u9fff]+", text):
         found.update(group[i:i+2] for i in range(len(group) - 1))
-    return found
+    return {EQUIVALENTS.get(word, word) for word in found - STOP_WORDS}
 
 
 def current_items(skill, day):
@@ -61,26 +75,53 @@ def product_fields(skill, data):
     return product
 
 
-def search(skill, data, day=None):
+def search_matches(skill, data, day=None):
+    """One ranking for the authorized probe, prompt and model paths."""
     sku_id = data["sku_id"]
     product = product_fields(skill, data)
     options = data.get("options", {})
     extra = [options.get(k, "") for k in ("scene", "audience", "constraints", "goal", "tool")]
-    if "stage" in options:
-        extra.append(briefs.STAGES[options["stage"]])
-    query = terms(" ".join([data["input"], *product.values(), *extra]))
-    rows = current_items(skill, day or briefs.today()).select_related("published")
+    question = normalized(data["input"])
+    query = terms(question)
+    context = terms(" ".join(extra))
+    stage = terms(briefs.STAGES[options["stage"]]) if "stage" in options else set()
+    # Product metadata is a scope, not evidence for a specific question.
+    browse_sku = bool(sku_id and not question)
+    if browse_sku:
+        query = terms(" ".join(product.values()))
+    rows = current_items(skill, day or briefs.today()).filter(
+        Q(published__sku_id__isnull=True) | Q(published__sku_id=sku_id),
+        published__item_id=F("pk"),
+    ).select_related("published")
     ranked = []
     for item in rows.iterator():
         revision = item.published
-        if revision.item_id != item.pk or (revision.sku_id and revision.sku_id != sku_id):
+        title, tags, body = terms(revision.title), terms(revision.tags), terms(revision.body)
+        all_terms = title | tags | body
+        overlap = all_terms & query
+        contextual = all_terms & context
+        scoped = bool(revision.sku_id)
+        if not (overlap or contextual or (browse_sku and scoped)):
             continue
-        priority = 3 * len(query & terms(revision.title + " " + revision.tags))
-        score = priority + len(query & terms(revision.body))
-        if revision.sku_id or score:
-            ranked.append(((bool(revision.sku_id), score, item.updated_at, str(item.pk)), revision))
-    ranked.sort(key=lambda pair: pair[0], reverse=True)
-    return product, [rev for _, rev in ranked[:5]]
+        # A single incidental bigram in body text ("开场" in "结尾回到开场")
+        # cannot establish relevance for a longer Chinese question.
+        if (not browse_sku and len(query) >= 3 and len(overlap) == 1 and not contextual
+                and not overlap & (title | tags) and re.fullmatch(r"[\u3400-\u9fff]{2}", next(iter(overlap)))):
+            continue
+        focus = overlap or contextual
+        field = ("title" if focus & title else "tags" if focus & tags else "body" if focus else "sku")
+        # Exact titles, then coverage of the actual question. Context only breaks ties.
+        score = (bool(question and normalized(revision.title) == question), len(overlap),
+                 len(title & query) * 4 + len(tags & query) * 3, scoped, len(contextual),
+                 len(stage & all_terms), revision.created_at, str(revision.pk))
+        ranked.append((score, revision, {"scope": "sku" if scoped else "general", "field": field}))
+    ranked.sort(key=lambda row: row[0], reverse=True)
+    return product, [(rev, reason) for _, rev, reason in ranked[:5]]
+
+
+def search(skill, data, day=None):
+    product, matches = search_matches(skill, data, day)
+    return product, [rev for rev, _ in matches]
 
 
 def citation(rev):
@@ -107,6 +148,8 @@ def prompt_parts(skill, data):
             f"[{pos}] {rev.title}（修订 {rev.number}）\n{rev.body}"
             for pos, rev in enumerate(hits, 1)
         ))
+    else:
+        parts.append("没有匹配的生效知识。只使用本次明确提供的事实，缺少依据的内容列为待核实，不要推测。")
     return parts, [citation(rev) for rev in hits]
 
 

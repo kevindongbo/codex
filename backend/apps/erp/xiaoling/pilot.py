@@ -1,10 +1,11 @@
 """A team sees aggregate counts only. A member scores their own completed run."""
+from datetime import datetime, time, timedelta
 from decimal import Decimal
 
 from django.db.models import Avg, Count, Q, Sum
 from rest_framework import serializers
 
-from . import billing, services
+from . import billing, briefs, services
 from .models import RunAssessment
 from .tasks import StrictInput
 
@@ -41,11 +42,45 @@ def assess(run, values):
     return result
 
 
-def report(agents):
+class Window(StrictInput):
+    start = serializers.DateField()
+    end = serializers.DateField()
+
+    def validate(self, data):
+        start, end = data["start"], data["end"]
+        if start > end or end > briefs.today():
+            raise serializers.ValidationError("请检查起止日期，结束日期不能晚于马来西亚今天")
+        try:
+            previous = start - (end - start) - timedelta(days=1)
+        except OverflowError:
+            raise serializers.ValidationError("日期过早，无法比较上一时段")
+        if previous.year == 1:
+            raise serializers.ValidationError("上一时段超出可比较范围")
+        return previous, start, end + timedelta(days=1)
+
+
+def dated_report(agents, params):
+    today = briefs.today()
+    if not params:
+        return {"results": report(agents), "window": None, "previous": None, "today": today}
+    if any(len(params.getlist(key)) != 1 for key in params):
+        raise serializers.ValidationError("日期参数不能重复")
+    window = Window(data=params)
+    window.is_valid(raise_exception=True)
+    previous, start, after = window.validated_data
+    return {"today": today, "results": report(agents, start, after),
+            "previous": report(agents, previous, start),
+            "window": {"start": start, "end": after - timedelta(days=1),
+                       "previous_start": previous, "previous_end": start - timedelta(days=1)}}
+
+
+def report(agents, start=None, after=None):
     # Historical snapshot at assessment time. Never read the member's input or answer here.
-    groups = RunAssessment.objects.filter(
-        run__skill__agent__in=agents, run__deleted=False,
-    ).values("run__skill__agent_id", prompt=Q(run__call__isnull=True)).annotate(
+    rows = RunAssessment.objects.filter(run__skill__agent__in=agents, run__deleted=False)
+    if start is not None:
+        rows = rows.filter(created_at__gte=datetime.combine(start, time.min, tzinfo=briefs.MY),
+                           created_at__lt=datetime.combine(after, time.min, tzinfo=briefs.MY))
+    groups = rows.values("run__skill__agent_id", prompt=Q(run__call__isnull=True)).annotate(
         reviewed=Count("pk"), retrieved=Count("pk", filter=~Q(run__citations=[])),
         hits=Count("pk", filter=Q(hit=True)), adopted=Count("pk", filter=Q(run__adopted=True)),
         correct=Count("pk", filter=Q(correct=True)), unsupported_claims=Sum("unsupported_claims"),

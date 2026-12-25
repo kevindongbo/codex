@@ -37,6 +37,11 @@ def rates(binding):
     return {key: str(getattr(binding, key)) for key in PRICES}
 
 
+def estimated_hold(binding, length):
+    # Conservative local estimate. Preflight uses zero bytes as a lower bound.
+    return nanos(rates(binding), (length + 1024, 0, binding.max_output_tokens))
+
+
 def available(binding):
     if not binding or not binding.enabled:
         return False
@@ -145,9 +150,7 @@ def preview(skill, member, data):
     day = briefs.today()
     period = day.replace(day=1)
     digest, body, citations, length = material(skill, member, binding, data, day)
-    # Conservative local estimate, not a tokenizer or a guarantee about provider billing.
-    ceiling = length + 1024
-    held = nanos(rates(binding), (ceiling, 0, binding.max_output_tokens))
+    held = estimated_hold(binding, length)
     used = skill.calls.filter(month=period).aggregate(
         spent=Sum("cost_nanos", default=0), held=Sum("held_nanos", default=0),
     )

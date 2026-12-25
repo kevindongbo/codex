@@ -72,6 +72,17 @@ class RowLockTests(TransactionTestCase):
         self.assertEqual(self.transport.call_count, 1)
         self.assertEqual(SkillRun.objects.get().call.cost_nanos, 300000)
 
+    def test_same_account_two_devices_race_to_rate(self):
+        self.add("拍摄用词")
+        run = self.send("runs/", {"skill": "copywriting", "input": "帆布包", "task": "product_title",
+                                  "request_id": "two-devices", "mode": "prompt"}, 201)
+        path = f"runs/{run['id']}/assessment/"
+        self.assertEqual(self.race((self.owner, "put", path, {"hit": True, "version": 0}),
+                                   (self.owner, "put", path, {"hit": False, "version": 0})), [200, 409])
+        self.assertEqual(SkillRun.objects.get().assessment.version, 1)
+        self.assertEqual(self.send("pilot/")["results"][0]["prompt"]["reviewed"], 1)
+        self.transport.assert_not_called()
+
     def test_revoke_while_provider_is_running(self):
         self.configure()
         self.grant("use")

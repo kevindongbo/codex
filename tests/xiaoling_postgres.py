@@ -89,6 +89,10 @@ def rehearse(folder, tool):
 
     assert connection.settings_dict["NAME"] == "xl_pilot"
     call_command("migrate", interactive=False, verbosity=0)
+    call_command("migrate", check_unapplied=True, interactive=False, verbosity=0)
+    health = APIClient().get("/api/health/")
+    assert health.status_code == 200 and health.json() == {"status": "ok", "database": "ok"}
+    print("PASS isolated migrations and /api/health/ with PostgreSQL", flush=True)
     owner = get_user_model().objects.create(username="pilot-owner", is_superuser=True)
     member = get_user_model().objects.create(username="pilot-member")
     org = ensure_internal_organization(owner)
@@ -129,9 +133,16 @@ def rehearse(folder, tool):
                                          "member_id": str(membership.pk)}, method="put")
         sample = {"input": question, "sku_id": str(skus[0].pk), "product_id": str(product.pk)}
         query = f"skills/{code}/search/"
+        check = f"skills/{code}/pilot-check/"
+        scope = {"members": [str(membership.pk)], "sku_ids": [str(skus[0].pk)], "mode": "prompt"}
+        assert request(check, scope)["state"] == "blocked"
         assert not request(query, sample)["results"]
-        data = {"files": [{"name": "演练.md", "content": "# 演练规则\n" + label}], "sku_id": str(skus[0].pk)}
+        evidence = question.split("|")[-1].strip()
+        data = {"files": [{"name": "演练.md", "content": f"# {evidence}\n{label}"}], "sku_id": str(skus[0].pk)}
         path = publish(code, data)
+        assert request(check, scope)["state"] == "ready"
+        assert request(check, dict(scope, mode="chat"))["state"] == "blocked"
+        assert request(check, dict(scope, sku_ids=[str(skus[1].pk)]))["state"] == "blocked"
         assert not request(query, dict(sample, sku_id=str(skus[1].pk)))["results"]
         hits = request(query, sample)["results"]
         assert [hit["body"] for hit in hits] == [label]
@@ -145,13 +156,13 @@ def rehearse(folder, tool):
         saved.append((record, path, query, sample, label))
 
         # A separate, unscoped check must rank the right text even without an exact SKU.
-        evidence = question.split("|")[-1].strip()
         publish(code, {"files": [{"name": "词义.md", "content":
                 f"# {evidence}\n{label}关键词\n\n# 无关事项\n仓库盘点"}]})
         ranked = request(query, {"input": evidence})["results"]
+        assert request(check, dict(scope, sku_ids=[str(skus[1].pk)]))["state"] == "review"
         assert [r["body"] for r in ranked] == [label + "关键词"]
         assert not request(query, {"input": "完全陌生问题"})["results"]
-    print("PASS 4 roles, 2 SKUs: empty before publish, 4/4 scoped citations; 4/4 general queries and 4/4 no-match controls", flush=True)
+    print("PASS 4 roles, 2 SKUs: read-only preflight, 4/4 scoped citations, 4/4 general and 4/4 no-match controls", flush=True)
 
     # Build a realistic library through the API rather than bypassing import rules.
     for group in range(5):
