@@ -1,7 +1,7 @@
 import time
 
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import F, Max, Q
 from django.shortcuts import get_object_or_404
 from django.utils.cache import patch_cache_control
 from rest_framework.exceptions import MethodNotAllowed, NotFound, PermissionDenied, ValidationError
@@ -11,7 +11,7 @@ from rest_framework.views import APIView
 
 from ..models import Membership
 from ..permissions import is_owner, request_organization
-from . import billing, briefs, handoffs, import_files, imports, responses, services, tasks, versions
+from . import billing, briefs, handoffs, import_files, imports, pilot, responses, services, tasks, versions
 from . import serializers as inputs
 from .models import Agent, ImportBatch, KnowledgeBase, KnowledgeItem, ModelCall, Skill, SkillGrant, SkillRun
 
@@ -35,6 +35,8 @@ def describe(agent, level):
         "code": agent.code, "name": agent.name, "level": level, "enabled": agent.enabled,
         "version": agent.version, "skill_version": agent.skill.version,
         "kb_revision": agent.skill.library.revision,
+        "model_version": getattr(getattr(agent.skill, "binding", None), "version", 0),
+        **({"draft_revision": agent.skill.draft_revision} if level in ("manage", "owner") else {}),
         "can_chat": agent.enabled and billing.available(getattr(agent.skill, "binding", None)),
         "task": tasks.task_for(agent.code), "option_fields": tasks.option_fields(agent.code),
     }
@@ -79,6 +81,13 @@ class Workspace(APIView):
         if not (include_disabled and self.owner):
             agents = agents.filter(enabled=True)
         agent = get_object_or_404(agents, code=code)
+        if lock:
+            # A blocked writer may have lost membership or owner privileges while waiting.
+            if not Membership.objects.filter(
+                pk=self.member.pk, organization=self.org, active=True, user__is_active=True,
+                user__is_superuser=self.owner,
+            ).exists():
+                raise PermissionDenied("账号权限已变化，请重新进入工作台")
         skill = agent.skill
         if not self.owner:
             grant = get_object_or_404(skill.grants, member=self.member, member__active=True, member__user__is_active=True)
@@ -90,12 +99,9 @@ class Workspace(APIView):
 class Skills(Workspace):
     def get(self, request):
         agents = Agent.objects.filter(organization=self.org).select_related("skill__library", "skill__binding__provider")
-        levels = {}
         if not self.owner:
-            levels = dict(self.member.skillgrant_set.filter(
-                skill__agent__organization=self.org,
-            ).values_list("skill_id", "level"))
-            agents = agents.filter(enabled=True, skill__in=levels.keys())
+            agents = agents.filter(enabled=True, skill__grants__member=self.member).annotate(
+                access_level=F("skill__grants__level"))
         existing = {agent.code for agent in agents}
         available = [
             {"code": code, "name": role.name, "summary": role.summary}
@@ -103,7 +109,10 @@ class Skills(Workspace):
         ] if self.owner else []
         return Response({
             "can_manage": self.owner, "available": available,
-            "skills": [describe(a, "owner" if self.owner else levels[a.skill.pk]) for a in agents if not a.archived],
+            "skills": [describe(a, "owner" if self.owner else a.access_level) for a in agents if not a.archived],
+            "day": briefs.today(),
+            "activity": SkillRun.objects.filter(member=self.member, skill__agent__organization=self.org).aggregate(
+                last=Max("updated_at"))["last"],
             "archived": [{"code": a.code, "name": a.name, "version": a.version}
                          for a in agents if self.owner and a.archived],
         })
@@ -483,12 +492,27 @@ class Run(RunBase):
     def delete(self, request, pk):
         run = self.authorized(pk)
         ModelCall.objects.filter(run=run).update(answer=None)
+        if hasattr(run, "assessment"):
+            run.assessment.delete()
         run.deleted = True
         run.prompt = ""
         run.payload = {}
         run.citations = []
         run.save()
         return Response(status=204)
+
+
+class Assessment(RunBase):
+    @transaction.atomic
+    def put(self, request, pk):
+        return Response(pilot.assess(self.authorized(pk), read(pilot.Score, request)))
+
+
+class PilotReport(Workspace):
+    def get(self, request):
+        self.require_owner()
+        agents = Agent.objects.filter(organization=self.org, archived=False)
+        return Response({"results": pilot.report(agents)})
 
 
 class Adopt(RunBase):

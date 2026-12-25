@@ -5,6 +5,7 @@ from . import views
 
 urlpatterns = [
     path("skills/", views.Skills.as_view()),
+    path("pilot/", views.PilotReport.as_view()),
     path("skills/<slug:code>/", views.Switch.as_view()),
     path("skills/<slug:code>/grants/", views.Grants.as_view()),
     path("skills/<slug:code>/versions/", views.Versions.as_view()),
@@ -30,4 +31,5 @@ urlpatterns = [
     path("runs/preview/", views.Preview.as_view()),
     path("runs/<uuid:pk>/", views.Run.as_view()),
     path("runs/<uuid:pk>/adopt/", views.Adopt.as_view()),
+    path("runs/<uuid:pk>/assessment/", views.Assessment.as_view()),
 ]

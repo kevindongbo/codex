@@ -226,6 +226,8 @@ def result_for(run):
             result.update(status="outdated", input="", prompt="", options={}, sku_id=None, product_id=None,
                           citations=[], warnings=[handoffs.EXPIRED], missing_fields=[])
     if run.payload.get("mode") != "chat":
+        if result["status"] == "completed" and hasattr(run, "assessment"):
+            result["assessment"] = run.assessment.summary()
         return result
     call = run.call
     log = call.log
@@ -234,6 +236,8 @@ def result_for(run):
         status = "outdated"
     if log.error_message:
         result["warnings"].append(log.error_message)
+    if status == "completed" and hasattr(run, "assessment"):
+        result["assessment"] = run.assessment.summary()
     return {**result, "mode": "chat", "status": status, "model_called": bool(log.attempts),
             "answer": call.answer if status == "completed" else None, "error_code": log.error_code,
             "usage": usage_for(call)}

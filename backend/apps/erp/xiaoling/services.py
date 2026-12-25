@@ -152,6 +152,12 @@ def run_result(run):
     ).values_list("pk", "published__number")
     versions = {str(pk): number for pk, number in live}
     stale = any(versions.get(c["item_id"]) != c["version"] for c in run.citations)
+    if run.payload.get("sku_id"):
+        stale |= not SKU.objects.filter(
+            pk=run.payload["sku_id"], active=True, organization_id=run.skill.agent.organization_id,
+            product_id=run.payload["product_id"], product__status=Product.Status.ACTIVE,
+            product__organization_id=run.skill.agent.organization_id,
+        ).exists()
     options = run.payload.get("options", {})
     expired = briefs.expired_since(options, run.created_at, day)
     brief = briefs.build(run.payload, day)

@@ -148,6 +148,18 @@ class SkillRun(TimeStampedModel):
         ]
 
 
+class RunAssessment(TimeStampedModel):
+    run = models.OneToOneField(SkillRun, on_delete=models.CASCADE, related_name="assessment")
+    version = models.PositiveIntegerField(default=1)
+    hit = models.BooleanField()
+    correct = models.BooleanField(null=True)
+    unsupported_claims = models.PositiveSmallIntegerField(null=True)
+
+    def summary(self):
+        return {"version": self.version, "hit": self.hit, "correct": self.correct,
+                "unsupported_claims": self.unsupported_claims}
+
+
 class Handoff(TimeStampedModel):
     """No copy of the source prompt, answer or transferred text in the preview table."""
     source = models.ForeignKey(SkillRun, on_delete=models.CASCADE, related_name="handoffs")
