@@ -1,4 +1,5 @@
 import os
+import re
 from pathlib import Path
 
 import dj_database_url
@@ -134,6 +135,18 @@ CSRF_TRUSTED_ORIGINS = [v.strip() for v in os.getenv("DJANGO_CSRF_TRUSTED_ORIGIN
 # supplied Compose network. Caddy sets X-Forwarded-Proto for HTTPS requests.
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 SECURE_SSL_REDIRECT = env_bool("DJANGO_SECURE_SSL_REDIRECT")
+# Both the API and the static proxy use the same explicit, opt-in policy.
+_hsts_seconds = os.getenv("DJANGO_SECURE_HSTS_SECONDS", "0")
+_hsts_scope = os.getenv("DJANGO_SECURE_HSTS_SCOPE", "host")
+if not re.fullmatch(r"0|[1-9][0-9]{0,8}", _hsts_seconds):
+    raise ImproperlyConfigured("DJANGO_SECURE_HSTS_SECONDS must be 0 or a positive integer of up to 9 digits")
+if _hsts_scope not in {"host", "subdomains", "preload"}:
+    raise ImproperlyConfigured("DJANGO_SECURE_HSTS_SCOPE must be host, subdomains or preload")
+SECURE_HSTS_SECONDS = int(_hsts_seconds)
+SECURE_HSTS_INCLUDE_SUBDOMAINS = _hsts_scope in {"subdomains", "preload"}
+SECURE_HSTS_PRELOAD = _hsts_scope == "preload"
+if SECURE_HSTS_PRELOAD and SECURE_HSTS_SECONDS < 31536000:
+    raise ImproperlyConfigured("HSTS preload requires a max-age of at least one year")
 SESSION_COOKIE_SECURE = env_bool("DJANGO_SESSION_COOKIE_SECURE")
 CSRF_COOKIE_SECURE = env_bool("DJANGO_CSRF_COOKIE_SECURE")
 SESSION_COOKIE_HTTPONLY = True
