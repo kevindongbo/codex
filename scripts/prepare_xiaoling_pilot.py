@@ -135,12 +135,12 @@ def build():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, help="write a new .tar.gz file, never overwrite")
+    parser.add_argument("--output", type=Path, help="write a new .tgz or .tar.gz file, never overwrite")
     args = parser.parse_args()
     revision, blob, count = build()
     if args.output:
-        if not args.output.name.endswith(".tar.gz"):
-            parser.error("--output must end in .tar.gz")
+        if not args.output.name.endswith((".tgz", ".tar.gz")):
+            parser.error("--output must end in .tgz or .tar.gz")
         with args.output.open("xb") as destination:
             destination.write(blob)
     print("Revision", revision, "files", count, "SHA256", hashlib.sha256(blob).hexdigest())

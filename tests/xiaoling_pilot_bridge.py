@@ -27,6 +27,7 @@ def serve():
         users = get_user_model().objects
         users.create_user(username="trial-owner", is_superuser=True)
         call_command("bootstrap_xiaoling_pilot", members=2, stdout=StringIO())
+        call_command("check_xiaoling_pilot", stage="before", stdout=StringIO())
         credentials = json.loads(sys.stdin.readline())
         for user in users.all():
             user.set_password(credentials.pop(user.username))
@@ -34,6 +35,11 @@ def serve():
         print('{"ready": true}', flush=True)
         for line in sys.stdin:
             req = json.loads(line)
+            if "audit" in req:
+                report = StringIO()
+                call_command("check_xiaoling_pilot", stage=req["audit"], stdout=report)
+                print(report.getvalue().strip(), flush=True)
+                continue
             if req.get("finish"):
                 print(json.dumps({
                     "models": model.call_count, "usage": AIInvocationLog.objects.count(),

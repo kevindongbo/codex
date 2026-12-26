@@ -143,6 +143,9 @@ try {
   await second.click('[data-xl=reload-assessment]');
   await second.waitForSelector('#xlAssessment [type=submit]:enabled');
   assert.equal(await second.inputValue('#xlAssessment [name=hit]'), 'yes');
+  const during = await rpc({audit: 'during'});
+  assert.equal(during.members_with_visible_runs, 1);
+  assert.equal(during.visible_member_scores, 1);
   console.log('PASS two SKUs, personal history, stale rating protection and reload');
 
   stage = 'logout and non-participant';
@@ -160,6 +163,12 @@ try {
   await second.waitForSelector('#xlNav', {state: 'hidden'});
   assert.equal(await second.locator('#xlCompose, #xlAssessment, .xl-preview').count(), 0);
   assert.doesNotMatch(await second.textContent('#xlDesk'), /只在规格 A 展示|内袋拉链怎么拍/);
+  stage = 'close rehearsal';
+  await goto(owner, 'knowledge');
+  await owner.locator('.xl-entry').filter({hasText: '内袋拉链'}).locator('[data-xl=disable]').click();
+  await owner.locator('.xl-entry').filter({hasText: '内袋拉链'}).getByText('草稿', {exact: true}).waitFor();
+  const after = await rpc({audit: 'after'});
+  assert.equal(after.published + after.grants + after.invocations + after.business_records, 0);
   await browser.close();
   const audit = await rpc({finish: true});
   assert.deepEqual(audit, {models: 0, usage: 0, purchases: 0, stock: 0, grants: 0, runs: 2});

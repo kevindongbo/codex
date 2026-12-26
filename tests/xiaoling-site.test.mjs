@@ -105,6 +105,7 @@ test("Compose exposes the same explicitly enabled HSTS policy on web and API", a
     assert.equal(compose.split(field + ": ${" + field + ":-" + fallback + "}").length - 1, 2);
   }
   const proxy = await local("deploy/Caddyfile");
+  assert.match(proxy, /reverse_proxy api:8000 \{[^}]*header_up X-Forwarded-Proto \{scheme\}/);
   assert.match(proxy, /@hsts \{\s*protocol https/);
   assert.match(proxy, /header @hsts >Strict-Transport-Security/);
 });

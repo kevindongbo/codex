@@ -1,4 +1,5 @@
 """Isolated deployment tests. No real users, site configuration or credentials."""
+import json
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -47,7 +48,27 @@ class PilotSiteTests(TestCase):
         self.assertNotIn("X-Xiaoling-Pilot", self.client.get("/api/health/"))
         with self.assertRaises(CommandError):
             call_command("bootstrap_xiaoling_pilot", members=1)
+        with self.assertRaises(CommandError):
+            call_command("check_xiaoling_pilot", stage="before")
         self.assertFalse(Organization.objects.exists())
+
+    @override_settings(XIAOLING_PILOT_REVISION=REVISION)
+    def test_trial_audit_discloses_counts_only_and_never_fixes_scope_silently(self):
+        get_user_model().objects.create(username="trial-owner", is_superuser=True)
+        call_command("bootstrap_xiaoling_pilot", members=1, stdout=StringIO())
+        report = StringIO()
+        call_command("check_xiaoling_pilot", stage="before", stdout=report)
+        self.assertEqual(json.loads(report.getvalue())["failures"], [])
+        self.assertNotIn("pilot-01", report.getvalue())
+        self.assertNotIn("PILOT-A", report.getvalue())
+        Membership.objects.filter(role="viewer").update(permissions=["purchase"])
+        SKU.objects.filter(code="PILOT-A").update(active=False)
+        report = StringIO()
+        with self.assertRaises(CommandError):
+            call_command("check_xiaoling_pilot", stage="during", stdout=report)
+        self.assertEqual(json.loads(report.getvalue())["failures"], ["accounts", "catalog", "grants", "knowledge"])
+        self.assertEqual(SKU.objects.filter(active=True).count(), 1)
+        self.assertTrue(Membership.objects.filter(permissions=["purchase"]).exists())
 
     @override_settings(XIAOLING_PILOT_REVISION=REVISION, MIDDLEWARE=MIDDLEWARE)
     def test_trial_boundary_and_empty_tenant_bootstrap(self):

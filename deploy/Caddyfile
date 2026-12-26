@@ -23,7 +23,10 @@
 
   @django path /api/* /admin /admin/*
   handle @django {
-    reverse_proxy api:8000
+    reverse_proxy api:8000 {
+      # This edge terminates TLS. Also set the scheme for local socket listeners.
+      header_up X-Forwarded-Proto {scheme}
+    }
   }
 
   @runtimeConfig path /runtime-config.js
