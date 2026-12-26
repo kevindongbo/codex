@@ -1,0 +1,34 @@
+# Manual review only. This file is never installed by pilot.py.
+# Replace pilot.invalid with a dedicated DNS name. Keep the ERP virtual host untouched.
+# Keep the default deny until an authorized VPN / reviewer source has been agreed.
+server {
+    listen 80;
+    server_name pilot.invalid;
+    return 308 https://pilot.invalid$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    server_name pilot.invalid;
+    ssl_certificate     /etc/nginx/pilot.invalid/fullchain.pem;
+    ssl_certificate_key /etc/nginx/pilot.invalid/privkey.pem;
+
+    # Add reviewed "allow" lines here, before deny all. No public fallback.
+    deny all;
+    client_max_body_size 25m;
+
+    # Use max-age=0 for the initial HTTPS check. After approval, set the
+    # same host-only value (300) as the pilot API and repeat acceptance.
+    proxy_hide_header Strict-Transport-Security;
+    add_header Strict-Transport-Security "max-age=0" always;
+    location / {
+        proxy_pass http://unix:/run/dongbo-xiaoling-ecs/edge.sock;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_cache off;
+        proxy_read_timeout 155s;
+    }
+}

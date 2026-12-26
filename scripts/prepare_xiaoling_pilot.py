@@ -13,6 +13,8 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = "dongbo-xiaoling-pilot"
+ECS_PROJECT = "dongbo-xiaoling-ecs"
+ECS_FILES = {"deploy/xiaoling_ecs.py", "deploy/xiaoling-ecs.nginx.example"}
 STATIC = {
     "index.html", "styles.css", "app.js", "team.js", "xiaoling.js", "xiaoling-pilot.js",
     "xiaoling-imports.js", "xiaoling.css", "assets/dongbo-erp-mark.png",
@@ -35,9 +37,11 @@ def backend_source(path):
             and not PurePosixPath(path).name.startswith(("test_", "tests.")))
 
 
-def sources(revision):
+def sources(revision, nginx=False):
     tracked = git("ls-tree", "-r", "-z", "--name-only", revision).decode().split("\0")
     selected = FIXED | {p for p in tracked if backend_source(p)}
+    if nginx:
+        selected |= ECS_FILES
     raw = git("archive", "--format=tar", revision, "--", *sorted(selected))
     files = {}
     with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
@@ -110,15 +114,66 @@ def trial_compose(source):
     return yaml.safe_dump(config, allow_unicode=True, sort_keys=False, width=1000).encode()
 
 
-def build():
+def behind_nginx(files, revision):
+    """Dedicated project and private Unix upstream. No TCP/UDP ports on the host."""
+    config = yaml.safe_load(files["compose.yaml"])
+    config["name"] = ECS_PROJECT
+    del config["networks"]["edge"]
+    services = config["services"]
+    db, api, web = [services[k] for k in ("db", "api", "caddy")]
+    del web["ports"]
+    web["networks"] = ["erp"]
+    web["volumes"].append({
+        "type": "bind", "source": "/run/dongbo-xiaoling-ecs", "target": "/run/pilot",
+        "bind": {"create_host_path": False},
+    })
+    db["command"] = ["postgres", "-c", "shared_buffers=64MB", "-c", "max_connections=25",
+                     "-c", "work_mem=2MB", "-c", "maintenance_work_mem=32MB"]
+    api["command"][api["command"].index("--workers") + 1] = "1"
+    api["command"] += ["--threads", "2"]
+    api["image"] = f"{ECS_PROJECT}-api:{revision}"
+    api["pull_policy"] = "never"
+    for name, memory, cpu in (("api", "512m", 0.55), ("db", "320m", 0.35), ("caddy", "128m", 0.10)):
+        service = services[name]
+        service.update(mem_limit=memory, memswap_limit=memory, cpus=cpu, pids_limit=128,
+                       labels={"com.dongbo.pilot.revision": revision,
+                               "com.dongbo.pilot.host": api["environment"]["DJANGO_ALLOWED_HOSTS"]},
+                       logging={"driver": "local", "options": {"max-size": "5m", "max-file": "2"}})
+    files["compose.yaml"] = yaml.safe_dump(config, allow_unicode=True, sort_keys=False, width=1000).encode()
+    # Only the approved host Nginx and operator can access this socket. The outer
+    # HTTPS vhost sets the scheme and HSTS. Never trust a browser-supplied scheme.
+    proxy = files["deploy/Caddyfile"].decode()
+    replacements = {
+        "{$APP_SITE_ADDRESS:http://localhost} {": (
+            "http://{$APP_SITE_ADDRESS} {\n"
+            "  bind unix//run/pilot/edge.sock|0660\n"
+            "  @insecure not header X-Forwarded-Proto https\n"
+            "  handle @insecure {\n    respond 403\n  }"
+        ),
+        "# This edge terminates TLS. Also set the scheme for local socket listeners.": (
+            "# Dedicated Unix listener behind the HTTPS-only Nginx location."
+        ),
+        "header_up X-Forwarded-Proto {scheme}": "header_up X-Forwarded-Proto https",
+    }
+    for original, replacement in replacements.items():
+        if proxy.count(original) != 1:
+            raise ValueError("Caddy 原始配置已变化，请复核后再打包")
+        proxy = proxy.replace(original, replacement)
+    files["deploy/Caddyfile"] = proxy.encode()
+    files["pilot.py"] = files.pop("deploy/xiaoling_ecs.py")
+
+
+def build(nginx=False):
     revision = git("rev-parse", "--verify", "HEAD^{commit}").decode().strip()
     if git("show", revision + ":scripts/prepare_xiaoling_pilot.py") != Path(__file__).read_bytes().replace(b"\r\n", b"\n"):
         raise ValueError("请先切换到包含当前打包脚本的发布提交")
-    files = sources(revision)
+    files = sources(revision, nginx)
     files["compose.yaml"] = trial_compose(files.pop("docker-compose.yml"))
     files["backend/xiaoling-pilot.rev"] = (revision + "\n").encode()
     # Do not ship the ERP's configured monitoring targets in the pilot.
     files["monitoring-targets.json"] = b"[]\n"
+    if nginx:
+        behind_nginx(files, revision)
     files["SHA256SUMS"] = "".join(
         f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name, data in sorted(files.items())
     ).encode()
@@ -135,9 +190,10 @@ def build():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--nginx", action="store_true", help="build a socket-only trial for an existing Nginx host")
     parser.add_argument("--output", type=Path, help="write a new .tgz or .tar.gz file, never overwrite")
     args = parser.parse_args()
-    revision, blob, count = build()
+    revision, blob, count = build(nginx=args.nginx)
     if args.output:
         if not args.output.name.endswith((".tgz", ".tar.gz")):
             parser.error("--output must end in .tgz or .tar.gz")
