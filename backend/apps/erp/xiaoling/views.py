@@ -1,5 +1,6 @@
 import time
 
+from django.conf import settings
 from django.db import transaction
 from django.db.models import F, Max, Q
 from django.shortcuts import get_object_or_404
@@ -109,6 +110,7 @@ class Skills(Workspace):
         ] if self.owner else []
         return Response({
             "can_manage": self.owner, "available": available,
+            "pilot_revision": settings.XIAOLING_PILOT_REVISION,
             "skills": [describe(a, "owner" if self.owner else a.access_level) for a in agents if not a.archived],
             "day": briefs.today(),
             "activity": SkillRun.objects.filter(member=self.member, skill__agent__organization=self.org).aggregate(
@@ -359,6 +361,8 @@ class Reconcile(Workspace):
     @transaction.atomic
     def post(self, request, code):
         self.require_owner()
+        if settings.XIAOLING_PILOT_REVISION:
+            raise PermissionDenied("试点站不开放模型费用核对")
         skill = self.access(code, lock=True, include_disabled=True)
         billing.reconcile(skill, self.member, read(inputs.ReconcileInput, request))
         return Response(billing.report(skill))

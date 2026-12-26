@@ -6,6 +6,8 @@ import dj_database_url
 from corsheaders.defaults import default_headers
 from django.core.exceptions import ImproperlyConfigured
 
+from apps.erp.xiaoling.pilot_site import pilot_revision
+
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -154,6 +156,15 @@ SESSION_COOKIE_SAMESITE = "Lax"
 CSRF_COOKIE_SAMESITE = "Lax"
 SECURE_CONTENT_TYPE_NOSNIFF = True
 X_FRAME_OPTIONS = "DENY"
+
+# A release bundle and its dedicated Compose configuration must agree. The
+# normal ERP checkout has neither marker and keeps its existing behavior.
+XIAOLING_PILOT_REVISION = pilot_revision(
+    BASE_DIR / "xiaoling-pilot.rev", os.getenv("XIAOLING_PILOT"), DATABASES["default"], ALLOWED_HOSTS,
+    secure=not DEBUG and SECURE_SSL_REDIRECT and SESSION_COOKIE_SECURE and CSRF_COOKIE_SECURE,
+)
+if XIAOLING_PILOT_REVISION:
+    MIDDLEWARE.append("apps.erp.xiaoling.pilot_site.PilotBoundary")
 
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": (

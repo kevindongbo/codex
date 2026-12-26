@@ -2,6 +2,7 @@
 from datetime import datetime, time, timedelta
 from decimal import Decimal
 
+from django.conf import settings
 from django.db.models import Count, F, Q
 from rest_framework import serializers
 
@@ -61,6 +62,8 @@ def check(skill, data):
 
     if data["mode"] == "prompt":
         row("生成方式", "指令模式不发起模型请求")
+    elif settings.XIAOLING_PILOT_REVISION:
+        row("生成方式", "试点站只开放指令模式", "blocked")
     else:
         binding = getattr(skill, "binding", None)
         if not billing.available(binding):

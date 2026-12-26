@@ -4,7 +4,7 @@ from datetime import timedelta
 from unittest.mock import patch
 from uuid import uuid4
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from ..models import AIInvocationLog, AIProviderConfig, Organization, PurchaseOrder, StockLedger
@@ -64,6 +64,29 @@ class ChatTests(TestCase):
         preview = self.send("runs/preview/", data)
         self.assertNotIn("mock-only", str(preview))
         return {**data, "preview_id": preview["preview_id"]}
+
+    def test_prompt_only_pilot_blocks_existing_binding_and_old_preview(self):
+        self.configure()
+        pending = self.confirm()
+        with override_settings(XIAOLING_PILOT_REVISION="a" * 40):
+            profile = self.send("skills/")
+            self.assertEqual(profile["pilot_revision"], "a" * 40)
+            self.assertFalse(profile["skills"][0]["can_chat"])
+            self.assertFalse(self.send(self.path)["available"])
+            self.configure(version=1, status=403)
+            self.send(self.path + "reconcile/", {}, 403)
+            self.send("runs/preview/", self.request_data(), 403)
+            self.send("runs/", pending, 403)
+            check = self.send("skills/copywriting/pilot-check/", {
+                "members": [str(self.member.pk)], "mode": "chat",
+            })
+            self.assertEqual(check["checks"][-1]["state"], "blocked")
+            self.assertFalse(SkillRun.objects.exists())
+            self.assertFalse(self.run_prompt()["model_called"])
+            self.assertFalse(AIInvocationLog.objects.exists())
+            self.transport.assert_not_called()
+            self.old.assert_not_called()
+        self.assertTrue(self.send(self.path)["available"])
 
     def test_approval_and_separation_from_prompt(self):
         self.send("runs/preview/", self.request_data(), 409)

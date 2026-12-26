@@ -4,10 +4,11 @@ import json
 from datetime import datetime, time, timedelta
 from decimal import Decimal, ROUND_CEILING
 
+from django.conf import settings
 from django.db.models import Avg, Count, Q, Sum
 from django.http import Http404
 from django.utils import timezone
-from rest_framework.exceptions import APIException, ValidationError
+from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 
 from ..models import AIInvocationLog, AIProviderConfig
 from . import briefs, handoffs, responses, services
@@ -43,7 +44,7 @@ def estimated_hold(binding, length):
 
 
 def available(binding):
-    if not binding or not binding.enabled:
+    if settings.XIAOLING_PILOT_REVISION or not binding or not binding.enabled:
         return False
     provider = binding.provider
     return (responses.eligible(provider) and binding.model_name == provider.model_name
@@ -102,6 +103,8 @@ def report(skill):
 
 
 def configure(skill, data, member):
+    if settings.XIAOLING_PILOT_REVISION:
+        raise PermissionDenied("试点站只开放指令模式，不允许变更模型配置")
     binding = ModelBinding.objects.filter(skill=skill).first()
     version = data.pop("version")
     if version != (binding.version if binding else 0):
@@ -144,6 +147,8 @@ def still_current(skill, member, binding, data):
 
 
 def preview(skill, member, data):
+    if settings.XIAOLING_PILOT_REVISION:
+        raise PermissionDenied("试点站只开放指令模式")
     binding = ModelBinding.objects.filter(skill=skill).select_related("provider").first()
     if not available(binding):
         raise services.Conflict("模型未启用或服务配置已变化，请主账号重新确认绑定")
