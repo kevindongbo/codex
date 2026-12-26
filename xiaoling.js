@@ -19,6 +19,7 @@
     let account = '', active = false, tab = '', epoch = 0, busy = false;
     let day, activity, checking = false, loading = false, dirty = false;
     let skills = [], catalog = [], options = {}, owner = false, code = '', sku = '', input = '', result = null;
+    let pilotRevision = '';
     let rows = [], page = 1, trash = false, query = '', edit = null, requestId = null;
     const skill = () => skills.find(s => s.code === code);
     const canVersion = () => skill()?.enabled && ['owner', 'manage'].includes(skill().level);
@@ -44,6 +45,7 @@
     });
 
     const pilot = root.createXiaolingPilot?.({
+      promptOnly: () => Boolean(pilotRevision),
       api, endpoint, skill, panel, e, badge, usd: amount => usd(amount), productOptions, available, access,
     });
 
@@ -121,6 +123,7 @@
       activity = profile.activity;
       skills = profile.skills;
       owner = profile.can_manage;
+      pilotRevision = profile.pilot_revision || '';
       catalog = owner ? (profile.available || []) : [];
       archived = owner ? (profile.archived || []) : [];
       nav.hidden = !owner && !skills.length;
@@ -144,6 +147,7 @@
     function sidebar() {
       const icons = {chat: '✎', knowledge: '▤', imports: '⇩', history: '◷', versions: '≡', skills: '⚙', model: '◫', pilot: '◎'};
       const links = Object.entries(tabs).filter(([key]) =>
+        key === 'model' && pilotRevision ? false :
         key === 'versions' ? canVersion() :
         ['model', 'pilot'].includes(key) ? owner && skills.length : key === 'skills' ? owner : skill()?.enabled && (!['knowledge', 'imports'].includes(key) || editable()));
       side.innerHTML = `<div class="sidebar-heading"><span>小灵工作台</span><small>TikTok · 马来西亚</small></div>
@@ -160,7 +164,8 @@
         <h1>${skills.length ? tabs[tab] : '选择智能体'}</h1></div><div class="xl-actions">
         ${select ? `<select id="xlSkill" aria-label="切换智能体">${select}</select>` : ''}
         ${tab === 'chat' && owner && select && catalog.length ? button('go', '启用更多智能体', 'skills') : ''}
-        ${button('refresh', '刷新')}</div></div>`;
+        ${button('refresh', '刷新')}</div></div>
+        ${pilotRevision ? `<p class="xl-note" id="xlPilotSite">试点站 · ${e(pilotRevision.slice(0, 8))} · 仅生成指令。请使用获准的脱敏资料，ERP 业务单据只读。</p>` : ''}`;
     }
 
     function failure(err) {
@@ -199,7 +204,7 @@
           return navigate('products');
         }
         if ((['knowledge', 'imports'].includes(tab) && !editable()) || (tab === 'versions' && !canVersion()) ||
-            (managing() && !owner)) return navigate('xiaoling', 'chat');
+            (managing() && !owner) || (tab === 'model' && pilotRevision)) return navigate('xiaoling', 'chat');
         sidebar();
         if (!skills.length || (!skill()?.enabled && !managing())) {
           panel.innerHTML = heading() + catalogCards() + recycleBin() + (skills.length ?
@@ -1029,7 +1034,8 @@
         const next = find(code);
         const changed = (a, b) => ['level', 'enabled', 'version', 'kb_revision', 'skill_version', 'can_chat',
           'model_version', 'draft_revision'].some(key => a?.[key] !== b?.[key]);
-        const accessChanged = owner !== profile.can_manage || skill()?.level !== next?.level ||
+        const accessChanged = pilotRevision !== (profile.pilot_revision || '') ||
+          owner !== profile.can_manage || skill()?.level !== next?.level ||
           skill()?.enabled !== next?.enabled;
         const activeChanged = day !== profile.day || changed(skill(), next);
         const sourceChanged = (incoming || transfer) &&

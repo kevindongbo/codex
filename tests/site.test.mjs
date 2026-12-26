@@ -59,8 +59,8 @@ test("versions browser assets so production never mixes new markup with cached s
   assert.match(html, /team\.js\?v=20260723-purchase-create-1/);
   assert.match(html, /app\.js\?v=20261224-xiaoling-1/);
   assert.match(html, /xiaoling-imports\.js\?v=20261226-3c/);
-  assert.match(html, /xiaoling-pilot\.js\?v=20261226-3c/);
-  assert.match(html, /xiaoling\.js\?v=20261226-3c/);
+  assert.match(html, /xiaoling-pilot\.js\?v=20261226-3e/);
+  assert.match(html, /xiaoling\.js\?v=20261226-3e/);
   assert.match(html, /xiaoling\.css\?v=20261226-3c/);
   assert.match(html, /for="productImageFile">从电脑选择<\/label>/);
   assert.match(html, /id="productImageStatus" aria-live="polite"/);

@@ -2,7 +2,7 @@
 (function (root) {
   'use strict';
 
-  root.createXiaolingPilot = function ({api, endpoint, skill, panel, e, badge, usd, productOptions, available, access}) {
+  root.createXiaolingPilot = function ({api, endpoint, skill, panel, e, badge, usd, productOptions, available, access, promptOnly}) {
     let period = '';
     const states = {ready: '检查通过', review: '需复核', blocked: '暂缓试点'};
     const fields = {title: '标题', tags: '标签', body: '正文', sku: '商品规格'};
@@ -23,7 +23,7 @@
             ${selection('sku_ids', '试点 SKU', available().map(p => [p.skuId, p.name + ' · ' + p.sku]))}
           </div>
           <div class="xl-actions"><label>生成方式<select name="mode"><option value="prompt">指令模式</option>
-            <option value="chat">模型回答</option></select></label>
+            ${promptOnly?.() ? '' : '<option value="chat">模型回答</option>'}</select></label>
             <button type="submit" class="button primary">检查所选范围</button></div>
           <div id="xlReadinessResult" aria-live="polite"></div>
         </form></details>`;
