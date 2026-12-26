@@ -1504,6 +1504,28 @@ class ReturnOrderViewSet(OrganizationScopedViewSet):
     serializer_class = ReturnOrderSerializer
     capability = "order"
 
+    def _lock_return_source(self, request):
+        # Two new returns have no return row in common. Serialize on their shipped
+        # order before looking up a retry or validating the remaining quantity.
+        if not isinstance(request.data, dict):
+            raise ValidationError("请提供退货单资料")
+        try:
+            order_id = uuid.UUID(str(request.data.get("original_order", "")))
+        except ValueError:
+            raise ValidationError({"original_order": "请选择已出库的原订单"}) from None
+        organization = self.get_organization()
+        try:
+            order = SalesOrder.objects.select_for_update().get(organization=organization, pk=order_id)
+        except SalesOrder.DoesNotExist:
+            raise ValidationError({"original_order": "原订单不可用"}) from None
+        _require_warehouse_access(request, organization, order.warehouse)
+        return order
+
+    @transaction.atomic
+    def create(self, request, *args, **kwargs):
+        self._lock_return_source(request)
+        return super().create(request, *args, **kwargs)
+
     @action(detail=False, methods=["post"], url_path="receive-from-order")
     @transaction.atomic
     def receive_from_order(self, request):
@@ -1512,6 +1534,7 @@ class ReturnOrderViewSet(OrganizationScopedViewSet):
         if not idempotency_key:
             raise ValidationError({"idempotency_key": "该字段不能为空"})
 
+        source = self._lock_return_source(request)
         existing = ReturnReceipt.objects.select_related(
             "return_order__original_order"
         ).prefetch_related("return_order__lines").filter(
@@ -1519,9 +1542,9 @@ class ReturnOrderViewSet(OrganizationScopedViewSet):
             idempotency_key=idempotency_key,
         ).first()
         if existing:
-            requested_order = str(request.data.get("original_order", ""))
-            if requested_order != str(existing.return_order.original_order_id):
+            if source.pk != existing.return_order.original_order_id:
                 raise ValidationError("幂等键已被其他退货操作占用")
+            _require_warehouse_access(request, organization, existing.return_order.warehouse)
             try:
                 incoming = sorted(
                     (
@@ -1545,6 +1568,7 @@ class ReturnOrderViewSet(OrganizationScopedViewSet):
         payload.pop("idempotency_key", None)
         serializer = self.get_serializer(data=payload)
         serializer.is_valid(raise_exception=True)
+        _require_serializer_warehouse_access(request, organization, serializer)
         return_order = _save_serializer(serializer, organization=organization)
         return_order = _service_call(
             receive_return,

@@ -597,9 +597,10 @@ def edit_purchase(*, purchase_order, data, actor=None):
     Receipt rows and stock ledgers are never changed here.  The guards make
     changes safe even when an operator edits a partially received PO.
     """
-    purchase_order = PurchaseOrder.objects.select_for_update().select_related(
-        "organization", "supplier", "warehouse", "purchaser"
-    ).get(pk=purchase_order.pk)
+    # purchaser is optional. PostgreSQL cannot lock the nullable side of its LEFT JOIN.
+    purchase_order = PurchaseOrder.objects.select_for_update(
+        of=("self", "organization", "supplier", "warehouse")
+    ).select_related("organization", "supplier", "warehouse", "purchaser").get(pk=purchase_order.pk)
     if purchase_order.status not in {
         PurchaseOrder.Status.DRAFT,
         PurchaseOrder.Status.SUBMITTED,
@@ -1166,12 +1167,18 @@ def confirm_and_ship_order(
     )
 
 
+def _locked_return(return_order):
+    # Keep legacy rows with no original order visible to the business checks.
+    return ReturnOrder.objects.select_for_update(
+        of=("self", "organization", "warehouse")
+    ).select_related("organization", "warehouse", "original_order").get(
+        pk=return_order.pk, organization_id=return_order.organization_id
+    )
+
+
 @transaction.atomic
 def receive_return(*, return_order, quantities, idempotency_key, actor=None):
-    expected_organization = return_order.organization
-    return_order = ReturnOrder.objects.select_for_update().select_related(
-        "organization", "warehouse", "original_order"
-    ).get(pk=return_order.pk, organization=expected_organization)
+    return_order = _locked_return(return_order)
     _assert_organization(
         return_order.organization,
         warehouse=return_order.warehouse,
@@ -1290,9 +1297,7 @@ def receive_return(*, return_order, quantities, idempotency_key, actor=None):
 
 @transaction.atomic
 def reject_return(*, return_order, actor=None):
-    return_order = ReturnOrder.objects.select_for_update().select_related(
-        "organization", "warehouse", "original_order"
-    ).get(pk=return_order.pk)
+    return_order = _locked_return(return_order)
     _assert_organization(
         return_order.organization,
         warehouse=return_order.warehouse,
