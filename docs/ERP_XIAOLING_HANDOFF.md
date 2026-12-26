@@ -1,6 +1,6 @@
 # 东铂小灵开发交接
 
-**2026-12-26 阶段 3D 修复与隔离验收完成。PostgreSQL 全量 186 项、前端 45 项和浏览器回归均通过。未上线，待阶段 3E 核验实际站点和真实团队试用。**
+**2026-12-26 阶段 3E 测试站部署包和隔离回归完成。当前候选版 `e2c0d52`。未部署到目标服务器，实际站点、双真机和团队试用待验收。**
 
 开发分支为 `codex/xiaoling-phase1-20261224`。基线是 [规划合并提交 e5c7485](https://github.com/kevindongbo/codex/commit/e5c748512da5807d6aa6644df2f6a15d9010d05a)。参见[整体规划第 9 节](ERP_XIAOLING_INTEGRATION_PLAN_20261224.md#9-分阶段实施与验收)。本轮只在独立分支和测试数据库开发，未合并功能代码、未部署、未连接生产数据库。
 
@@ -28,13 +28,49 @@
 | [阶段 3D 采购与退货 · 5c0a68b](https://github.com/kevindongbo/codex/commit/5c0a68b74503a1622fcee3aba2d709d85ed5613f) | 修复 PostgreSQL 可空外连接锁定，串行校验累计退货、重试与仓库授权，增加库存并发测试 |
 | [阶段 3D 部署检查 · cb6f7b1](https://github.com/kevindongbo/codex/commit/cb6f7b13e01985b910fc24e69c2cfcd9d4ab4b19) | Django 与 Caddy 可选 HSTS 配置、响应头与部署测试、目标站点只读检查工具 |
 | [阶段 3D 团队试点 · 8f1e854](https://github.com/kevindongbo/codex/commit/8f1e8549e4a78ee34c8b0f313153fc81a4a955e5) | 两端成员登录、撤权、账号停用、四库 CSV 及全量 PostgreSQL 恢复演练 |
+| [阶段 3E 试点隔离 · 6c70284](https://github.com/kevindongbo/codex/commit/6c702842e34570e1b95f8f355db93a9cb81b74a3) | 测试站 ERP 请求范围、拦截模型调用、预检提示和空库成员初始化 |
+| [阶段 3E 登录联调 · 1599255](https://github.com/kevindongbo/codex/commit/1599255fe6900587c539baefdaca54f3bec03ad7) | 版本标识、只生成指令的页面、登录表单签发 JWT、两会话切号和撤权 |
+| [阶段 3E 部署与版本核验 · 8564f9f](https://github.com/kevindongbo/codex/commit/8564f9fb57f0d8affa1479ec88aef5d0bbe35c8e) | 按提交构建独立试点包、Compose 验证、站点检查工具核对前后端和匿名访问 |
+| [阶段 3E 试点候选版 · e2c0d52](https://github.com/kevindongbo/codex/commit/e2c0d52c24d14006276d07ee95910af0c76cb9bc) | 明确 Caddy 转发协议、三次只读核对、试用收尾验证。请从此提交打包 |
 
-## 下次从阶段 3E 继续
+## 下次从阶段 3E 现场验收继续
 
-1. 按项目规则先读记忆索引和 ERP 主题。读取 GitHub 开发分支 `codex/xiaoling-phase1-20261224` 上的本文、[团队试点验收单](ERP_XIAOLING_PILOT_3C.md)及整体规划第 2、3、7、8、9、10 节。对照 `git status -sb`、`git branch --show-current` 和 `git log -6 --oneline`，新环境使用此分支的独立副本。主分支目前只合入了规划。
-2. **3E 建议进行获准测试站点验收与团队试用。** 3D 已修复采购退货锁定问题并完成全量隔离回归。不要重复实现。先确认目标站点和提交、实际代理与证书、主账号、试点成员权限、批准的资料和 SKU、复核人、日期与预算。若环境仍未确定，继续用隔离库和新问题演练，不操作生产环境。
-3. 按授权范围验证实际版本、服务、迁移、HTTPS、健康接口和登录。以只读检查工具核对站点，再在两台真实设备按验收单验证账号切换、协作、撤权和旧记录失效。收集第一轮问题与命中依据，不将真实数据或账号写入仓库。
-4. 沿用 ERP 账号、组织、四角色、独立知识库、版本、批次、交接与费用控制。默认使用指令模式和模拟请求，沿用 ERP 后台配置，不创建模型密钥。付费测试和发布按另行确认的范围执行。出现越权、失效资料进入新请求、意外扣费或真实业务写入时停止扩面。阶段 4 另行安排。
+1. 按项目规则先读记忆索引和 ERP 主题。核对 GitHub 开发分支、本文、[3E 试点站部署和现场验收](ERP_XIAOLING_PILOT_3E.md)、[团队试点题单](ERP_XIAOLING_PILOT_3C.md)及整体规划第 2、3、7、8、9、10 节。检查 `git status -sb`、`git branch --show-current` 和 `git log -6 --oneline`。当前主线只合入了规划。
+2. **3E 仍未取得指定的测试站地址、可操作的验证设备及真实试用范围。** 下一步先确认专用 HTTPS 根地址、已部署版本或待部署主机、访问控制、两台真实设备、主账号、成员代号、获准规格与资料、复核人、时段。不要索取登录密码或验证码。只批准准备时不要操作生产站、替正式环境更改 HSTS、开放入口或自行邀请成员。
+3. 已有试点站时，先核实已发布的提交和代理。若待部署，按获准范围和现场文档核对卷、配置、备份、迁移与容器状态。在实际版本的解包目录执行 `node scripts/check-xiaoling-site.mjs "https://$XL_PILOT_HOST" --pilot`。留存脱敏结论。没有实测证据时不得把证书、HTTP 跳转、真机登录和团队签收记为通过。
+4. 开始试用后按文档核对 `before / during / after` 对应时点。用两台真实设备复测角色授权、同一成员跨端、切号、冲突、撤回和撤权。按业务题单记录命中质量和首轮问题，负责人复核后才考虑扩大。仍按指令模式运行，不新增模型密钥，不触发付费或发送消息。3E 的现场结果未确认前不转入阶段 4。
+
+## 阶段 3E 准备和复测
+
+### 测试站专用版本
+
+- 发布候选提交 `e2c0d52c24d14006276d07ee95910af0c76cb9bc`。打包时使用此提交独立副本的 Git HEAD，文档提交与发布提交分开。已生成 `xiaoling-pilot-e2c0d52.tgz`，共 110 个文件，SHA256 为 `3a669674968d169b1f257f1de2dc970101a2e47cc9a085d652424e83b9c2773a`。压缩包不提交到 Git，重建、校验、部署和回退见[3E 操作单](ERP_XIAOLING_PILOT_3E.md)。
+- 后端要求试点包的完整提交标记和显式开关同时存在，校验专用库、单域名、安全 Cookie、HTTPS 跳转及关闭调试。普通检出目录没有标记且未设开关时保持原行为。前端 `xiaoling.js`、`xiaoling-pilot.js` 版本更新为 `20261226-3e`，工作台显示提交前八位。后端阻止模型配置、预览、旧预览确认及费用核对。真实环境的模型策略仍沿用 ERP 后台。
+- [初始化命令](../backend/apps/erp/management/commands/bootstrap_xiaoling_pilot.py)只接受空白试点组织创建前的单一主账号，准备 1–2 名只读成员、授权默认测试仓和两个模拟规格，不设置可用密码，不自动授予 Skill。[只读核对命令](../backend/apps/erp/management/commands/check_xiaoling_pilot.py)检查当前范围、发布、用量、八类业务表和收尾状态，输出统计与异常类别，不采集真实设备或用户内容。
+
+### 隔离验证结果及边界
+
+| 复测 | 本轮实际结果 |
+| --- | --- |
+| Django 与数据 | `check` 通过，无新增迁移。PostgreSQL 16.2 全部 191 项通过。SQLite 181 项通过，10 项按数据库能力跳过。原有模拟上游异常日志是错误处理测试 |
+| 备份与样例 | 新库迁移与健康请求通过。恢复后 21 张表逐行一致，复测 0009 → 0008 → 0009。4 份模拟 CSV 重复 8/8，目标规格 12/12、相邻规格空 12/12、撤回后空 12/12。单机 1003 条记录 5 次抽样检索中位 63.2 ms，200 行查重预览中位 250.3 ms，非线上性能承诺 |
+| 前端 | 语法、构建、47 项 Node 测试、原三会话浏览器回归通过。另用 Edge 主账号及两个成员会话登录实际表单，ERP 签发 JWT，覆盖双 SKU、本人历史、改分冲突、切号、撤权与收尾。2 条指令，模型请求、调用记录、采购单、库存流水均为 0 |
+| 部署包 | 5 项测试通过，验证两次构建字节相同、逐文件摘要、配置隔离及错误设置拒绝启动，Docker Compose 2.40.3 `config --quiet` 和 Caddy 2.10.2 配置校验通过。本机没有 Docker 引擎，未实际拉取或启动容器 |
+| 安全评审 | 仅本主机 300 秒配置实跑 Django `check --deploy --fail-level WARNING` 非零退出，W005、W021 仍需现场评审。测试明确检查这两条警告，没有屏蔽检查项。未扩大 HSTS 作用域 |
+| 代理与登录 | 使用最终压缩包在本机完成 TLS 1.3 域名及信任链校验、首页及资源比对、健康接口 200、匿名身份与小灵接口均 401。四次模拟账号登录，跨会话取回指令、未授权 404、过期改分 409、撤权后两端 404。此次独立演练 1 条指令，无模型调用账、采购单或库存流水 |
+
+浏览器测试在同一台主机上，页面请求经进程内通道转给隔离 Django。另一次 TLS 演练使用短时内存证书、仅本地信任的测试域名、Caddy、Django WSGI 和临时 PostgreSQL。将解包后的 Caddy 配置临时映射到本机文件与 Unix 套接字，关闭自动签发和管理接口。未改系统信任库。初次演练发现该监听方式下后端未得到转发协议，导致 HTTPS 健康请求返回 301。现在由 TLS 入口按实际协议明确设置 `X-Forwarded-Proto`，最终包复测返回 200。Caddy 适配器对普通代理下重复声明此头及既有文件格式有提示。该故障仅在本地套接字场景复现，不能推定生产入口存在相同问题。
+
+新测试在独立检出目录运行，先构建静态站点。完整包测试需要把 `XL_COMPOSE` 指到 Compose v2 可执行文件、`XL_CADDY` 指到 Caddy，否则对应测试将跳过。浏览器演练沿用 `XL_PYTHON`、`XL_BROWSER` 和 PostgreSQL 命令路径。所有身份、资料与数据库仅用于本机演练。
+
+```sh
+python tests/xiaoling_postgres.py --full
+node scripts/build-site.mjs
+node --test tests/*.test.mjs
+node tests/xiaoling.browser.mjs
+node tests/xiaoling-pilot.browser.mjs
+python tests/xiaoling_pilot_bundle.py -v
+```
 
 ## 阶段 3D 修复与验收
 
@@ -265,9 +301,10 @@ python tests/xiaoling_postgres.py --full
 1. **2C 已预演。** 隔离 SQLite 在 0004 创建带历史版本号的指令、知识、成员授权、月预算、日配额与旧记录。顺序为 0004 → 0005 → 0006 → 0005 → 0004 → 0006。每步核对原指令与版本、发布知识、旧记录、日配额和月预算。检查首版补录和负责人权限回退。2A 与 2B 已分别测试 0001 至 0004 的升级和反向迁移。
 2. **3A 已预演。** 在隔离 SQLite 从 0006 升至 0007，创建批次、条目及关联的新版草稿。升至 0008 写入报告，再退至 0007，确认保留原批次、勾选和条目。继续退至 0006 后重新升级至 0007、0008。检查原指令、成员授权、发布指针、知识有效期、历史、配额及新版草稿，确认原批次不会因再次升级自动恢复。
 3. **3B 已预演。** 在恢复后的隔离库执行 `python backend/manage.py migrate xiaoling 0008`，确认评分表移除，再用 `python backend/manage.py migrate xiaoling` 升级。评分为空，其余比对表的记录保持一致。需要回退时先保存并核对备份，检查 `python backend/manage.py migrate xiaoling 0008 --plan`。该反向迁移会丢失所有评分，恢复数据须用已验证的备份。
-4. **3C、3D 无新增迁移。** 当前小灵末端仍为 `0009_run_assessment`。3B 至 3D 升级或回退代码都不需要改变表结构。发布前先确认备份可恢复，查看 `python backend/manage.py migrate --plan`，在获准环境用 `python backend/manage.py showmigrations xiaoling` 核实九项迁移。旧环境有待应用项时按批准计划执行 `python backend/manage.py migrate xiaoling` 并复核。
-5. **3D 发布与回退。** 本次未发布。3D 沿用 `20261226-3c` 工作台静态文件，不改变数据库结构或正常调用的请求格式。仅部署配置异常时可回到 [5c0a68b](https://github.com/kevindongbo/codex/commit/5c0a68b74503a1622fcee3aba2d709d85ed5613f) 的应用与代理配置，保留采购和退货修复。暂停试点时先收回临时授权、暂停模型、核对在途账目，再按需撤回演练批次。若曾下发 HSTS，停止发头不会立即清掉浏览器的既有策略，回退期间应继续保障 HTTPS。完整 3C 基线 [ad32bf0](https://github.com/kevindongbo/codex/commit/ad32bf027ab048b2147798bc432e4ed6e871f49a) 存在已知的 4 项 PostgreSQL 报错，回到该版本前要评估采购与退货影响并暂停相关写入。
-6. **3C 历史发布与回退。** 处理上线前问题后，先更新兼容旧页面的后端，再发布 `20261226-3c` 静态文件，确认新增 `xiaoling-pilot.js` 在工作台脚本前加载。受控账号核对权限、发布、撤回、跨端评分和试查。切换前暂停新请求，核对在途用量，旧预览需重新生成。回退时保留 0009 和评分，成对回退服务、构建映射和页面至 [阶段 3B 交接 53339ae](https://github.com/kevindongbo/codex/commit/53339ae883aba215bb7363a7952a79dceecedd3e)。如需进一步回到 [阶段 3A 交接 c57543f](https://github.com/kevindongbo/codex/commit/c57543fdfe7cef38ceb489983018977ade75e07c)，优先保留评分表。
+4. **3C 到 3E 无新增迁移。** 当前小灵末端仍为 `0009_run_assessment`。3B 至 3E 升级或回退代码都不需要改变表结构。发布前先确认备份可恢复，查看 `python backend/manage.py migrate --plan`，在获准环境用 `python backend/manage.py showmigrations xiaoling` 核实九项迁移。旧环境有待应用项时按批准计划执行 `python backend/manage.py migrate xiaoling` 并复核。
+5. **3E 试点回退。** 出现问题先关闭入口，保留卷和备份。仅使用同样具备试点限制的已验证版本成对恢复 API 与前端。首次试点没有可用旧包时保持停止。不要把普通 ERP 直接接到开放的试点站。
+6. **3D 历史发布与回退。** 当时未发布。3D 沿用 `20261226-3c` 工作台静态文件，不改变数据库结构或正常调用的请求格式。仅部署配置异常时可回到 [5c0a68b](https://github.com/kevindongbo/codex/commit/5c0a68b74503a1622fcee3aba2d709d85ed5613f) 的应用与代理配置，保留采购和退货修复。暂停试点时先收回临时授权、暂停模型、核对在途账目，再按需撤回演练批次。若曾下发 HSTS，停止发头不会立即清掉浏览器的既有策略，回退期间应继续保障 HTTPS。完整 3C 基线 [ad32bf0](https://github.com/kevindongbo/codex/commit/ad32bf027ab048b2147798bc432e4ed6e871f49a) 存在已知的 4 项 PostgreSQL 报错，回到该版本前要评估采购与退货影响并暂停相关写入。
+7. **3C 历史发布与回退。** 处理上线前问题后，先更新兼容旧页面的后端，再发布 `20261226-3c` 静态文件，确认新增 `xiaoling-pilot.js` 在工作台脚本前加载。受控账号核对权限、发布、撤回、跨端评分和试查。切换前暂停新请求，核对在途用量，旧预览需重新生成。回退时保留 0009 和评分，成对回退服务、构建映射和页面至 [阶段 3B 交接 53339ae](https://github.com/kevindongbo/codex/commit/53339ae883aba215bb7363a7952a79dceecedd3e)。如需进一步回到 [阶段 3A 交接 c57543f](https://github.com/kevindongbo/codex/commit/c57543fdfe7cef38ceb489983018977ade75e07c)，优先保留评分表。
 
 ### 继续回退阶段 3A 时
 
