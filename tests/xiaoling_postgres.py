@@ -1,4 +1,5 @@
-"""Run from the repo root with PostgreSQL 16 tools on PATH. No existing DB is used."""
+"""Run from the repo root with PostgreSQL 16 on PATH. --full includes every ERP test."""
+import argparse
 import os
 import pathlib
 import secrets
@@ -71,6 +72,39 @@ def setup(env):
     if name != "xl_pilot" or address is not None or connection.vendor != "postgresql":
         raise RuntimeError("Expected an isolated local-socket cluster")
     print("Local PostgreSQL", version, flush=True)
+
+
+def check_pilot_files(request, publish, product, skus):
+    """Import the team's actual synthetic CSV pack, never a workstation directory."""
+    folder = pathlib.Path(__file__).resolve().parent / "fixtures" / "xiaoling-3d"
+    questions = {
+        "copywriting": [("Ada zip?", "拉链描述"), ("Warna apa?", "颜色表述"), ("保修几年", None)],
+        "short-video": [("镜前翻面怎么拍", "镜前翻面"), ("桌面收纳怎么拍", "桌面收纳"), ("车内对白", None)],
+        "creator-ops": [("Berapa komisen?", "佣金核对"), ("Nak sampel", "样品申请"), ("Bila live?", None)],
+        "video-prompt": [("No subtitles", "字幕限制"), ("卡扣反面", "卡扣反面"), ("灯光色温", None)],
+    }
+    for code, pairs in questions.items():
+        file = folder / f"{code}.csv"
+        data = {"files": [{"name": file.name, "content": file.read_text(encoding="utf-8")}],
+                "sku_id": str(skus[0].pk)}
+        path = publish(code, data)
+        duplicate = request(f"skills/{code}/imports/", data, status=201)
+        assert len(duplicate["rows"]) == duplicate["counts"]["duplicate"] == 2
+        request("imports/" + duplicate["id"] + "/", {}, "delete", 204)
+
+        def titles(question, sku):
+            matches = request(f"skills/{code}/search/", {
+                "sku_id": str(sku.pk), "product_id": str(product.pk), "input": question,
+            })
+            return [row["title"] for row in matches["results"]]
+
+        for question, expected in pairs:
+            assert titles(question, skus[0]) == ([expected] if expected else []), (code, question)
+            assert not titles(question, skus[1]), (code, "sibling", question)
+        batch = request(path, method="get")
+        request(path + "withdraw/", {"confirmation": batch["confirmation"]})
+        assert all(not titles(question, skus[0]) for question, _ in pairs)
+    print("PASS 4 pilot CSVs, 8 duplicate rows, 12 expected sets, 12 sibling controls and 12 after withdrawal")
 
 
 def rehearse(folder, tool):
@@ -211,6 +245,8 @@ def rehearse(folder, tool):
         expired = request(record, method="get", client=readers)
         assert expired["status"] == "outdated" and not expired["prompt"]
     assert RunAssessment.objects.count() == 4
+    check_pilot_files(request, publish, product, skus)
+    assert not (AIInvocationLog.objects.exists() or PurchaseOrder.objects.exists() or StockLedger.objects.exists())
     after = snapshot()
     after.pop(RunAssessment._meta.label)
     call_command("migrate", "xiaoling", "0008", interactive=False, verbosity=0)
@@ -225,12 +261,19 @@ def rehearse(folder, tool):
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Assertions are required for the pilot rehearsal")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--full", action="store_true", help="Run all ERP tests before the restore rehearsal")
+    args = parser.parse_args()
     with cluster() as (folder, environment, run):
+        if args.full:
+            from cryptography.fernet import Fernet
+            # Only the isolated test process needs integration encryption for the legacy tests.
+            os.environ["INTEGRATION_ENCRYPTION_KEY"] = Fernet.generate_key().decode("ascii")
         setup(environment)
         from django.db import connections
         from django.core.management import call_command
         try:
-            call_command("test", "apps.erp.xiaoling", interactive=False, verbosity=1)
+            call_command("test", "apps.erp" if args.full else "apps.erp.xiaoling", interactive=False, verbosity=1)
             rehearse(folder, run)
         finally:
             connections.close_all()
