@@ -317,6 +317,47 @@ class ProfitCalculatorTests(TestCase):
         self.assertEqual(item["official_commission_rate"], "15.12")
         self.assertEqual(item["commission_rate"], "16.12")
 
+    def test_muslim_fashion_rates_including_all_leaves_and_fee_groups(self):
+        from apps.erp.profit_category_taxonomy import iter_taxonomy_leaves
+
+        groups = set()
+        for root, group, code, label, parent in iter_taxonomy_leaves():
+            if root != "穆斯林时尚":
+                continue
+            groups.add(parent)
+            rule = CATEGORY_RULES[code]
+            self.assertEqual(rule.label, " / ".join((root, group, label)))
+            self.assertEqual(rule.commission_effective_date, "2026-10-31")
+            for shop, bxp, expected in (
+                ("marketplace", True, "12.74"), ("marketplace", False, "14.91"),
+                ("mall", True, "15.98"), ("mall", False, "18.15"),
+            ):
+                with self.subTest(code=code, shop=shop, bxp=bxp):
+                    self.assertEqual(rule.rate(shop, bxp), Decimal(expected))
+                    self.assertEqual(CATEGORY_RULES[parent].rate(shop, bxp), Decimal(expected))
+        self.assertEqual(groups, {k for k in CATEGORY_RULES if k.startswith("fashion-muslim-fashion-")})
+        self.assertEqual(len(groups), 9)
+
+    def test_muslim_fashion_mixed_order_and_manual_commission(self):
+        payload = self.base_payload(shop_identity="mall", commission_adjustment=Decimal("0"))
+        bag = payload["items"][0]
+        payload["items"].extend([
+            dict(bag, category_code="muslim-accessories-sampin-belt", manual_commission_rate=Decimal("0")),
+            dict(bag, category_code="muslim-men-baju-melayu", ad_cost_type="roi", ad_cost_value=Decimal("4")),
+        ])
+        result = calculate_profit(payload)
+        old, belt, set_item = result["items"]
+        self.assertEqual(old["official_commission_rate"], "17.82")
+        self.assertEqual(belt["category"], "穆斯林时尚 / 服饰配件 / Sampin 腰带")
+        self.assertEqual(belt["fees"]["platform_commission"], "0.00")
+        self.assertEqual(set_item["official_commission_rate"], "18.15")
+        self.assertEqual(set_item["fees"]["platform_commission"], "14.50")
+        self.assertEqual(set_item["seller_shipping_cost"], "3.00")
+        self.assertEqual(set_item["product_tax"], "7.26")
+        self.assertIsNotNone(result["net_profit"])
+        del payload["items"][1]["manual_commission_rate"]
+        self.assertEqual(calculate_profit(payload)["items"][1]["commission_rate"], "18.15")
+
     def test_manual_commission_overrides_only_its_sku_and_clearing_restores_auto(self):
         payload = self.base_payload()
         payload["items"].append(dict(payload["items"][0], sku_name="第二件"))
@@ -418,10 +459,14 @@ class ProfitCalculatorTests(TestCase):
         logistics = next(group for group in groups if group["key"] == "物流")
         self.assertEqual([row["key"] for row in logistics["items"]], ["seller_shipping_cost", "buyer_shipping_fee"])
 
-    def test_operator_tree_contains_complete_bag_and_beauty_groups(self):
+    def test_operator_tree_contains_all_three_roots(self):
         tree = category_tree()
-        self.assertEqual([node["label"] for node in tree], ["箱包", "美妆个护"])
-        bags, beauty = tree
+        self.assertEqual([node["label"] for node in tree], ["箱包", "美妆个护", "穆斯林时尚"])
+        bags, beauty, muslim = tree
+        self.assertEqual(len(muslim["children"]), 9)
+        codes = [leaf["code"] for root in tree for group in root["children"] for leaf in group["children"]]
+        self.assertEqual(len(codes), len(set(codes)))
+        self.assertTrue(set(codes).issubset(CATEGORY_RULES))
         self.assertEqual(
             [node["label"] for node in bags["children"]],
             ["女包", "男包", "旅行箱包", "功能箱包", "箱包配件"],
@@ -505,7 +550,7 @@ class ProfitCalculatorApiTests(TestCase):
         self.assertGreater(len(response.data["categories"]), 240)
         self.assertEqual(
             [node["label"] for node in response.data["category_tree"]],
-            ["箱包", "美妆个护"],
+            ["箱包", "美妆个护", "穆斯林时尚"],
         )
         self.assertEqual(len(response.data["categories"][0]["path"]), 3)
         self.assertTrue(response.data["sources"]["lvg_tax"].startswith("https://mysst.customs.gov.my/"))
@@ -639,6 +684,33 @@ class ProfitCalculatorApiTests(TestCase):
         self.assertEqual(other_client.post(path + "activate/", format="json").status_code, 403)
         self.assertEqual(other_client.patch(path, {"name": "越权", "config": config}, format="json").status_code, 403)
         self.assertEqual(other_client.delete(path).status_code, 403)
+
+    def test_muslim_fashion_selection_reaches_calculator_and_honours_shared_adjustment(self):
+        config = self.client.get("/api/profit-calculator/config/").data
+        root = next(r for r in config["category_tree"] if r["label"] == "穆斯林时尚")
+        group = next(g for g in root["children"] if g["label"] == "男装")
+        code = next(c["code"] for c in group["children"] if c["label"] == "Baju Melayu 套装")
+        category = next(c for c in config["categories"] if c["code"] == code)
+        self.assertEqual(category["rates"]["marketplace_bxp"], "12.74")
+        payload = {
+            "country": "MY", "seller_type": "local", "shop_identity": "marketplace",
+            "bxp": True, "commission_adjustment": "1.10", "cny_per_myr": "1.60592",
+            "items": [{"category_code": code, "item_price": "79.90", "weight_g": "200",
+                       "product_cost_cny": "18.90", "affiliate_rate": "15.00"}],
+        }
+        response = self.client.post("/api/profit-calculator/calculate/", payload, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        detail = response.data["items"][0]
+        self.assertEqual(detail["category"], "穆斯林时尚 / 男装 / Baju Melayu 套装")
+        self.assertEqual(detail["commission_effective_date"], "2026-10-31")
+        self.assertEqual(detail["commission_rate"], "13.84")
+        self.assertEqual(detail["fees"]["platform_commission"], "11.06")
+        self.assertEqual(detail["fees"]["bxp_fee"], "3.88")
+        self.assertEqual(detail["seller_shipping_cost"], "0.00")
+        self.assertIsNone(response.data["net_profit"])
+        self.assertIn("MF-2026-10-31", response.data["rule_version"])
+        payload["items"][0]["category_code"] = "muslim-invalid"
+        self.assertEqual(self.client.post("/api/profit-calculator/calculate/", payload, format="json").status_code, 400)
 
     def test_calculate_requires_weight(self):
         response = self.client.post("/api/profit-calculator/calculate/", {

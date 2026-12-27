@@ -165,6 +165,31 @@
   function categoryByCode(code) {
     return categories.find(function (item) { return item.code === code; });
   }
+  function isMuslimFashion(code) {
+    return /^(muslim-|fashion-muslim-fashion-)/.test(code);
+  }
+  function updateCategoryRate(row) {
+    const note = row.querySelector('[data-category-rate]');
+    const code = row.querySelector('[data-profit-field="category_code"]').value;
+    note.hidden = !isMuslimFashion(code);
+    if (note.hidden) { note.textContent = ''; return; }
+    const category = categoryByCode(code);
+    const key = el('profitShopIdentity').value + (el('profitBxp').checked ? '_bxp' : '_standard');
+    const rate = category && category.rates && category.rates[key];
+    if (rate == null) { note.textContent = '等待马来西亚类目费率，请加载后核对'; return; }
+    const manual = manualCommissionByRow.get(row.dataset.profitRow);
+    const adjustment = Number(el('profitCommissionAdjustment').value || '0');
+    const basis = '类目 ' + fixed(rate) + '%';
+    const adjusted = Math.max(0, Math.min(100, Number(rate) + adjustment));
+    note.textContent = basis + (manual !== '' && manual != null
+      ? ' · 手动计佣 ' + manual + '%'
+      : (adjustment ? ' · 调试 ' + (adjustment > 0 ? '+' : '') + fixed(adjustment) + ' 点' : '') +
+        ' · 计佣 ' + fixed(adjusted) + '%');
+    note.title = '马来西亚站含税费率 · ' + category.commission_effective_date + ' 起生效。BXP 服务费单独计算。';
+  }
+  function refreshCategoryRates() {
+    document.querySelectorAll('[data-profit-row]').forEach(updateCategoryRate);
+  }
   function categoryButtons(items, level, selected) {
     return items.map(function (item) {
       const value = item.code || item.label;
@@ -184,6 +209,14 @@
   function populateCategoryPicker(row, selectedCode) {
     const hidden = row.querySelector('[data-profit-field="category_code"]');
     const matched = categoryByCode(selectedCode);
+    // A saved calculation can arrive before config. Never turn it into a bag.
+    if (isMuslimFashion(selectedCode) && (!matched || selectedCode.startsWith('fashion-'))) {
+      hidden.value = selectedCode;
+      row.querySelector('.profit-category-path').textContent = matched ? matched.path.join(' / ') : '穆斯林时尚 · 等待类目配置';
+      renderCategoryMenu(row);
+      updateCategoryRate(row);
+      return;
+    }
     const path = matched && matched.path ? matched.path : [categoryTree[0].label, categoryTree[0].children[0].label, categoryTree[0].children[0].children[0].label];
     const industry = categoryTree.find(function (item) { return item.label === path[0]; }) || categoryTree[0];
     const group = industry.children.find(function (item) { return item.label === path[1]; }) || industry.children[0];
@@ -193,6 +226,7 @@
     row.dataset.categoryGroup = group.label;
     row.querySelector('.profit-category-path').textContent = [industry.label, group.label, leaf.label].join(' / ');
     renderCategoryMenu(row);
+    updateCategoryRate(row);
   }
   function chooseCategory(row, level, value) {
     if (level === 0) {
@@ -211,6 +245,7 @@
     row.querySelector('[data-profit-field="category_code"]').value = value;
     row.querySelector('.profit-category-path').textContent = category && category.path ? category.path.join(' / ') : value;
     row.querySelector('.profit-category-popover').hidden = true;
+    updateCategoryRate(row);
     openCategoryRow = null;
   }
 
@@ -229,6 +264,7 @@
       '<td><input aria-label="SKU 名称" data-profit-field="sku_name" value="' + escapeHtml(item.sku_name) + '" /></td>' +
       '<td class="profit-category-cell"><input type="hidden" data-profit-field="category_code" />' +
         '<button type="button" class="profit-category-trigger" data-category-open="' + rowId + '"><span class="profit-category-path"></span><b>⌄</b></button>' +
+        '<small data-category-rate hidden aria-live="polite" style="color:#17665f;font-size:11px;line-height:1.8;white-space:normal"></small>' +
         '<div class="profit-category-popover" hidden><div data-category-column="0"></div><div data-category-column="1"></div><div data-category-column="2"></div></div></td>' +
       '<td><div class="profit-unit-input"><input aria-label="包装后重量" data-profit-field="weight_g" type="number" min="1" max="30000" step="1" value="' + escapeHtml(item.weight_g) + '" required /><span>g</span></div></td>' +
       '<td><input aria-label="商品成本" data-profit-field="product_cost_cny" type="number" min="0" step="0.01" value="' + escapeHtml(item.product_cost_cny) + '" /></td>' +
@@ -429,6 +465,7 @@
       });
     }
     closeFeeModal();
+    refreshCategoryRates();
     if (!el('profitResultPanel').hidden) await calculate(false);
   }
 
@@ -472,6 +509,7 @@
     displayCurrency = config.display_currency || 'MYR';
     document.querySelectorAll('[data-profit-currency]').forEach(function (button) { button.classList.toggle('active', button.dataset.profitCurrency === displayCurrency); });
     updateBuyerShippingUi();
+    refreshCategoryRates();
   }
   function workingConfigPayload() {
     return buildWorkingConfigPayload(
@@ -740,7 +778,8 @@
       await loadStaticConfig();
       const groupCount = categoryTree.reduce(function (total, item) { return total + item.children.length; }, 0);
       const leafCount = categoryTree.reduce(function (total, item) { return total + item.children.reduce(function (subtotal, group) { return subtotal + group.children.length; }, 0); }, 0);
-      setStatus('已加载箱包、美妆个护完整三级类目（' + groupCount + ' 个二级、' + leafCount + ' 个三级）及马来西亚跨境运费配置。');
+      const roots = categoryTree.map(function (item) { return item.label; }).join('、');
+      setStatus('已加载' + roots + '三级类目（' + groupCount + ' 个二级、' + leafCount + ' 个三级）及马来西亚跨境运费配置。');
     } catch (_) {
       failures.push('基础费率');
     }
@@ -764,6 +803,10 @@
   async function calculate(shouldScroll) {
     const rows = Array.from(document.querySelectorAll('[data-profit-row]'));
     if (!rows.length) return setStatus('请至少添加一个 SKU。', true);
+    if (rows.some(function (row) {
+      const code = row.querySelector('[data-profit-field="category_code"]').value;
+      return isMuslimFashion(code) && !categoryByCode(code);
+    })) return setStatus('该穆斯林类目暂未加载，请刷新后重新选择。', true);
     const button = el('profitCalculatorForm').querySelector('[type="submit"]');
     button.disabled = true;
     invalidateCalculation();
@@ -915,10 +958,12 @@
         if (rateMode === 'manual') scheduleWorkingConfigSave();
         rerenderLastResult();
       }
+      if (event.target.matches('#profitShopIdentity, #profitBxp, #profitCommissionAdjustment')) refreshCategoryRates();
       if (event.target.matches('#profitCountry, #profitShopIdentity, #profitBxp, #profitCommissionAdjustment, #profitTransactionFeeAdjustment, #profitAdvertisingRebatePercent')) scheduleWorkingConfigSave();
     });
     document.addEventListener('input', function (event) {
       if (event.target.closest('#profitCalculatorForm') || event.target.matches('#profitExchangeRate, #profitUsdRate')) invalidateCalculation();
+      if (event.target.id === 'profitCommissionAdjustment') refreshCategoryRates();
       if (event.target.matches('#profitCommissionAdjustment, #profitTransactionFeeAdjustment, #profitAdvertisingRebatePercent, #profitExchangeRate, #profitUsdRate') && (rateMode === 'manual' || !event.target.matches('#profitExchangeRate, #profitUsdRate'))) scheduleWorkingConfigSave();
     });
     document.addEventListener('click', function (event) {

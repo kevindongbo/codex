@@ -78,6 +78,7 @@ class CategoryRule:
     mall_bxp: Decimal
     mall_standard: Decimal
     support_fee_exempt: bool = False
+    commission_effective_date: str = ""
 
     @property
     def label(self) -> str:
@@ -104,9 +105,22 @@ CATEGORY_RULES = {
     for row in CATEGORY_ROWS
 }
 
-# The public commission table stops at a fee-bearing category group.  The ERP
-# exposes the operator's two complete three-level trees and inherits the
-# official rate from each leaf's mapped TikTok fee group.
+# COMMISSION_SOURCE, SST-inclusive "From 31 October 2026 onwards" columns.
+# Overlay only the nine verified MY Muslim Fashion groups, leaving the generated
+# June snapshot, other categories and the merchant's adjustment untouched.
+MUSLIM_FASHION_EFFECTIVE = "2026-10-31"
+for group_code, parent in CATEGORY_RULES.items():
+    if group_code.startswith("fashion-muslim-fashion-"):
+        CATEGORY_RULES[group_code] = replace(
+            parent,
+            marketplace_bxp=Decimal("12.74"),
+            marketplace_standard=Decimal("14.91"),
+            mall_bxp=Decimal("15.98"),
+            mall_standard=Decimal("18.15"),
+            commission_effective_date=MUSLIM_FASHION_EFFECTIVE,
+        )
+
+# Seller-facing leaves inherit the fee and effective date from their fee group.
 for root_label, group_label, code, label, parent_code in iter_taxonomy_leaves():
     CATEGORY_RULES[code] = replace(
         CATEGORY_RULES[parent_code],
@@ -145,6 +159,7 @@ def category_config():
             "label": rule.label,
             "path": [rule.industry, rule.level_one, rule.level_two],
             "support_fee_exempt": rule.support_fee_exempt,
+            "commission_effective_date": rule.commission_effective_date,
             "rates": {
                 "marketplace_bxp": str(rule.marketplace_bxp),
                 "marketplace_standard": str(rule.marketplace_standard),
@@ -822,6 +837,7 @@ def calculate_profit(payload: dict) -> dict:
             "revenue": str(item_price), "commission_base": str(item_price),
             "affiliate_base": str(money(affiliate_base)),
             "official_commission_rate": str(official_rate) if official_rate is not None else None,
+            "commission_effective_date": rule.commission_effective_date,
             "system_commission_rate": str(system_rate) if system_rate is not None else None,
             "commission_rate": str(commission_rate),
             "commission_rate_source": "manual" if manual_rate is not None else "official_adjusted",
@@ -943,6 +959,7 @@ def calculate_profit(payload: dict) -> dict:
     for group in breakdown_groups:
         group.pop("business_order", None)
 
+    has_muslim_fashion = any(item["commission_effective_date"] == MUSLIM_FASHION_EFFECTIVE for item in item_results)
     return {
         "currency": "MYR", "revenue": str(sales_revenue), "total_fees": str(total_fees), "settlement_amount": str(settlement_amount),
         "total_costs": str(costs_after_ads) if costs_after_ads is not None else str(costs_before_ads), "costs_before_ads": str(costs_before_ads),
@@ -961,6 +978,9 @@ def calculate_profit(payload: dict) -> dict:
         "shipping": {"buyer_pays_shipping": buyer_pays_shipping, "buyer_shipping_region": buyer_shipping_region, "buyer_shipping_amount": str(buyer_shipping_total), "buyer_shipping_rate_version": MALAYSIA_STANDARD_BUYER_SHIPPING_RATE_VERSION},
         "transaction_fee": {"official_rate": str(money(official_transaction_rate)), "adjustment": str(money(transaction_fee_adjustment)), "applied_rate": str(money(applied_transaction_rate)), "base": str(transaction_base), "amount": str(fee_totals["transaction_fee"])},
         "commission_adjustment": str(commission_adjustment), "customer_refund": str(customer_refund),
-        "shipping_rate_version": MALAYSIA_CROSS_BORDER_RATE_VERSION, "shipping_max_weight_g": str(MALAYSIA_CROSS_BORDER_MAX_G), "rule_version": RULE_VERSION, "rule_effective_date": str(RULE_EFFECTIVE_DATE),
+        "shipping_rate_version": MALAYSIA_CROSS_BORDER_RATE_VERSION,
+        "shipping_max_weight_g": str(MALAYSIA_CROSS_BORDER_MAX_G),
+        "rule_version": RULE_VERSION + ("+MF-" + MUSLIM_FASHION_EFFECTIVE if has_muslim_fashion else ""),
+        "rule_effective_date": MUSLIM_FASHION_EFFECTIVE if has_muslim_fashion else str(RULE_EFFECTIVE_DATE),
         "warnings": [],
     }

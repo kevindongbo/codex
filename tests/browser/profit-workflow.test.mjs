@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
-import { createReadStream, existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { extname, join, normalize } from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
@@ -10,14 +9,7 @@ const moduleRoot = process.env.CODEX_NODE_MODULES;
 const require = moduleRoot ? createRequire(pathToFileURL(join(moduleRoot, 'package.json'))) : createRequire(import.meta.url);
 const { chromium } = require('playwright');
 const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml' };
-const server = createServer((request, response) => {
-  const pathname = decodeURIComponent(new URL(request.url, 'http://127.0.0.1').pathname);
-  const relative = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
-  const file = normalize(join(root, relative));
-  if (!file.startsWith(normalize(root)) || !existsSync(file)) { response.writeHead(404).end(); return; }
-  response.writeHead(200, { 'content-type': mime[extname(file)] || 'application/octet-stream' });
-  createReadStream(file).pipe(response);
-});
+const origin = 'http://127.0.0.1:8198';
 
 const result = {
   rule_version: '2026.08.21', shipping_rate_version: 'test', has_ad_cost: true,
@@ -35,6 +27,12 @@ const result = {
   }
 };
 const categoryTree = [{ label: '箱包', children: [{ label: '女包', children: [{ code: 'bag-womens-womens-tote-bags', label: '女士托特包' }] }] }];
+const baju = {
+  code: 'muslim-men-baju-melayu', label: 'Baju Melayu 套装',
+  path: ['穆斯林时尚', '男装', 'Baju Melayu 套装'], commission_effective_date: '2026-10-31',
+  rates: { marketplace_bxp: '12.74', marketplace_standard: '14.91', mall_bxp: '15.98', mall_standard: '18.15' }
+};
+categoryTree.push({ label: baju.path[0], children: [{ label: baju.path[1], children: [baju] }] });
 const historicalInput = {
   country: 'MY', seller_type: 'cross_border', shop_identity: 'marketplace', bxp: false,
   commission_adjustment: '1.00', transaction_fee_adjustment: '0.00', advertising_rebate_percent: '12.50',
@@ -42,7 +40,6 @@ const historicalInput = {
   items: [{ sku_name: 'AI-BAG-BROWN-05', category_code: 'bag-womens-womens-tote-bags', weight_g: '200', product_cost_cny: '18.90', item_price: '79.90', affiliate_rate: '15.00', ad_cost_type: 'roi', ad_cost_value: '4.00', advertising_rebate_percent_override: null }]
 };
 
-await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const installedEdge = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const executablePath = process.env.BROWSER_EXECUTABLE || (existsSync(installedEdge) ? installedEdge : undefined);
 const browser = await chromium.launch({ headless: true, executablePath });
@@ -56,12 +53,24 @@ let strategyErrorStatus = 500;
 let delayedCalculation = null;
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  // Serve the real ERP assets locally, with no listener or external requests.
+  await page.route('**/*', route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin) return route.abort();
+    const relative = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname.slice(1));
+    const path = normalize(join(root, relative));
+    const contentType = mime[extname(path)];
+    if (!contentType || !path.startsWith(normalize(root)) || !existsSync(path)) {
+      return route.fulfill({status: 404, body: ''});
+    }
+    return route.fulfill({path, contentType});
+  });
   await page.route('**/api/profit-calculator/**', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
     const path = url.pathname;
     const json = (payload, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(payload) });
-    if (path.endsWith('/config/')) return json({ categories: [{ code: 'bag-womens-womens-tote-bags', label: '女士托特包', path: ['箱包', '女包', '女士托特包'] }], category_tree: categoryTree, default_commission_adjustment: '1.00' });
+    if (path.endsWith('/config/')) return json({ categories: [{ code: 'bag-womens-womens-tote-bags', label: '女士托特包', path: ['箱包', '女包', '女士托特包'] }, baju], category_tree: categoryTree, default_commission_adjustment: '1.00' });
     if (path.endsWith('/strategies/')) {
       if (strategiesUnavailable) return json({detail:'temporary outage'}, strategyErrorStatus);
       return json({count:2,next:url.searchParams.get('page') ? null : '/api/profit-calculator/strategies/?page=2',results:[{id:url.searchParams.get('page') ? 'strategy-2' : 'strategy-1',name:'测试策略',is_default:true,config:{seller_type:'local',advertising_rebate_percent:'99'}}]});
@@ -90,7 +99,7 @@ try {
     return json({ detail: `unhandled ${request.method()} ${path}` }, 404);
   });
 
-  await page.goto(`http://127.0.0.1:${server.address().port}/#profit/calculator`, { waitUntil: 'networkidle' });
+  await page.goto(`${origin}/#profit/calculator`, { waitUntil: 'networkidle' });
   await page.waitForFunction(() => document.querySelector('#profitWorkingConfigStatus')?.textContent.includes('已恢复'));
   assert.equal(await page.locator('#profitAdvertisingRebatePercent').inputValue(), '3.00');
   assert.match(await page.locator('#profitStrategyList').innerText(), /服务暂时不可用/);
@@ -154,8 +163,28 @@ try {
   releaseCalculation();
   await page.waitForFunction(() => document.querySelector('#profitFormStatus').textContent.includes('计算期间输入已修改'));
   assert.equal(await page.locator('#profitResultPanel').isVisible(), false, 'late response must not revive outdated results');
+  await page.locator('[data-category-open]').click();
+  await page.locator('[data-category-value="穆斯林时尚"]').click();
+  await page.locator('[data-category-value="男装"]').click();
+  await page.locator('[data-category-value="muslim-men-baju-melayu"]').click();
+  assert.equal(await page.locator('.profit-category-path').textContent(), baju.path.join(' / '));
+  await page.locator('#profitCommissionAdjustment').fill('1.10');
+  await page.locator('#profitBxp').check();
+  const note = page.locator('[data-category-rate]');
+  assert.match(await note.innerText(), /12.74%.*13.84%/);
+  const sentMuslim = page.waitForRequest('**/api/profit-calculator/calculate/');
+  await page.locator('#profitCalculatorForm button[type="submit"]').click();
+  assert.equal((await sentMuslim).postDataJSON().items[0].category_code, baju.code);
+  await page.locator('#profitShopIdentity').selectOption('mall');
+  assert.match(await note.innerText(), /15.98%.*17.08%/);
+  await page.locator('#profitBxp').uncheck();
+  assert.match(await note.innerText(), /18.15%.*19.25%/);
+  const restored = { ...historicalInput, items: [{ ...historicalInput.items[0], category_code: baju.code, manual_commission_rate: '0.00' }] };
+  await page.evaluate(input => window.DongboProfitCalculator.loadCalculation(input), restored);
+  assert.equal(await page.locator('[data-profit-field="category_code"]').inputValue(), baju.code);
+  assert.match(await note.innerText(), /14.91%.*手动计佣 0.00%/);
+  console.log('PASS MY Muslim Fashion picker, posted SKU, BXP/Mall, adjustment and manual override');
   console.log('PASS profit browser workflow: working-config debounce/F5, temporary SKU isolation, save, reopen, recalculate/new version, save-as');
 } finally {
   await browser.close();
-  await new Promise((resolve) => server.close(resolve));
 }
