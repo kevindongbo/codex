@@ -98,10 +98,36 @@ const xlDesk = teamGateway && globalThis.createXiaolingDesk ? globalThis.createX
     return files
 
 
+def only_bytecode(directory):
+    # A Git rollback can leave ignored CPython cache files. Never delete them
+    # or silently merge untracked source, files, symlinks or other directories.
+    if directory.is_symlink() or not directory.is_dir():
+        return False
+    allowed = {"migrations", "__pycache__", "migrations/__pycache__"}
+    for parent, dirs, names in os.walk(directory, onerror=reject_unreadable):
+        root = Path(parent)
+        for name in dirs:
+            item = root / name
+            if item.is_symlink() or item.relative_to(directory).as_posix() not in allowed:
+                return False
+        for name in names:
+            item = root / name
+            if (root.name != "__pycache__" or item.is_symlink() or not item.is_file()
+                    or not re.fullmatch(r"\w+\.cpython-\d+(?:\.opt-\d+)?\.pyc", name)):
+                return False
+    return True
+
+
+def reject_unreadable(error):
+    raise error
+
+
 def prepare(app, work):
     base = revision(app, "HEAD")
     require(not git(app, "status", "--porcelain", "--untracked-files=no"), "tracked changes in ERP checkout")
     for path in (*STATIC, MODULE, "backend/xiaoling-pilot.rev"):
+        if path == MODULE and only_bytecode(app / path):
+            continue
         require(not os.path.lexists(app / path), "already present: " + path)
     for name, oid in BASE.items():
         require(revision(app, base + ":" + name) == oid, "unexpected production version: " + name)
@@ -135,7 +161,7 @@ def prepare(app, work):
     changed = set(git(repo, "diff", "--no-renames", "--name-only", base, tree).decode().splitlines())
     require(changed == set(files), "unexpected files in release")
     target = git(repo, "-c", "user.name=Dongbo ERP", "-c", "user.email=erp@localhost",
-                 "commit-tree", tree, "-p", base, "-m", "Dongbo ERP: integrate Xiaoling workspace v1").decode().strip()
+                 "commit-tree", tree, "-p", base, "-m", "Dongbo ERP: integrate Xiaoling workspace v2").decode().strip()
     git(repo, "update-ref", BRANCH, target)
     git(repo, "bundle", "create", str(work / "xl.bundle"), BRANCH, "^" + base)
     git(app, "bundle", "verify", str(work / "xl.bundle"))
@@ -164,6 +190,71 @@ with transaction.atomic():
 """
 
 
+# Run as an isolated shell block. Existing access is measured before the
+# change, including inherited/table-wide privileges. Administrative SQL is
+# restricted to REFERENCES(id) on a fixed set. Django stays the service user.
+REFERENCES = r"""(
+  trap - ERR
+  set -eu
+  xl_sql() {
+    runuser -u postgres -- psql -X -w -qAt -v ON_ERROR_STOP=1 --dbname="$db" \
+      -v "app_role=$db_role" "$@"
+  }
+  xl_missing() {
+    xl_sql <<'XL_CHECK'
+SET search_path=pg_catalog;
+SELECT coalesce(string_agg(t, ',' ORDER BY t COLLATE "C"), '-')
+FROM (VALUES ('erp_aiinvocationlog'), ('erp_aiproviderconfig'),
+             ('erp_membership'), ('erp_organization')) AS x(t)
+WHERE NOT has_column_privilege(:'app_role'::name, 'public.' || t, 'id', 'REFERENCES');
+XL_CHECK
+  }
+  xl_change() {
+    xl_sql -v "missing=$before" -v "action=$1" <<'XL_CHANGE'
+BEGIN;
+SET LOCAL search_path=pg_catalog;
+SET LOCAL lock_timeout='5s';
+SET LOCAL statement_timeout='15s';
+SELECT format(CASE :'action' WHEN 'grant'
+   THEN 'GRANT REFERENCES (id) ON TABLE public.%I TO %I'
+   ELSE 'REVOKE REFERENCES (id) ON TABLE public.%I FROM %I RESTRICT' END,
+   t, :'app_role')
+FROM (VALUES ('erp_aiinvocationlog'), ('erp_aiproviderconfig'),
+             ('erp_membership'), ('erp_organization')) AS x(t)
+WHERE t = ANY(string_to_array(:'missing', ','))
+ORDER BY t COLLATE "C"
+\gexec
+COMMIT;
+XL_CHANGE
+  }
+  xl_finish() {
+    rc=$?
+    trap - EXIT
+    trap '' HUP INT TERM
+    if [[ "$before" != "-" ]]; then
+      if ! xl_change revoke || ! restored=$(xl_missing) || [[ "$restored" != "$before" ]]; then
+        echo "STOP: verify temporary REFERENCES(id) privileges immediately" >&2
+        exit 1
+      fi
+    fi
+    echo "XIAOLING REFERENCES RESTORED"
+    exit "$rc"
+  }
+  before=$(xl_missing)
+  [[ "$before" == "-" || "$before" =~ ^erp_[a-z]+(,erp_[a-z]+)*$ ]] || exit 1
+  trap xl_finish EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  if [[ "$before" != "-" ]]; then
+    echo "XIAOLING temporary REFERENCES(id): $before"
+    xl_change grant
+    [[ $(xl_missing) == "-" ]] || exit 1
+  fi
+  __MIGRATE__
+)"""
+
+
 def runner(code, old, target):
     # Patch an ephemeral copy only. Keep the original lock, backup, worker
     # handling, service identity, rollback and production health checks.
@@ -184,7 +275,8 @@ def runner(code, old, target):
   fi""")
     require("'" not in MIGRATE, "unsafe shell quoting")
     at = 'manage_as "$service_user" "$python" manage.py migrate --check\nstart_services "$target"'
-    code = once(code, at, """manage_as "$service_user" "$python" manage.py shell -c '""" + MIGRATE + "'\n" + at)
+    step = """manage_as "$service_user" "$python" manage.py shell -c '""" + MIGRATE + "'"
+    code = once(code, at, once(REFERENCES, "__MIGRATE__", step) + "\n" + at)
     # Defer the OR timer stop until after the dump, before the service switch.
     at = 'repair=1\ntrap_recovery\nstop_services\nchanged=1'
     code = once(code, at, r"""pause_or=0
